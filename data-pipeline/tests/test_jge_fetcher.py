@@ -116,7 +116,31 @@ def test_fetch_incremental_stops_at_since_seq_no():
     assert len(session.calls) == 2
 
 
-def test_fetch_full_with_categories_tags_official_label():
+def test_fetch_full_with_categories_does_not_collide_on_row_numbers():
+    """서로 다른 카테고리가 동일한 화면 순번(1, 2)을 반환해도 덮어쓰기 충돌 없이 모두 수집한다."""
+    html_cate_edu = """
+    <html><body>
+    <table>
+      <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+      <tbody>
+        <tr><td>2</td><td>순천</td><td>순천서점</td><td>서점</td><td>전남광주통합특별시 순천시 중앙로 1</td></tr>
+        <tr><td>1</td><td>목포</td><td>목포문구</td><td>문방구</td><td>전남광주통합특별시 목포시 원산로 2</td></tr>
+      </tbody>
+    </table>
+    </body></html>
+    """
+    html_cate_sports = """
+    <html><body>
+    <table>
+      <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+      <tbody>
+        <tr><td>2</td><td>여수</td><td>비티알골프</td><td>스포츠용품점</td><td>전남광주통합특별시 여수시 망마로 61</td></tr>
+        <tr><td>1</td><td>광양</td><td>광양스포츠</td><td>스포츠용품점</td><td>전남광주통합특별시 광양시 중마중앙로 54</td></tr>
+      </tbody>
+    </table>
+    </body></html>
+    """
+
     class FakeResponse:
         def __init__(self, text: str) -> None:
             self.text = text
@@ -134,8 +158,10 @@ def test_fetch_full_with_categories_tags_official_label():
             cate = data.get("searchCate1", "")
             if not cate:
                 return FakeResponse(SAMPLE_HTML_PAGE_1)
+            if cate == "C01":
+                return FakeResponse(html_cate_edu)
             if cate == "C03":
-                return FakeResponse(SAMPLE_HTML_PAGE_1)
+                return FakeResponse(html_cate_sports)
             return FakeResponse(
                 "<html><body><table><thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>"
                 "<tbody><tr><td colspan='5'>검색된 내용이 없습니다.</td></tr></tbody></table></body></html>"
@@ -143,5 +169,9 @@ def test_fetch_full_with_categories_tags_official_label():
 
     fetcher = JgeFetcher(list_co=50, delay_seconds=0.0, session=FakeSession())  # type: ignore[arg-type]
     records = fetcher.fetch_full_with_categories(max_pages_per_category=1)
-    assert len(records) == 2
-    assert all(r.official_category_label == "체육용품" for r in records)
+    assert len(records) == 4
+    by_name = {r.name: r for r in records}
+    assert by_name["순천서점"].official_category_label == "교육활동"
+    assert by_name["목포문구"].official_category_label == "교육활동"
+    assert by_name["비티알골프"].official_category_label == "체육용품"
+    assert by_name["광양스포츠"].official_category_label == "체육용품"

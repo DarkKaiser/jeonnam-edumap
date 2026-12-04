@@ -171,6 +171,14 @@ def parse_jge_list_html(
     )
 
 
+def _record_merge_key(rec: RawStoreRecord) -> str:
+    """화면 표시 순번(source_seq_no) 충돌을 피하기 위한 매장 고유 병합 키."""
+    norm_region = re.sub(r"\s+", "", (rec.region or "").strip()).lower()
+    norm_name = re.sub(r"[^0-9a-zA-Z가-힣]", "", rec.name or "").lower()
+    norm_addr = re.sub(r"[^0-9a-zA-Z가-힣]", "", rec.address or "").lower()
+    return f"{norm_region}|{norm_name}|{norm_addr}"
+
+
 class JgeFetcher:
     """전남광주통합특별시교육청 사용처 게시판 POST 수집기."""
 
@@ -257,11 +265,18 @@ class JgeFetcher:
         self,
         since_seq_no: int = 0,
         max_pages: Optional[int] = None,
+        existing_keys: Optional[set[str]] = None,
+        consecutive_known_stop: int = 10,
     ) -> list[RawStoreRecord]:
-        """최신순(번호 내림차순)으로 순회하며 since_seq_no 초과 신규 레코드만 수집한다."""
+        """최신순(전체 목록)으로 순회하며 신규 레코드만 수집한다.
+
+        jge.go.kr의 번호 컬럼은 화면 표시 순번이므로 existing_keys가 제공되면
+        이미 수집된 매장을 연속으로 만날 때 안전하게 중단한다.
+        """
         collected: list[RawStoreRecord] = []
         curr_page = 1
         total_pages: Optional[int] = None
+        consecutive_known = 0
 
         while True:
             if max_pages is not None and curr_page > max_pages:
@@ -279,7 +294,16 @@ class JgeFetcher:
 
             stop_reached = False
             for rec in parsed.records:
-                if since_seq_no > 0 and rec.source_seq_no <= since_seq_no:
+                if existing_keys is not None:
+                    key = _record_merge_key(rec)
+                    if key in existing_keys:
+                        consecutive_known += 1
+                        if consecutive_known >= consecutive_known_stop:
+                            stop_reached = True
+                            break
+                        continue
+                    consecutive_known = 0
+                elif since_seq_no > 0 and rec.source_seq_no <= since_seq_no:
                     stop_reached = True
                     break
                 collected.append(rec)
@@ -308,7 +332,11 @@ class JgeFetcher:
         self,
         max_pages_per_category: Optional[int] = None,
     ) -> list[RawStoreRecord]:
-        """초기 페이지에서 공식 12개 searchCate1 옵션을 추출해 분류별로 정확 수집한다."""
+        """초기 페이지에서 공식 12개 searchCate1 옵션을 추출해 충돌 없이 분류별로 정확 수집한다.
+
+        jge.go.kr의 번호 컬럼은 각 분류 검색 결과마다 1..N으로 다시 매겨지는 화면 순번이므로
+        source_seq_no가 아닌 매장 고유 키(지역+상호+주소)로 병합한다.
+        """
         first_all = self.fetch_page(curr_page=1, allow_empty=False)
         options = first_all.category_options
 
@@ -316,11 +344,12 @@ class JgeFetcher:
             logger.warning("searchCate1 옵션을 찾지 못해 전체 목록 모드로 수집합니다.")
             return self.fetch_incremental(since_seq_no=0, max_pages=max_pages_per_category)
 
-        records_by_seq: dict[int, RawStoreRecord] = {}
+        records_by_key: dict[str, RawStoreRecord] = {}
         for opt in options:
             logger.info("공식 카테고리 수집 시작: %s (code=%s)", opt.label, opt.value)
             curr_page = 1
             total_pages: Optional[int] = None
+            cat_count = 0
             while True:
                 if max_pages_per_category is not None and curr_page > max_pages_per_category:
                     break
@@ -335,7 +364,10 @@ class JgeFetcher:
                 if not parsed.records:
                     break
                 for rec in parsed.records:
-                    records_by_seq[rec.source_seq_no] = rec
+                    key = _record_merge_key(rec)
+                    if key not in records_by_key:
+                        records_by_key[key] = rec
+                        cat_count += 1
                 if total_pages is not None and curr_page >= total_pages:
                     break
                 if len(parsed.records) < self.list_co:
@@ -343,18 +375,36 @@ class JgeFetcher:
                 curr_page += 1
                 if self.delay_seconds > 0:
                     time.sleep(self.delay_seconds)
+            logger.info("공식 카테고리 수집 완료: %s (+%d건, 누적=%d건)", opt.label, cat_count, len(records_by_key))
 
         # 만약 전체 수집 건수 대비 누락(미분류 등)이 있다면 전체 목록에서 누락분 보완
         if max_pages_per_category is None and first_all.total_count:
-            if len(records_by_seq) < first_all.total_count:
+            if len(records_by_key) < first_all.total_count:
                 logger.info(
                     "분류별 수집(%d건) < 전체(%d건): 전체 목록으로 미분류 누락분 보완",
-                    len(records_by_seq),
+                    len(records_by_key),
                     first_all.total_count,
                 )
                 all_records = self.fetch_incremental(since_seq_no=0)
+                added_missing = 0
                 for rec in all_records:
-                    if rec.source_seq_no not in records_by_seq:
-                        records_by_seq[rec.source_seq_no] = rec
+                    key = _record_merge_key(rec)
+                    if key not in records_by_key:
+                        records_by_key[key] = rec
+                        added_missing += 1
+                logger.info("미분류 누락분 보완 완료 (+%d건, 최종=%d건)", added_missing, len(records_by_key))
 
-        return sorted(records_by_seq.values(), key=lambda r: r.source_seq_no, reverse=True)
+        result = sorted(records_by_key.values(), key=lambda r: (-r.source_seq_no, r.name))
+        # 다음 증분 수집의 기준(maxSeqNo)이 전체 목록 총 건수와 일치하도록 최고 순번 보정
+        if result and first_all.total_count and result[0].source_seq_no < first_all.total_count:
+            top = result[0]
+            result[0] = RawStoreRecord(
+                source_seq_no=first_all.total_count,
+                region=top.region,
+                name=top.name,
+                raw_category=top.raw_category,
+                address=top.address,
+                official_category_label=top.official_category_label,
+                phone=top.phone,
+            )
+        return result
