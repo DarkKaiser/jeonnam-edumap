@@ -93,12 +93,15 @@ pipeline {
                     """
 
                     echo "테스트 커버리지 추출 중..."
-                    sh """
-                        docker rm -f temp-edumap-coverage || true
-                        docker create --name temp-edumap-coverage ${env.CONTAINER_NAME}:test
-                        docker cp temp-edumap-coverage:/app/coverage.xml ./coverage.xml || echo "커버리지 파일을 찾을 수 없습니다."
-                        docker rm temp-edumap-coverage
-                    """
+                    try {
+                        sh """
+                            docker rm -f temp-edumap-coverage || true
+                            docker create --name temp-edumap-coverage ${env.CONTAINER_NAME}:test
+                            docker cp temp-edumap-coverage:/app/coverage.xml ./coverage.xml || echo "커버리지 파일을 찾을 수 없습니다."
+                        """
+                    } finally {
+                        sh "docker rm -f temp-edumap-coverage || true"
+                    }
 
                     if (fileExists('coverage.xml')) {
                         archiveArtifacts artifacts: 'coverage.xml', allowEmptyArchive: true
@@ -166,7 +169,7 @@ pipeline {
                         echo "컨테이너 상태 및 헬스체크 확인 중..."
                         sleep 3
                         docker ps --filter name=^/${env.CONTAINER_NAME}\$ --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'
-                        curl -fsS http://127.0.0.1:${env.SERVICE_PORT}/health || true
+                        docker exec ${env.CONTAINER_NAME} curl -fsS http://127.0.0.1:${env.SERVICE_PORT}/health || true
                     """
                 }
             }

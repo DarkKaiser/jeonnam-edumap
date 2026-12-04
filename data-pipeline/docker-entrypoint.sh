@@ -18,7 +18,7 @@ BASE_DATA_DIR="${DATA_DIR:-/data}"
 CONFIG_FILE="${BASE_DATA_DIR}/${APP_NAME}.env"
 LATEST_CONFIG_FILE="/docker-entrypoint/dist/${APP_NAME}.env"
 
-mkdir -p "${BASE_DATA_DIR}/cache" "${BASE_DATA_DIR}/public"
+mkdir -p "${BASE_DATA_DIR}"
 
 # secrets 서브모듈에서 패키징된 최신 운영 설정을 ${DATA_DIR}/${APP_NAME}.env 로 자동 배치
 if [ -f "${LATEST_CONFIG_FILE}" ]; then
@@ -39,12 +39,16 @@ if [ -f "${CONFIG_FILE}" ]; then
         # Windows CRLF 개행 제거
         line="${line%$'\r'}"
         trimmed="${line#"${line%%[![:space:]]*}"}"
-        if [ -z "${trimmed}" ] || [[ "${trimmed}" == \#* ]]; then
+        if [ -z "${trimmed}" ] || [[ "${trimmed}" == \#* ]] || [[ "${trimmed}" != *=* ]]; then
             continue
         fi
         key="${trimmed%%=*}"
         val="${trimmed#*=}"
         key="${key%"${key##*[![:space:]]}"}"
+        if [[ ! "${key}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            log_warn "유효하지 않은 환경변수 키를 건너뜁니다: ${key}"
+            continue
+        fi
         val="${val%\"}"
         val="${val#\"}"
         val="${val%\'}"
