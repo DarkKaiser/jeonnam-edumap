@@ -85,19 +85,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="--source file 지정 시 입력 CSV/JSON 파일 경로",
     )
     parser.add_argument(
-        "--incremental",
+        "--no-retry-failed",
         action="store_true",
-        help="기존 매장 고유 ID 기반 증분 수집 모드",
-    )
-    parser.add_argument(
-        "--full",
-        action="store_true",
-        help="공식 12개 카테고리 전체 재수집 모드",
-    )
-    parser.add_argument(
-        "--retry-failed",
-        action="store_true",
-        help="지오코딩 캐시의 기존 실패(lat=null) 항목을 재시도 (--full 시 기본 활성화)",
+        help="지오코딩 캐시의 기존 실패(lat=null) 항목 재시도를 건너뜀",
     )
     parser.add_argument(
         "--max-pages",
@@ -158,9 +148,6 @@ def main(argv: list[str] | None = None) -> int:
     _load_env_file_if_present()
     args = parse_args(argv)
 
-    full_sync = args.full or not args.incremental
-    retry_failed_cache = args.retry_failed or (args.source == "jge" and full_sync)
-
     cache = GeocodeCache(args.cache)
     failed_csv = args.cache.parent / "failed_geocodes.csv"
     geocoder = StoreGeocoder(
@@ -168,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         cache=cache,
         failed_csv_path=failed_csv,
         checkpoint_every=args.checkpoint_every,
-        retry_failed_cache=retry_failed_cache,
+        retry_failed_cache=not args.no_retry_failed,
     )
 
     notifier = (
@@ -205,7 +192,6 @@ def main(argv: list[str] | None = None) -> int:
         fetcher=fetcher,
         geocoder=geocoder,
         public_dir=args.output_dir,
-        full_sync=full_sync,
         notifier=notifier,
         notify_on_success=bool(args.notify),
         max_pages=args.max_pages,

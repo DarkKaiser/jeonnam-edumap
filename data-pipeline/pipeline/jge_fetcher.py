@@ -261,24 +261,15 @@ class JgeFetcher:
             f"jge.go.kr 페이지 수집 실패 (page={curr_page}, cate={search_cate1 or 'ALL'}): {last_exc}"
         ) from last_exc
 
-    def fetch_incremental(
+    def fetch_all_pages(
         self,
-        since_seq_no: int = 0,
         max_pages: Optional[int] = None,
-        existing_keys: Optional[set[str]] = None,
-        consecutive_known_stop: int = 10,
     ) -> list[RawStoreRecord]:
-        """최신순(전체 목록)으로 순회하며 신규 레코드만 수집한다.
-
-        jge.go.kr의 번호 컬럼은 화면 표시 순번이므로 existing_keys가 제공되면
-        이미 수집된 매장을 연속으로 만날 때 안전하게 중단한다.
-        """
+        """전체 목록(searchCate1="")을 처음부터 끝 페이지까지 순회해 수집한다."""
         collected: list[RawStoreRecord] = []
         seen_keys: set[str] = set()
         curr_page = 1
         total_pages: Optional[int] = None
-        consecutive_known = 0
-        use_key_stop = bool(existing_keys)
 
         while True:
             if max_pages is not None and curr_page > max_pages:
@@ -296,41 +287,12 @@ class JgeFetcher:
             if not parsed.records:
                 break
 
-            stop_reached = False
             for rec in parsed.records:
-                if use_key_stop and existing_keys is not None:
-                    key = _record_merge_key(rec)
-                    if key in existing_keys:
-                        consecutive_known += 1
-                        if consecutive_known >= consecutive_known_stop:
-                            stop_reached = True
-                            break
-                        continue
-                    consecutive_known = 0
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                elif since_seq_no > 0 and rec.source_seq_no <= since_seq_no:
-                    stop_reached = True
-                    break
+                key = _record_merge_key(rec)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
                 collected.append(rec)
-
-            if stop_reached:
-                if use_key_stop:
-                    logger.info(
-                        "증분 중단 지점 도달 (기존 매장 %d건 연속 일치, 신규=%d건, page=%d)",
-                        consecutive_known,
-                        len(collected),
-                        curr_page,
-                    )
-                else:
-                    logger.info(
-                        "증분 중단 지점 도달 (since_seq_no=%d, 수집=%d건, page=%d)",
-                        since_seq_no,
-                        len(collected),
-                        curr_page,
-                    )
-                break
 
             if total_pages is not None and curr_page >= total_pages:
                 break
@@ -350,7 +312,7 @@ class JgeFetcher:
         """초기 페이지에서 공식 12개 searchCate1 옵션을 추출해 충돌 없이 분류별로 정확 수집한다.
 
         jge.go.kr의 번호 컬럼은 각 분류 검색 결과마다 1..N으로 다시 매겨지는 화면 순번이므로
-        source_seq_no가 아닌 매장 고유 키(지역+상호+주소)로 병합한다.
+        source_seq_no가 아닌 정규화 기반 매장 고유 ID로 병합한다.
         """
         first_all = self.fetch_page(curr_page=1, allow_empty=False)
         self.last_source_total_count = first_all.total_count
@@ -358,7 +320,7 @@ class JgeFetcher:
 
         if not options:
             logger.warning("searchCate1 옵션을 찾지 못해 전체 목록 모드로 수집합니다.")
-            return self.fetch_incremental(since_seq_no=0, max_pages=max_pages_per_category)
+            return self.fetch_all_pages(max_pages=max_pages_per_category)
 
         records_by_key: dict[str, RawStoreRecord] = {}
         for opt in options:
@@ -401,7 +363,7 @@ class JgeFetcher:
                     len(records_by_key),
                     first_all.total_count,
                 )
-                all_records = self.fetch_incremental(since_seq_no=0)
+                all_records = self.fetch_all_pages()
                 added_missing = 0
                 for rec in all_records:
                     key = _record_merge_key(rec)

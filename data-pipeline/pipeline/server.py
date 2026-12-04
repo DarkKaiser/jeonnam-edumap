@@ -217,7 +217,6 @@ def main() -> None:
 
     interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "168"))
     run_on_startup = _env_bool("RUN_ON_STARTUP_IF_EMPTY", True)
-    full_sync_every = int(os.getenv("FULL_SYNC_EVERY_N_RUNS", "4"))
     fetch_delay = float(os.getenv("FETCH_DELAY_SECONDS", "0.4"))
     checkpoint_every = int(os.getenv("CHECKPOINT_EVERY", "100"))
     notify_on_success = _env_bool("NOTIFY_ON_SUCCESS", True)
@@ -238,7 +237,7 @@ def main() -> None:
         "buildNumber": os.getenv("BUILD_NUMBER", "local"),
     }
 
-    def _run_sync(full_sync: bool):
+    def _run_sync():
         fetcher = JgeFetcher(delay_seconds=fetch_delay)
         cache = GeocodeCache(cache_dir / "geocode_cache.json")
         geocoder = StoreGeocoder(
@@ -246,13 +245,12 @@ def main() -> None:
             cache=cache,
             failed_csv_path=cache_dir / "failed_geocodes.csv",
             checkpoint_every=checkpoint_every,
-            retry_failed_cache=full_sync,
+            retry_failed_cache=True,
         )
         return execute_sync(
             fetcher=fetcher,
             geocoder=geocoder,
             public_dir=public_dir,
-            full_sync=full_sync,
             notifier=notifier,
             notify_on_success=notify_on_success,
             geocode_fail_rate_threshold=fail_rate_threshold,
@@ -264,7 +262,6 @@ def main() -> None:
         public_dir=public_dir,
         interval_hours=interval_hours,
         run_on_startup_if_empty=run_on_startup,
-        full_sync_every_n_runs=full_sync_every,
     )
 
     httpd = EduMapHTTPServer(

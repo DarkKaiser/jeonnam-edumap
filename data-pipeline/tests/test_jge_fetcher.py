@@ -9,7 +9,6 @@ from pipeline.jge_fetcher import (
     JgeFetcher,
     parse_jge_list_html,
 )
-from pipeline.normalizer import generate_stable_id
 
 SAMPLE_HTML_PAGE_1 = """
 <!DOCTYPE html>
@@ -88,7 +87,7 @@ def test_parse_jge_list_html_detects_dom_structure_change():
         parse_jge_list_html(broken_html)
 
 
-def test_fetch_incremental_stops_at_since_seq_no():
+def test_fetch_all_pages_collects_and_dedups_across_pages():
     class FakeResponse:
         def __init__(self, text: str) -> None:
             self.text = text
@@ -111,9 +110,15 @@ def test_fetch_incremental_stops_at_since_seq_no():
 
     session = FakeSession()
     fetcher = JgeFetcher(list_co=2, delay_seconds=0.0, session=session)  # type: ignore[arg-type]
-    records = fetcher.fetch_incremental(since_seq_no=11255)
+    records = fetcher.fetch_all_pages(max_pages=2)
 
-    assert [r.source_seq_no for r in records] == [11257, 11256]
+    assert [r.name for r in records] == [
+        "비티알골프",
+        "하늘피아노학원",
+        "벌툰광양본점",
+        "코레일",
+    ]
+    assert fetcher.last_source_total_count == 125
     assert len(session.calls) == 2
 
 
@@ -179,46 +184,3 @@ def test_fetch_full_with_categories_does_not_collide_on_row_numbers():
     assert by_name["광양스포츠"].official_category_label == "체육용품"
     # 임의 레코드의 source_seq_no를 125로 강제 변조하지 않아야 함
     assert max(r.source_seq_no for r in records) == 2
-
-
-def test_fetch_incremental_stops_by_normalized_existing_keys_even_when_seq_unchanged():
-    """총 건수(화면 순번)가 같아도 정규화 안정 ID 기준으로 신규 매장만 수집하고 중단한다."""
-    html_page = """
-    <html><body>
-    <div class="board_info">총 2건 (1 / 1 페이지)</div>
-    <table>
-      <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
-      <tbody>
-        <tr><td>2</td><td>여수</td><td>신규서점</td><td>서점</td><td>전라남도 여수시 중앙로 99</td></tr>
-        <tr><td>1</td><td>여수</td><td>비티알골프</td><td>스포츠용품점</td><td>전라남도 여수시 망마로61</td></tr>
-      </tbody>
-    </table>
-    </body></html>
-    """
-
-    class FakeResponse:
-        def __init__(self, text: str) -> None:
-            self.text = text
-            self.encoding = "utf-8"
-            self.apparent_encoding = "utf-8"
-
-        def raise_for_status(self) -> None:
-            return None
-
-    class FakeSession:
-        def __init__(self) -> None:
-            self.headers: dict[str, str] = {}
-
-        def post(self, url, data=None, timeout=None):
-            return FakeResponse(html_page)
-
-    existing_id = generate_stable_id("여수시", "비티알골프", "전남광주통합특별시 여수시 망마로61")
-    fetcher = JgeFetcher(list_co=50, delay_seconds=0.0, session=FakeSession())  # type: ignore[arg-type]
-    # since_seq_no=2 이지만 existing_keys 기반으로 신규 1건을 놓치지 않고 수집해야 함
-    records = fetcher.fetch_incremental(
-        since_seq_no=2,
-        existing_keys={existing_id},
-        consecutive_known_stop=1,
-    )
-    assert [r.name for r in records] == ["신규서점"]
-    assert fetcher.last_source_total_count == 2

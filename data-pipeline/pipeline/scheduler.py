@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SyncRunOutcome:
-    mode: str  # "initial" | "incremental" | "full"
+    mode: str  # "initial" | "full"
     changed: bool
     added_count: int
     total_count: int
@@ -142,99 +142,53 @@ def execute_sync(
     fetcher: JgeFetcher,
     geocoder: StoreGeocoder,
     public_dir: Path,
-    full_sync: bool = False,
     notifier: Optional[BaseNotifier] = None,
     notify_on_success: bool = True,
     geocode_fail_rate_threshold: float = 0.10,
     max_pages: Optional[int] = None,
 ) -> SyncRunOutcome:
-    """1회 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
+    """공식 12개 카테고리 전체 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
     started_at = time.monotonic()
     active_notifier = notifier or NoOpNotifier()
 
     existing_manifest = load_existing_manifest(public_dir)
     existing_stores = load_existing_stores(public_dir) if existing_manifest else []
     is_initial = existing_manifest is None
-
-    if is_initial:
-        mode = "initial"
-    elif full_sync:
-        mode = "full"
-    else:
-        mode = "incremental"
+    mode = "initial" if is_initial else "full"
 
     try:
-        removed_count = 0
-        if mode in ("initial", "full"):
-            raw_records = fetcher.fetch_full_with_categories(
-                max_pages_per_category=max_pages
-            )
-            normalized = normalize_records(raw_records)
-            # 기존 좌표를 동일 ID 기준으로 재활용해 불필요한 지오코딩 방지
-            prev_by_id = {s.id: s for s in existing_stores}
-            for s in normalized:
-                prev = prev_by_id.get(s.id)
-                if (
-                    prev
-                    and prev.address == s.address
-                    and prev.latitude is not None
-                    and prev.longitude is not None
-                ):
-                    s.latitude = prev.latitude
-                    s.longitude = prev.longitude
-            merged_stores = normalized
-            new_ids = {s.id for s in merged_stores}
-            added_count = sum(1 for sid in new_ids if sid not in prev_by_id)
-            removed_count = sum(1 for sid in prev_by_id if sid not in new_ids)
-        else:
-            prev_max_seq = int(existing_manifest.get("maxSeqNo", 0)) if existing_manifest else 0
-            existing_ids = {s.id for s in existing_stores}
-            new_raw = fetcher.fetch_incremental(
-                since_seq_no=prev_max_seq,
-                max_pages=max_pages,
-                existing_keys=existing_ids or None,
-            )
-            new_normalized = normalize_records(new_raw)
-            merged_by_id: dict[str, NormalizedStore] = {s.id: s for s in existing_stores}
-            added_count = 0
-            for s in new_normalized:
-                # 이미 존재하는 매장은 기존 공식 카테고리·좌표를 보존하고 신규 매장만 추가
-                if s.id in merged_by_id:
-                    continue
-                merged_by_id[s.id] = s
-                added_count += 1
-            merged_stores = sorted(
-                merged_by_id.values(),
-                key=lambda s: (s.sigungu, s.name, s.address, s.id),
-            )
+        raw_records = fetcher.fetch_full_with_categories(
+            max_pages_per_category=max_pages
+        )
+        normalized = normalize_records(raw_records)
+
+        # 기존 좌표를 동일 ID·동일 주소 기준으로 재활용해 불필요한 API 재호출 방지
+        prev_by_id = {s.id: s for s in existing_stores}
+        for s in normalized:
+            prev = prev_by_id.get(s.id)
+            if (
+                prev
+                and prev.address == s.address
+                and prev.latitude is not None
+                and prev.longitude is not None
+            ):
+                s.latitude = prev.latitude
+                s.longitude = prev.longitude
+
+        merged_stores = normalized
+        new_ids = {s.id for s in merged_stores}
+        added_count = sum(1 for sid in new_ids if sid not in prev_by_id)
+        removed_count = sum(1 for sid in prev_by_id if sid not in new_ids)
 
         prev_total = len(existing_stores)
         prev_geocoded = int(existing_manifest.get("geocodedCount", 0)) if existing_manifest else 0
 
-        if mode == "incremental" and added_count == 0 and existing_manifest is not None:
-            elapsed = time.monotonic() - started_at
-            logger.info("신규/변경 가맹점이 없어 번들 재빌드를 건너뜁니다 (total=%d).", prev_total)
-            return SyncRunOutcome(
-                mode=mode,
-                changed=False,
-                added_count=0,
-                total_count=int(existing_manifest.get("totalCount", prev_total)),
-                geocoded_count=prev_geocoded,
-                ungeocoded_count=int(existing_manifest.get("ungeocodedCount", 0)),
-                version=str(existing_manifest.get("version", "")),
-                elapsed_seconds=elapsed,
-                geocode_stats=GeocodeStats(
-                    total=0, cache_hits=0, api_calls=0, succeeded=0, failed=0
-                ),
-                removed_count=0,
-            )
-
-        # 지오코딩 실행 (신규/미좌표 레코드 중심, full_sync 시 실패 캐시 재시도 포함 가능)
+        # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상)
         geocode_stats = geocoder.geocode_all(merged_stores)
 
-        # full_sync 후에도 매장·카테고리·주소·좌표 변화가 전혀 없으면 번들 재빌드 생략
+        # 정기 전체 재동기화 후에도 매장·카테고리·주소·좌표 변화가 전혀 없으면 번들 재빌드 생략
         if (
-            mode == "full"
+            not is_initial
             and existing_manifest is not None
             and _stores_fingerprint(merged_stores) == _stores_fingerprint(existing_stores)
         ):
@@ -334,44 +288,38 @@ def _mode_label(mode: str) -> str:
     return {
         "initial": "최초 전체 수집",
         "full": "정기 전체 재동기화",
-        "incremental": "증분 수집",
     }.get(mode, mode)
 
 
 class BackgroundSyncScheduler:
-    """단일 컨테이너 내부에서 주기적으로 수집을 실행하는 데몬 스레드 스케줄러."""
+    """단일 컨테이너 내부에서 주기적으로 전체 재동기화를 실행하는 데몬 스레드 스케줄러."""
 
     def __init__(
         self,
-        sync_fn: Callable[[bool], SyncRunOutcome],
+        sync_fn: Callable[[], SyncRunOutcome],
         state: SyncState,
         public_dir: Path,
         interval_hours: float = 168.0,
         run_on_startup_if_empty: bool = True,
-        full_sync_every_n_runs: int = 4,
     ) -> None:
         self.sync_fn = sync_fn
         self.state = state
         self.public_dir = public_dir
         self.interval_seconds = max(60.0, interval_hours * 3600.0)
         self.run_on_startup_if_empty = run_on_startup_if_empty
-        self.full_sync_every_n_runs = max(1, full_sync_every_n_runs)
         self._stop_event = threading.Event()
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._run_count = 0
 
-    def should_run_full_sync(self, next_run_number: int) -> bool:
-        return next_run_number % self.full_sync_every_n_runs == 0
-
-    def trigger_once(self, full_sync: bool = False) -> Optional[SyncRunOutcome]:
+    def trigger_once(self) -> Optional[SyncRunOutcome]:
         if not self._run_lock.acquire(blocking=False):
             logger.info("이미 동기화가 진행 중이어서 이번 실행을 건너뜁니다.")
             return None
 
         self.state.mark_started()
         try:
-            outcome = self.sync_fn(full_sync)
+            outcome = self.sync_fn()
             manifest = load_existing_manifest(self.public_dir) or {
                 "version": outcome.version,
                 "totalCount": outcome.total_count,
@@ -396,9 +344,8 @@ class BackgroundSyncScheduler:
         )
         self._thread.start()
         logger.info(
-            "백그라운드 수집 스케줄러 시작 (주기=%.1f시간, 전체재동기화=%d회마다)",
+            "백그라운드 수집 스케줄러 시작 (주기=%.1f시간, 방식=전체 재동기화)",
             self.interval_seconds / 3600.0,
-            self.full_sync_every_n_runs,
         )
 
     def stop(self, timeout: float = 10.0) -> None:
@@ -408,11 +355,10 @@ class BackgroundSyncScheduler:
 
     def _loop(self) -> None:
         if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
-            logger.info("초기 manifest.json이 없어 최초 수집을 시작합니다.")
-            self.trigger_once(full_sync=True)
+            logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
+            self.trigger_once()
 
         while not self._stop_event.wait(self.interval_seconds):
             self._run_count += 1
-            is_full = self.should_run_full_sync(self._run_count)
-            logger.info("정기 동기화 실행 #%d (full=%s)", self._run_count, is_full)
-            self.trigger_once(full_sync=is_full)
+            logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
+            self.trigger_once()

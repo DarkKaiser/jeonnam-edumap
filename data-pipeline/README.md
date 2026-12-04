@@ -4,7 +4,7 @@
 
 ## 주요 기능
 
-- **공식 12개 카테고리 1:1 수집**: `jge.go.kr`의 `searchCate1` 12개 분류별 전체 수집 + `sourceSeqNo` 기반 고속 증분 수집
+- **공식 12개 카테고리 1:1 전체 재동기화**: `jge.go.kr`의 `searchCate1` 12개 분류별 전체 수집 + 미분류 누락 자동 보완 + 정규화 기반 매장 고유 ID 병합 (기존 유효 좌표 재활용, 변동 0건 시 번들 재빌드·알림 생략)
 - **전남광주통합특별시 주소 정규화**: 오타 접두사(`광주통합특별시`, `전남광주특별통합시` 등) 및 시·군명 누락 자동 보정
 - **카카오 로컬 API 3단계 폴백 지오코딩**:
   1. 정규화 공식 주소 (`전남광주통합특별시 ...`)
@@ -14,7 +14,7 @@
   - 최종 실패 레코드는 `/data/cache/failed_geocodes.csv`에 기록하고, 번들에는 `latitude: null, longitude: null`로 보존해 앱 목록 검색에서 누락 방지
 - **무중단 원자적 교체 & 초경량 정적 서빙 (`:18080`)**:
   - `GET /manifest.json` (`Cache-Control: no-cache`, `ETag` / `304`)
-  - `GET /stores.json.gz` (`Content-Type: application/gzip`, `Cache-Control: public, max-age=3600`, `ETag` / `304`)
+  - `GET /stores.json.gz` (`Content-Type: application/gzip`, `Cache-Control: no-cache`, `ETag` / `304`)
   - `GET /health` (빌드 버전·커밋·동기화 상태·총 건수 JSON)
 - **`notify-server` 알림 연동**: 크롤링/DOM 변경·지오코딩 API 오류·5xx 서버 오류 시 `error_occurred: true` 알림, 신규 가맹점 반영 시 요약 알림(`error_occurred: false`) 발송
 
@@ -69,11 +69,8 @@
 ### 5. 수동 즉시 갱신 명령어
 
 ```bash
-# 증분 수집 즉시 실행 (알림 포함)
-docker exec jeonnam-edumap-server python -m scripts.build_dataset --source jge --incremental --notify
-
-# 공식 12개 카테고리 전체 재동기화
-docker exec jeonnam-edumap-server python -m scripts.build_dataset --source jge --full --notify
+# 공식 12개 카테고리 전체 재동기화 즉시 실행 (알림 포함)
+docker exec jeonnam-edumap-server python -m scripts.build_dataset --source jge --notify
 ```
 
 ---
