@@ -61,10 +61,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     GIT_COMMIT_HASH="${GIT_COMMIT_HASH}" \
     GIT_TREE_STATE="${GIT_TREE_STATE}" \
     BUILD_DATE="${BUILD_DATE}" \
-    BUILD_NUMBER="${BUILD_NUMBER}" \
-    DATA_DIR="/data" \
-    SERVER_HOST="0.0.0.0" \
-    SERVER_PORT="18080"
+    BUILD_NUMBER="${BUILD_NUMBER}"
 
 WORKDIR /app
 
@@ -90,7 +87,7 @@ COPY --chown=appuser:appuser secrets/${APP_NAME}.운영.env /docker-entrypoint/d
 USER appuser
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS http://localhost:18080/health || exit 1
+    CMD curl -fsS http://localhost:${SERVER_PORT:-18080}/health || exit 1
 
 EXPOSE 18080
 

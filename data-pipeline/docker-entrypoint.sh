@@ -14,11 +14,11 @@ log_error() {
 }
 
 APP_NAME="${APP_NAME:-jeonnam-edumap-server}"
-DATA_DIR="${DATA_DIR:-/data}"
-CONFIG_FILE="${DATA_DIR}/${APP_NAME}.env"
+BASE_DATA_DIR="${DATA_DIR:-/data}"
+CONFIG_FILE="${BASE_DATA_DIR}/${APP_NAME}.env"
 LATEST_CONFIG_FILE="/docker-entrypoint/dist/${APP_NAME}.env"
 
-mkdir -p "${DATA_DIR}/cache" "${DATA_DIR}/public"
+mkdir -p "${BASE_DATA_DIR}/cache" "${BASE_DATA_DIR}/public"
 
 # secrets 서브모듈에서 패키징된 최신 운영 설정을 ${DATA_DIR}/${APP_NAME}.env 로 자동 배치
 if [ -f "${LATEST_CONFIG_FILE}" ]; then
@@ -56,6 +56,10 @@ if [ -f "${CONFIG_FILE}" ]; then
 else
     log_warn "${CONFIG_FILE} 파일이 없습니다. 컨테이너 환경변수로 실행합니다."
 fi
+
+# .env 에서도 DATA_DIR 이 지정되지 않았다면 기본값(/data) 보장 및 하위 디렉토리 생성
+export DATA_DIR="${DATA_DIR:-${BASE_DATA_DIR}}"
+mkdir -p "${DATA_DIR}/cache" "${DATA_DIR}/public"
 
 log_info "애플리케이션 시작: $*"
 exec "$@"
