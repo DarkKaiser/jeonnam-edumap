@@ -7,41 +7,28 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
-import com.naver.maps.geometry.LatLng
-import com.naver.maps.map.CameraAnimation
-import com.naver.maps.map.CameraUpdate
-import com.naver.maps.map.NaverMap
-import com.naver.maps.map.clustering.ClusterMarkerInfo
-import com.naver.maps.map.clustering.Clusterer
-import com.naver.maps.map.clustering.ClusteringKey
-import com.naver.maps.map.clustering.DefaultClusterMarkerUpdater
-import com.naver.maps.map.clustering.DefaultLeafMarkerUpdater
-import com.naver.maps.map.clustering.LeafMarkerInfo
-import com.naver.maps.map.overlay.Marker
-import com.naver.maps.map.overlay.OverlayImage
-
-class StoreClusterKey(
-    val storeId: String,
-    private val latLng: LatLng,
-) : ClusteringKey {
-    override fun getPosition(): LatLng = latLng
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is StoreClusterKey) return false
-        return storeId == other.storeId
-    }
-
-    override fun hashCode(): Int = storeId.hashCode()
-}
+import com.darkkaiser.jeonnamedumap.domain.util.ClusterItem
+import com.darkkaiser.jeonnamedumap.domain.util.StoreClusterer
+import com.kakao.vectormap.KakaoMap
+import com.kakao.vectormap.LatLng
+import com.kakao.vectormap.camera.CameraAnimation
+import com.kakao.vectormap.camera.CameraUpdateFactory
+import com.kakao.vectormap.label.LabelLayer
+import com.kakao.vectormap.label.LabelLayerOptions
+import com.kakao.vectormap.label.LabelOptions
+import com.kakao.vectormap.label.LabelStyle
+import com.kakao.vectormap.label.LabelStyles
+import com.kakao.vectormap.label.LabelTextBuilder
+import com.kakao.vectormap.label.LabelTextStyle
 
 /**
- * 줌 레벨 3단계(시·군 배지 -> 네이티브 클러스터 -> 개별/동일 건물 묶음 핀) 오버레이 렌더링 컨트롤러.
+ * 카카오맵 SDK v2 기반 3단계(시·군 배지 -> 격자 클러스터 -> 개별/동일 건물 묶음 핀) 오버레이 렌더링 컨트롤러.
  */
 class MapOverlayController(
     private val context: Context,
@@ -50,305 +37,390 @@ class MapOverlayController(
     private val onBuildingGroupClicked: (SameLocationGroup) -> Unit,
 ) {
     private val density = context.resources.displayMetrics.density
-    private val activeMarkers = mutableListOf<Marker>()
-    private var clusterer: Clusterer<StoreClusterKey>? = null
 
-    private val sigunguBadgeCache = HashMap<String, OverlayImage>()
-    private val clusterIconCache = HashMap<Int, OverlayImage>()
-    private val pinIconCache = HashMap<StoreCategory, OverlayImage>()
-    private val multiPinIconCache = HashMap<Int, OverlayImage>()
+    private val sigunguStyleCache = HashMap<String, LabelStyles>()
+    private val clusterStyleCache = HashMap<Int, LabelStyles>()
+    private val pinStyleCache = HashMap<StoreCategory, LabelStyles>()
+    private val multiPinStyleCache = HashMap<Int, LabelStyles>()
+    private var userLocationStyle: LabelStyles? = null
 
+    private var userLocationLayer: LabelLayer? = null
     private var lastRenderSignature: String = ""
 
+    fun attachClickListener(kakaoMap: KakaoMap) {
+        kakaoMap.setOnLabelClickListener { map, _, label ->
+            when (val tag = label.tag) {
+                is SigunguAggregate -> {
+                    onSigunguClicked(tag)
+                    true
+                }
+                is ClusterItem.Cluster -> {
+                    val nextZoom = (map.zoomLevel + 2).coerceAtMost(16)
+                    map.moveCamera(
+                        CameraUpdateFactory.newCenterPosition(
+                            LatLng.from(tag.latitude, tag.longitude),
+                            nextZoom,
+                        ),
+                        CameraAnimation.from(350),
+                    )
+                    true
+                }
+                is Store -> {
+                    onStoreClicked(tag)
+                    true
+                }
+                is SameLocationGroup -> {
+                    onBuildingGroupClicked(tag)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     fun render(
-        naverMap: NaverMap,
+        kakaoMap: KakaoMap,
         displayMode: MapDisplayMode,
+        zoom: Double,
         sigunguCounts: List<SigunguAggregate>,
         storesInBounds: List<Store>,
         coordinateGroups: List<SameLocationGroup>,
     ) {
-        val signature = buildSignature(displayMode, sigunguCounts, storesInBounds, coordinateGroups)
+        val signature = buildSignature(
+            displayMode,
+            zoom.toInt(),
+            sigunguCounts,
+            storesInBounds,
+            coordinateGroups,
+        )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
 
-        clearOverlays()
+        val layer = kakaoMap.labelManager?.layer ?: return
+        layer.removeAll()
 
         when (displayMode) {
-            MapDisplayMode.SIGUNGU_BADGE -> renderSigunguBadges(naverMap, sigunguCounts)
-            MapDisplayMode.CLUSTER -> renderCluster(naverMap, storesInBounds)
-            MapDisplayMode.INDIVIDUAL_PIN -> renderIndividualAndBuildingPins(naverMap, coordinateGroups)
+            MapDisplayMode.SIGUNGU_BADGE -> renderSigunguBadges(kakaoMap, layer, sigunguCounts)
+            MapDisplayMode.CLUSTER -> renderClusters(kakaoMap, layer, storesInBounds, zoom)
+            MapDisplayMode.INDIVIDUAL_PIN -> renderIndividualAndBuildingPins(kakaoMap, layer, coordinateGroups)
         }
+    }
+
+    fun renderUserLocation(
+        kakaoMap: KakaoMap,
+        userLocation: LatLngPoint?,
+    ) {
+        val labelManager = kakaoMap.labelManager ?: return
+        val layer = userLocationLayer ?: labelManager.addLayer(
+            LabelLayerOptions.from(USER_LOCATION_LAYER_ID),
+        )?.also { userLocationLayer = it } ?: return
+
+        layer.removeAll()
+        if (userLocation == null) return
+
+        val styles = getOrCreateUserLocationStyle(kakaoMap) ?: return
+        val options = LabelOptions.from(LatLng.from(userLocation.latitude, userLocation.longitude))
+            .setStyles(styles)
+            .setRank(100)
+        layer.addLabel(options)
     }
 
     fun clear() {
-        clearOverlays()
+        sigunguStyleCache.clear()
+        clusterStyleCache.clear()
+        pinStyleCache.clear()
+        multiPinStyleCache.clear()
+        userLocationStyle = null
+        userLocationLayer = null
         lastRenderSignature = ""
     }
 
-    private fun clearOverlays() {
-        activeMarkers.forEach { it.map = null }
-        activeMarkers.clear()
-        clusterer?.map = null
-        clusterer?.clear()
-    }
-
     private fun renderSigunguBadges(
-        naverMap: NaverMap,
+        kakaoMap: KakaoMap,
+        layer: LabelLayer,
         sigunguCounts: List<SigunguAggregate>,
     ) {
-        sigunguCounts.forEach { agg ->
-            val marker = Marker().apply {
-                position = LatLng(agg.centerLat, agg.centerLng)
-                icon = getOrCreateSigunguBadge(agg.sigungu, agg.count)
-                zIndex = 20
-                setOnClickListener {
-                    onSigunguClicked(agg)
-                    true
-                }
-                map = naverMap
-            }
-            activeMarkers += marker
+        for (agg in sigunguCounts) {
+            val styles = getOrCreateSigunguBadgeStyle(kakaoMap, agg.sigungu, agg.count) ?: continue
+            val options = LabelOptions.from(LatLng.from(agg.centerLat, agg.centerLng))
+                .setStyles(styles)
+                .setTag(agg)
+                .setRank(20)
+            layer.addLabel(options)
         }
     }
 
-    private fun renderCluster(
-        naverMap: NaverMap,
+    private fun renderClusters(
+        kakaoMap: KakaoMap,
+        layer: LabelLayer,
         stores: List<Store>,
+        zoom: Double,
     ) {
-        val geocoded = stores.filter { it.latitude != null && it.longitude != null }
-        if (geocoded.isEmpty()) return
-
-        val manager = clusterer ?: Clusterer.Builder<StoreClusterKey>()
-            .minZoom(5)
-            .maxZoom(16)
-            .screenDistance(68.0)
-            .clusterMarkerUpdater(
-                object : DefaultClusterMarkerUpdater() {
-                    override fun updateClusterMarker(info: ClusterMarkerInfo, marker: Marker) {
-                        marker.icon = getOrCreateClusterBadge(info.size)
-                        marker.captionText = ""
-                        marker.zIndex = 15
-                        marker.setOnClickListener {
-                            val nextZoom = (naverMap.cameraPosition.zoom + 2.0).coerceAtMost(15.5)
-                            naverMap.moveCamera(
-                                CameraUpdate.scrollAndZoomTo(info.position, nextZoom)
-                                    .animate(CameraAnimation.Easing),
-                            )
-                            true
-                        }
-                    }
-                },
-            )
-            .leafMarkerUpdater(
-                object : DefaultLeafMarkerUpdater() {
-                    override fun updateLeafMarker(info: LeafMarkerInfo, marker: Marker) {
-                        val store = info.tag as? Store ?: return
-                        marker.icon = getOrCreateCategoryPin(store.category)
-                        marker.captionText = store.name
-                        marker.captionTextSize = 11f
-                        marker.captionHaloColor = Color.WHITE
-                        marker.zIndex = 10
-                        marker.setOnClickListener {
-                            onStoreClicked(store)
-                            true
-                        }
-                    }
-                },
-            )
-            .build()
-            .also { clusterer = it }
-
-        val keyTagMap = HashMap<StoreClusterKey, Any?>(geocoded.size)
-        for (store in geocoded) {
-            val key = StoreClusterKey(
-                storeId = store.id,
-                latLng = LatLng(store.latitude!!, store.longitude!!),
-            )
-            keyTagMap[key] = store
+        val items = StoreClusterer.cluster(stores, zoom)
+        for (item in items) {
+            when (item) {
+                is ClusterItem.Cluster -> {
+                    val styles = getOrCreateClusterStyle(kakaoMap, item.count) ?: continue
+                    val options = LabelOptions.from(LatLng.from(item.latitude, item.longitude))
+                        .setStyles(styles)
+                        .setTag(item)
+                        .setRank(15)
+                    layer.addLabel(options)
+                }
+                is ClusterItem.Single -> {
+                    val store = item.store
+                    val lat = store.latitude ?: continue
+                    val lng = store.longitude ?: continue
+                    val styles = getOrCreateCategoryPinStyle(kakaoMap, store.category) ?: continue
+                    val options = LabelOptions.from(LatLng.from(lat, lng))
+                        .setStyles(styles)
+                        .setTexts(LabelTextBuilder().setTexts(store.name))
+                        .setTag(store)
+                        .setRank(10)
+                    layer.addLabel(options)
+                }
+            }
         }
-        manager.addAll(keyTagMap)
-        manager.map = naverMap
     }
 
     private fun renderIndividualAndBuildingPins(
-        naverMap: NaverMap,
+        kakaoMap: KakaoMap,
+        layer: LabelLayer,
         coordinateGroups: List<SameLocationGroup>,
     ) {
-        coordinateGroups.forEach { group ->
-            val marker = Marker().apply {
-                position = LatLng(group.latitude, group.longitude)
-                if (group.isMultiStore) {
-                    icon = getOrCreateMultiStorePin(group.stores.size)
-                    captionText = "${group.primaryStore.name} 외 ${group.stores.size - 1}곳"
-                    zIndex = 25
-                    setOnClickListener {
-                        onBuildingGroupClicked(group)
-                        true
-                    }
-                } else {
-                    val store = group.primaryStore
-                    icon = getOrCreateCategoryPin(store.category)
-                    captionText = store.name
-                    zIndex = 10
-                    setOnClickListener {
-                        onStoreClicked(store)
-                        true
-                    }
-                }
-                captionTextSize = 11.5f
-                captionHaloColor = Color.WHITE
-                isHideCollidedCaptions = true
-                map = naverMap
+        for (group in coordinateGroups) {
+            val pos = LatLng.from(group.latitude, group.longitude)
+            if (group.isMultiStore) {
+                val styles = getOrCreateMultiStorePinStyle(kakaoMap, group.stores.size) ?: continue
+                val options = LabelOptions.from(pos)
+                    .setStyles(styles)
+                    .setTexts(
+                        LabelTextBuilder().setTexts(
+                            "${group.primaryStore.name} 외 ${group.stores.size - 1}곳",
+                        ),
+                    )
+                    .setTag(group)
+                    .setRank(25)
+                layer.addLabel(options)
+            } else {
+                val store = group.primaryStore
+                val styles = getOrCreateCategoryPinStyle(kakaoMap, store.category) ?: continue
+                val options = LabelOptions.from(pos)
+                    .setStyles(styles)
+                    .setTexts(LabelTextBuilder().setTexts(store.name))
+                    .setTag(store)
+                    .setRank(10)
+                layer.addLabel(options)
             }
-            activeMarkers += marker
         }
     }
 
-    private fun getOrCreateSigunguBadge(sigungu: String, count: Int): OverlayImage {
+    private fun captionTextStyle(): LabelTextStyle {
+        val textSizePx = (11.5f * density).toInt().coerceAtLeast(18)
+        val strokePx = (2f * density).toInt().coerceAtLeast(2)
+        return LabelTextStyle.from(textSizePx, Color.parseColor("#111827"), strokePx, Color.WHITE)
+    }
+
+    private fun getOrCreateSigunguBadgeStyle(
+        kakaoMap: KakaoMap,
+        sigungu: String,
+        count: Int,
+    ): LabelStyles? {
         val label = "$sigungu $count"
-        return sigunguBadgeCache.getOrPut(label) {
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 12.5f * density
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val textWidth = textPaint.measureText(label)
-            val padH = 12f * density
-            val padV = 7f * density
-            val width = (textWidth + padH * 2).toInt().coerceAtLeast((64 * density).toInt())
-            val height = (textPaint.textSize + padV * 2).toInt()
+        sigunguStyleCache[label]?.let { return it }
 
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val rect = RectF(1f, 1f, width - 1f, height - 1f)
-
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1D4ED8")
-                style = Paint.Style.FILL
-            }
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2f * density
-            }
-            val radius = height / 2f
-            canvas.drawRoundRect(rect, radius, radius, bgPaint)
-            canvas.drawRoundRect(rect, radius, radius, strokePaint)
-
-            val baseline = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, (width - textWidth) / 2f, baseline, textPaint)
-            OverlayImage.fromBitmap(bitmap)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12.5f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        val textWidth = textPaint.measureText(label)
+        val padH = 12f * density
+        val padV = 7f * density
+        val width = (textWidth + padH * 2).toInt().coerceAtLeast((64 * density).toInt())
+        val height = (textPaint.textSize + padV * 2).toInt()
+
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = RectF(1f, 1f, width - 1f, height - 1f)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1D4ED8")
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+        }
+        val radius = height / 2f
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+
+        val baseline = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(label, (width - textWidth) / 2f, baseline, textPaint)
+
+        val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { sigunguStyleCache[label] = it }
     }
 
-    private fun getOrCreateClusterBadge(size: Int): OverlayImage {
-        return clusterIconCache.getOrPut(size) {
-            val diameterDp = when {
-                size >= 100 -> 48f
-                size >= 20 -> 42f
-                else -> 36f
-            }
-            val bgColor = when {
-                size >= 100 -> Color.parseColor("#1E3A8A")
-                size >= 20 -> Color.parseColor("#1D4ED8")
-                else -> Color.parseColor("#0D9488")
-            }
-            val px = (diameterDp * density).toInt()
-            val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val center = px / 2f
+    private fun getOrCreateClusterStyle(
+        kakaoMap: KakaoMap,
+        size: Int,
+    ): LabelStyles? {
+        clusterStyleCache[size]?.let { return it }
 
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2.5f * density
-            }
-            canvas.drawCircle(center, center, center - 2f * density, bgPaint)
-            canvas.drawCircle(center, center, center - 2f * density, borderPaint)
-
-            val label = if (size > 999) "999+" else size.toString()
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 13f * density
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-            }
-            val baseline = center - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, center, baseline, textPaint)
-            OverlayImage.fromBitmap(bitmap)
+        val diameterDp = when {
+            size >= 100 -> 48f
+            size >= 20 -> 42f
+            else -> 36f
         }
+        val bgColor = when {
+            size >= 100 -> Color.parseColor("#1E3A8A")
+            size >= 20 -> Color.parseColor("#1D4ED8")
+            else -> Color.parseColor("#0D9488")
+        }
+        val px = (diameterDp * density).toInt()
+        val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val center = px / 2f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f * density
+        }
+        canvas.drawCircle(center, center, center - 2f * density, bgPaint)
+        canvas.drawCircle(center, center, center - 2f * density, borderPaint)
+
+        val label = if (size > 999) "999+" else size.toString()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val baseline = center - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(label, center, baseline, textPaint)
+
+        val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { clusterStyleCache[size] = it }
     }
 
-    private fun getOrCreateCategoryPin(category: StoreCategory): OverlayImage {
-        return pinIconCache.getOrPut(category) {
-            val width = (28f * density).toInt()
-            val height = (34f * density).toInt()
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val cx = width / 2f
-            val r = 11f * density
-            val cy = r + 2f * density
+    private fun getOrCreateCategoryPinStyle(
+        kakaoMap: KakaoMap,
+        category: StoreCategory,
+    ): LabelStyles? {
+        pinStyleCache[category]?.let { return it }
 
-            val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = category.colorArgb.toInt()
-            }
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2f * density
-            }
-            val innerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val width = (28f * density).toInt()
+        val height = (34f * density).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val cx = width / 2f
+        val r = 11f * density
+        val cy = r + 2f * density
 
-            // 하단 포인터 삼각형
-            val pointerPath = android.graphics.Path().apply {
-                moveTo(cx - r * 0.55f, cy + r * 0.65f)
-                lineTo(cx + r * 0.55f, cy + r * 0.65f)
-                lineTo(cx, height - 2f * density)
-                close()
-            }
-            canvas.drawPath(pointerPath, pinPaint)
-            canvas.drawCircle(cx, cy, r, pinPaint)
-            canvas.drawCircle(cx, cy, r, borderPaint)
-            canvas.drawCircle(cx, cy, r * 0.36f, innerDot)
-            OverlayImage.fromBitmap(bitmap)
+        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = category.colorArgb.toInt()
         }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+        }
+        val innerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+        val pointerPath = android.graphics.Path().apply {
+            moveTo(cx - r * 0.55f, cy + r * 0.65f)
+            lineTo(cx + r * 0.55f, cy + r * 0.65f)
+            lineTo(cx, height - 2f * density)
+            close()
+        }
+        canvas.drawPath(pointerPath, pinPaint)
+        canvas.drawCircle(cx, cy, r, pinPaint)
+        canvas.drawCircle(cx, cy, r, borderPaint)
+        canvas.drawCircle(cx, cy, r * 0.36f, innerDot)
+
+        val style = LabelStyle.from(bitmap)
+            .setAnchorPoint(0.5f, 1.0f)
+            .setTextStyles(captionTextStyle())
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { pinStyleCache[category] = it }
     }
 
-    private fun getOrCreateMultiStorePin(count: Int): OverlayImage {
-        return multiPinIconCache.getOrPut(count) {
-            val label = "${count}곳"
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 12f * density
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val textW = textPaint.measureText(label)
-            val width = (textW + 18f * density).toInt().coerceAtLeast((42f * density).toInt())
-            val height = (28f * density).toInt()
+    private fun getOrCreateMultiStorePinStyle(
+        kakaoMap: KakaoMap,
+        count: Int,
+    ): LabelStyles? {
+        multiPinStyleCache[count]?.let { return it }
 
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val rect = RectF(1.5f, 1.5f, width - 1.5f, height - 1.5f)
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#0F766E")
-            }
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 2f * density
-            }
-            canvas.drawRoundRect(rect, height / 2f, height / 2f, bgPaint)
-            canvas.drawRoundRect(rect, height / 2f, height / 2f, strokePaint)
-
-            val baseline = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, (width - textW) / 2f, baseline, textPaint)
-            OverlayImage.fromBitmap(bitmap)
+        val label = "${count}곳"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        val textW = textPaint.measureText(label)
+        val width = (textW + 18f * density).toInt().coerceAtLeast((42f * density).toInt())
+        val height = (28f * density).toInt()
+
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = RectF(1.5f, 1.5f, width - 1.5f, height - 1.5f)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F766E")
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+        }
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, bgPaint)
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, strokePaint)
+
+        val baseline = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(label, (width - textW) / 2f, baseline, textPaint)
+
+        val style = LabelStyle.from(bitmap)
+            .setAnchorPoint(0.5f, 0.5f)
+            .setTextStyles(captionTextStyle())
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { multiPinStyleCache[count] = it }
+    }
+
+    private fun getOrCreateUserLocationStyle(kakaoMap: KakaoMap): LabelStyles? {
+        userLocationStyle?.let { return it }
+
+        val px = (24f * density).toInt()
+        val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val center = px / 2f
+
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(64, 37, 99, 235)
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+        }
+        canvas.drawCircle(center, center, center, haloPaint)
+        canvas.drawCircle(center, center, 7.5f * density, borderPaint)
+        canvas.drawCircle(center, center, 5.5f * density, dotPaint)
+
+        val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { userLocationStyle = it }
     }
 
     private fun buildSignature(
         mode: MapDisplayMode,
+        zoomBucket: Int,
         sigungus: List<SigunguAggregate>,
         stores: List<Store>,
         groups: List<SameLocationGroup>,
@@ -357,9 +429,13 @@ class MapOverlayController(
             MapDisplayMode.SIGUNGU_BADGE ->
                 "S:${sigungus.joinToString("|") { "${it.sigungu}:${it.count}" }}"
             MapDisplayMode.CLUSTER ->
-                "C:${stores.size}:${stores.take(20).joinToString(",") { it.id }}"
+                "C:$zoomBucket:${stores.size}:${stores.take(20).joinToString(",") { it.id }}"
             MapDisplayMode.INDIVIDUAL_PIN ->
                 "I:${groups.size}:${groups.take(30).joinToString(",") { "${it.key}:${it.stores.size}" }}"
         }
+    }
+
+    companion object {
+        private const val USER_LOCATION_LAYER_ID = "user_location_layer"
     }
 }

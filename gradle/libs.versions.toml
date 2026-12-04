@@ -13,7 +13,7 @@ datastore = "1.1.2"
 okhttp = "4.12.0"
 kotlinxSerializationJson = "1.7.3"
 coroutines = "1.9.0"
-naverMapSdk = "3.22.1"
+kakaoMapSdk = "2.15.2"
 playServicesLocation = "21.3.0"
 junit = "4.13.2"
 turbine = "1.2.0"
@@ -54,7 +54,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 
-naver-map-sdk = { group = "com.naver.maps", name = "map-sdk", version.ref = "naverMapSdk" }
+kakao-map-sdk = { group = "com.kakao.maps.open", name = "android", version.ref = "kakaoMapSdk" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

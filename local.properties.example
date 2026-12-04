@@ -4,9 +4,9 @@
 # Android SDK 경로 (Android Studio 에서 프로젝트를 열면 자동으로 채워집니다)
 # sdk.dir=C\:\\Users\\<사용자명>\\AppData\\Local\\Android\\Sdk
 
-# 네이버 클라우드 플랫폼(NCP) Maps Dynamic Map Client ID (NCP_KEY_ID)
-# 주의: NCP 콘솔에 Android 패키지명 com.darkkaiser.jeonnamedumap 을 정확히 등록해야 합니다.
-NAVER_MAP_CLIENT_ID=
+# 카카오 디벨로퍼스 네이티브 앱 키 (카카오맵 SDK v2)
+# 주의: 카카오 디벨로퍼스에서 카카오맵 ON 및 Android 패키지명(com.darkkaiser.jeonnamedumap)·키 해시를 등록해야 합니다.
+KAKAO_NATIVE_APP_KEY=
 
 # 라즈베리파이 데이터 서버의 manifest.json HTTPS 주소
 # (미설정 시 앱 내장 시드 데이터로 안전 동작합니다.)

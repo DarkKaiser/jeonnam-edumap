@@ -1,8 +1,10 @@
 package com.darkkaiser.jeonnamedumap
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,15 +17,28 @@ import androidx.core.content.ContextCompat
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamedumap.ui.main.MainScreen
 import com.darkkaiser.jeonnamedumap.ui.theme.JeonnamEduMapTheme
-import com.naver.maps.map.util.FusedLocationSource
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainMapViewModel by viewModels()
-    private lateinit var locationSource: FusedLocationSource
+    private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var hasLocationPermission by mutableStateOf(false)
+    private var locationUpdatesActive = false
+
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            val location = result.lastLocation ?: return
+            viewModel.onUserLocationUpdated(location.latitude, location.longitude)
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -31,13 +46,16 @@ class MainActivity : ComponentActivity() {
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         hasLocationPermission = granted
+        if (granted) {
+            startLocationUpdates()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        locationSource = FusedLocationSource(this, LOCATION_PERMISSION_REQUEST_CODE)
+        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         hasLocationPermission = checkLocationPermission()
         if (!hasLocationPermission) {
             requestLocationPermissions()
@@ -47,12 +65,48 @@ class MainActivity : ComponentActivity() {
             JeonnamEduMapTheme {
                 MainScreen(
                     viewModel = viewModel,
-                    locationSource = locationSource,
                     hasLocationPermission = hasLocationPermission,
                     onRequestLocationPermission = ::requestLocationPermissions,
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hasLocationPermission = checkLocationPermission()
+        if (hasLocationPermission) {
+            startLocationUpdates()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopLocationUpdates()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (!hasLocationPermission || locationUpdatesActive) return
+        locationUpdatesActive = true
+
+        fusedLocationClient.lastLocation.addOnSuccessListener { location ->
+            if (location != null) {
+                viewModel.onUserLocationUpdated(location.latitude, location.longitude)
+            }
+        }
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15_000L)
+            .setMinUpdateIntervalMillis(5_000L)
+            .setMinUpdateDistanceMeters(25f)
+            .build()
+        fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+    }
+
+    private fun stopLocationUpdates() {
+        if (!locationUpdatesActive) return
+        locationUpdatesActive = false
+        fusedLocationClient.removeLocationUpdates(locationCallback)
     }
 
     private fun checkLocationPermission(): Boolean {
@@ -74,9 +128,5 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.ACCESS_COARSE_LOCATION,
             ),
         )
-    }
-
-    companion object {
-        private const val LOCATION_PERMISSION_REQUEST_CODE = 1001
     }
 }

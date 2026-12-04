@@ -26,7 +26,7 @@ fun localPropOrSecretOrEnv(key: String): String {
     ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 }
 
-val naverMapClientId = localPropOrSecretOrEnv("NAVER_MAP_CLIENT_ID")
+val kakaoNativeAppKey = localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY")
 val dataManifestUrl = localPropOrSecretOrEnv("DATA_MANIFEST_URL")
 
 android {
@@ -42,8 +42,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        manifestPlaceholders["NAVER_MAP_CLIENT_ID"] = naverMapClientId
-        buildConfigField("String", "NAVER_MAP_CLIENT_ID", "\"$naverMapClientId\"")
+        buildConfigField("String", "KAKAO_NATIVE_APP_KEY", "\"$kakaoNativeAppKey\"")
         buildConfigField("String", "DATA_MANIFEST_URL", "\"$dataManifestUrl\"")
     }
 
@@ -112,7 +111,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
-    implementation(libs.naver.map.sdk)
+    implementation(libs.kakao.map.sdk)
     implementation(libs.play.services.location)
 
     testImplementation(libs.junit)

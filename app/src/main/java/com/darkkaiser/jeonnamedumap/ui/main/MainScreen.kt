@@ -66,15 +66,13 @@ import com.darkkaiser.jeonnamedumap.ui.detail.BuildingStoresSheet
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
 import com.darkkaiser.jeonnamedumap.ui.detail.StoreDetailSheet
 import com.darkkaiser.jeonnamedumap.ui.guide.AllowanceGuideSheet
-import com.darkkaiser.jeonnamedumap.ui.map.NaverMapContainer
+import com.darkkaiser.jeonnamedumap.ui.map.KakaoMapContainer
 import com.darkkaiser.jeonnamedumap.ui.search.SearchOverlayScreen
-import com.naver.maps.map.util.FusedLocationSource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     viewModel: MainMapViewModel,
-    locationSource: FusedLocationSource?,
     hasLocationPermission: Boolean,
     onRequestLocationPermission: () -> Unit,
 ) {
@@ -114,17 +112,15 @@ fun MainScreen(
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
-                NaverMapContainer(
+                KakaoMapContainer(
                     displayMode = uiState.displayMode,
                     sigunguCounts = uiState.sigunguCounts,
                     storesInBounds = uiState.storesInBounds,
                     coordinateGroups = uiState.coordinateGroups,
-                    locationSource = locationSource,
-                    hasLocationPermission = hasLocationPermission,
+                    userLocation = uiState.userLocation,
                     pendingCameraCommand = uiState.pendingCameraCommand,
                     onCameraCommandConsumed = viewModel::consumeCameraCommand,
                     onCameraIdle = viewModel::onCameraIdle,
-                    onUserLocationChanged = viewModel::onUserLocationUpdated,
                     onSigunguBadgeClick = viewModel::onSigunguBadgeClicked,
                     onStorePinClick = { viewModel.onStoreSelected(it, moveCamera = false) },
                     onBuildingGroupClick = viewModel::onBuildingGroupSelected,
