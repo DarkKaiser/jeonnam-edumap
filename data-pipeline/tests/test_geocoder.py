@@ -12,6 +12,7 @@ from pipeline.geocoder import (
     BaseGeocoderClient,
     GeocodeCache,
     GeocoderAuthError,
+    GeocoderTransientError,
     KakaoGeocoderClient,
     StoreGeocoder,
     build_fallback_address_queries,
@@ -179,3 +180,74 @@ def test_kakao_client_raises_on_401():
     client = KakaoGeocoderClient("bad-key", session=FakeSession())  # type: ignore[arg-type]
     with pytest.raises(GeocoderAuthError):
         client.geocode_address("전라남도 여수시 망마로61")
+
+
+def test_transient_error_not_cached_and_retry_failed_cache_recovers(tmp_path: Path):
+    """일시적 오류(5xx/네트워크)는 실패 캐시에 저장하지 않고, retry_failed_cache=True 시 기존 실패만 재시도한다."""
+
+    class FlakyClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.mode = "transient"
+            self.calls = 0
+
+        def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+            self.calls += 1
+            if self.mode == "transient":
+                raise GeocoderTransientError("일시 장애")
+            if self.mode == "fail":
+                return None
+            return (34.9506, 127.4872)
+
+        def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
+            if self.mode == "transient":
+                raise GeocoderTransientError("일시 장애")
+            return None
+
+    cache_path = tmp_path / "geocode_cache.json"
+    cache = GeocodeCache(cache_path)
+    client = FlakyClient()
+
+    store = NormalizedStore(
+        id="t1",
+        source_seq_no=1,
+        name="덕월서점",
+        category="EDUCATION",
+        raw_category="서점",
+        sigungu="순천시",
+        address="전남광주통합특별시 순천시 덕월동 15-25",
+    )
+    online_store = NormalizedStore(
+        id="t2",
+        source_seq_no=2,
+        name="티켓링크",
+        category="ARTS_EXPERIENCE",
+        raw_category="공연예매",
+        sigungu="전남 외",
+        address="https://www.ticketlink.co.kr/sports",
+    )
+
+    # 1. 일시적 오류 발생 시 캐시에 영구 실패로 저장되지 않아야 함
+    geocoder = StoreGeocoder(client=client, cache=cache, request_delay_seconds=0.0)
+    stats1 = geocoder.geocode_all([store, online_store])
+    assert stats1.failed == 2
+    assert cache.get(geocoder._cache_key(store)) is None
+    assert cache.get(geocoder._cache_key(online_store)) is not None
+
+    # 2. 일반 실패 후 retry_failed_cache=True 로 재시도 시 복구되고, online_url 은 API 0회 호출
+    client.mode = "fail"
+    geocoder.geocode_all([store])
+    assert cache.get(geocoder._cache_key(store)) is not None
+
+    client.mode = "ok"
+    client.calls = 0
+    retry_geocoder = StoreGeocoder(
+        client=client,
+        cache=cache,
+        request_delay_seconds=0.0,
+        retry_failed_cache=True,
+    )
+    stats_retry = retry_geocoder.geocode_all([store, online_store])
+    assert stats_retry.succeeded == 1
+    assert stats_retry.failed == 1
+    assert store.latitude == pytest.approx(34.9506)
+    assert client.calls == 1

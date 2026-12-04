@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 from pipeline.builder import (
     KST,
+    MANIFEST_FILE_NAME,
     BuildArtifact,
     build_atomic_bundle,
     load_existing_manifest,
@@ -36,6 +37,7 @@ class SyncRunOutcome:
     version: str
     elapsed_seconds: float
     geocode_stats: GeocodeStats
+    removed_count: int = 0
 
 
 class SyncState:
@@ -43,14 +45,43 @@ class SyncState:
 
     def __init__(self, public_dir: Path) -> None:
         self._lock = threading.Lock()
-        existing = load_existing_manifest(public_dir)
+        self._public_dir = public_dir
+        self._manifest_mtime_ns: Optional[int] = None
         self._sync_in_progress = False
-        self._last_sync_at: Optional[str] = existing.get("generatedAt") if existing else None
-        self._last_sync_status: str = "ready" if existing else "idle"
+        self._last_sync_at: Optional[str] = None
+        self._last_sync_status: str = "idle"
         self._last_error: Optional[str] = None
-        self._dataset_version: Optional[str] = existing.get("version") if existing else None
-        self._total_count: int = int(existing.get("totalCount", 0)) if existing else 0
-        self._geocoded_count: int = int(existing.get("geocodedCount", 0)) if existing else 0
+        self._dataset_version: Optional[str] = None
+        self._total_count: int = 0
+        self._geocoded_count: int = 0
+        self._refresh_from_disk_locked(initial=True)
+
+    def _current_manifest_mtime_ns(self) -> Optional[int]:
+        manifest_path = self._public_dir / MANIFEST_FILE_NAME
+        try:
+            return manifest_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _refresh_from_disk_locked(self, initial: bool = False) -> None:
+        mtime_ns = self._current_manifest_mtime_ns()
+        if mtime_ns is None:
+            return
+        if not initial and mtime_ns == self._manifest_mtime_ns:
+            return
+        existing = load_existing_manifest(self._public_dir)
+        if not existing:
+            return
+        self._manifest_mtime_ns = mtime_ns
+        self._dataset_version = existing.get("version")
+        self._total_count = int(existing.get("totalCount", 0))
+        self._geocoded_count = int(existing.get("geocodedCount", 0))
+        if initial:
+            self._last_sync_at = existing.get("generatedAt")
+            self._last_sync_status = "ready"
+        elif self._last_sync_status == "idle":
+            self._last_sync_at = existing.get("generatedAt")
+            self._last_sync_status = "ready"
 
     def mark_started(self) -> None:
         with self._lock:
@@ -65,6 +96,7 @@ class SyncState:
             self._dataset_version = manifest.get("version")
             self._total_count = int(manifest.get("totalCount", 0))
             self._geocoded_count = int(manifest.get("geocodedCount", 0))
+            self._manifest_mtime_ns = self._current_manifest_mtime_ns()
 
     def mark_failed(self, error_message: str) -> None:
         with self._lock:
@@ -75,6 +107,8 @@ class SyncState:
 
     def snapshot(self) -> dict:
         with self._lock:
+            if not self._sync_in_progress:
+                self._refresh_from_disk_locked(initial=False)
             return {
                 "syncInProgress": self._sync_in_progress,
                 "lastSyncAt": self._last_sync_at,
@@ -84,6 +118,24 @@ class SyncState:
                 "totalCount": self._total_count,
                 "geocodedCount": self._geocoded_count,
             }
+
+
+def _stores_fingerprint(stores: list[NormalizedStore]) -> set[tuple]:
+    """실제 데이터 내용 변동(추가·삭제·분류·주소·좌표) 비교용 지문 집합."""
+    return {
+        (
+            s.id,
+            s.name,
+            s.category,
+            s.raw_category,
+            s.sigungu,
+            s.address,
+            s.phone,
+            s.latitude,
+            s.longitude,
+        )
+        for s in stores
+    }
 
 
 def execute_sync(
@@ -112,6 +164,7 @@ def execute_sync(
         mode = "incremental"
 
     try:
+        removed_count = 0
         if mode in ("initial", "full"):
             raw_records = fetcher.fetch_full_with_categories(
                 max_pages_per_category=max_pages
@@ -121,32 +174,44 @@ def execute_sync(
             prev_by_id = {s.id: s for s in existing_stores}
             for s in normalized:
                 prev = prev_by_id.get(s.id)
-                if prev and prev.address == s.address and prev.latitude is not None:
+                if (
+                    prev
+                    and prev.address == s.address
+                    and prev.latitude is not None
+                    and prev.longitude is not None
+                ):
                     s.latitude = prev.latitude
                     s.longitude = prev.longitude
             merged_stores = normalized
-            added_count = max(0, len(merged_stores) - len(existing_stores))
+            new_ids = {s.id for s in merged_stores}
+            added_count = sum(1 for sid in new_ids if sid not in prev_by_id)
+            removed_count = sum(1 for sid in prev_by_id if sid not in new_ids)
         else:
             prev_max_seq = int(existing_manifest.get("maxSeqNo", 0)) if existing_manifest else 0
+            existing_ids = {s.id for s in existing_stores}
             new_raw = fetcher.fetch_incremental(
                 since_seq_no=prev_max_seq,
                 max_pages=max_pages,
+                existing_keys=existing_ids or None,
             )
             new_normalized = normalize_records(new_raw)
             merged_by_id: dict[str, NormalizedStore] = {s.id: s for s in existing_stores}
             added_count = 0
             for s in new_normalized:
-                if s.id not in merged_by_id:
-                    added_count += 1
+                # 이미 존재하는 매장은 기존 공식 카테고리·좌표를 보존하고 신규 매장만 추가
+                if s.id in merged_by_id:
+                    continue
                 merged_by_id[s.id] = s
+                added_count += 1
             merged_stores = sorted(
-                merged_by_id.values(), key=lambda s: (-s.source_seq_no, s.name)
+                merged_by_id.values(),
+                key=lambda s: (s.sigungu, s.name, s.address, s.id),
             )
 
         prev_total = len(existing_stores)
-        changed = is_initial or full_sync or added_count > 0 or len(merged_stores) != prev_total
+        prev_geocoded = int(existing_manifest.get("geocodedCount", 0)) if existing_manifest else 0
 
-        if not changed and existing_manifest is not None:
+        if mode == "incremental" and added_count == 0 and existing_manifest is not None:
             elapsed = time.monotonic() - started_at
             logger.info("신규/변경 가맹점이 없어 번들 재빌드를 건너뜁니다 (total=%d).", prev_total)
             return SyncRunOutcome(
@@ -154,18 +219,48 @@ def execute_sync(
                 changed=False,
                 added_count=0,
                 total_count=int(existing_manifest.get("totalCount", prev_total)),
-                geocoded_count=int(existing_manifest.get("geocodedCount", 0)),
+                geocoded_count=prev_geocoded,
                 ungeocoded_count=int(existing_manifest.get("ungeocodedCount", 0)),
                 version=str(existing_manifest.get("version", "")),
                 elapsed_seconds=elapsed,
                 geocode_stats=GeocodeStats(
                     total=0, cache_hits=0, api_calls=0, succeeded=0, failed=0
                 ),
+                removed_count=0,
             )
 
-        # 지오코딩 실행 (신규/미좌표 레코드 중심)
+        # 지오코딩 실행 (신규/미좌표 레코드 중심, full_sync 시 실패 캐시 재시도 포함 가능)
         geocode_stats = geocoder.geocode_all(merged_stores)
-        artifact: BuildArtifact = build_atomic_bundle(merged_stores, public_dir)
+
+        # full_sync 후에도 매장·카테고리·주소·좌표 변화가 전혀 없으면 번들 재빌드 생략
+        if (
+            mode == "full"
+            and existing_manifest is not None
+            and _stores_fingerprint(merged_stores) == _stores_fingerprint(existing_stores)
+        ):
+            elapsed = time.monotonic() - started_at
+            logger.info(
+                "정기 전체 재동기화 결과 데이터 변동이 없어 기존 번들을 유지합니다 (total=%d).",
+                prev_total,
+            )
+            return SyncRunOutcome(
+                mode=mode,
+                changed=False,
+                added_count=0,
+                total_count=int(existing_manifest.get("totalCount", prev_total)),
+                geocoded_count=prev_geocoded,
+                ungeocoded_count=int(existing_manifest.get("ungeocodedCount", 0)),
+                version=str(existing_manifest.get("version", "")),
+                elapsed_seconds=elapsed,
+                geocode_stats=geocode_stats,
+                removed_count=0,
+            )
+
+        artifact: BuildArtifact = build_atomic_bundle(
+            merged_stores,
+            public_dir,
+            source_total_count=getattr(fetcher, "last_source_total_count", None),
+        )
         elapsed = time.monotonic() - started_at
 
         manifest = artifact.manifest
@@ -179,6 +274,7 @@ def execute_sync(
             version=str(manifest["version"]),
             elapsed_seconds=elapsed,
             geocode_stats=geocode_stats,
+            removed_count=removed_count,
         )
 
         # 지오코딩 실패율 임계치 초과 시 경고(오류) 알림
@@ -195,16 +291,25 @@ def execute_sync(
             )
             active_notifier.notify_error(warn_msg)
 
-        # 신규 가맹점·건수 변동 또는 최초 수집 완료 시 갱신 요약 알림 발송
+        # 신규·삭제·좌표개선·건수 변동 또는 최초 수집 완료 시 갱신 요약 알림 발송
         should_notify_summary = notify_on_success and (
-            is_initial or added_count > 0 or outcome.total_count != prev_total
+            is_initial
+            or added_count > 0
+            or removed_count > 0
+            or outcome.total_count != prev_total
+            or outcome.geocoded_count != prev_geocoded
         )
         if should_notify_summary:
             delta = outcome.total_count - prev_total
             delta_str = f"+{delta}" if delta >= 0 else str(delta)
+            change_detail = (
+                f"신규 +{added_count}건 / 삭제 -{removed_count}건 / 증감 {delta_str}건"
+                if removed_count > 0
+                else f"신규 +{added_count}건 / 증감 {delta_str}건"
+            )
             summary_msg = (
                 f"[전남학생교육수당 데이터 갱신 완료]\n"
-                f"모드: {_mode_label(mode)} (신규 +{added_count}건 / 증감 {delta_str}건)\n"
+                f"모드: {_mode_label(mode)} ({change_detail})\n"
                 f"전체: {outcome.total_count:,}건 "
                 f"(위치확인 {outcome.geocoded_count:,} / 미확인 {outcome.ungeocoded_count:,})\n"
                 f"버전: {outcome.version} (소요 {elapsed:.1f}초)"

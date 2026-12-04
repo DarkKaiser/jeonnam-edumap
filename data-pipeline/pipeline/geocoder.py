@@ -52,6 +52,10 @@ class GeocoderQuotaError(GeocoderError):
     """지오코딩 API 호출 한도 초과 (429)."""
 
 
+class GeocoderTransientError(GeocoderError):
+    """네트워크 장애·5xx 등 일시적 지오코딩 오류 (영속 실패 캐시 저장 금지)."""
+
+
 @dataclass(frozen=True)
 class GeocodeResult:
     latitude: Optional[float]
@@ -176,7 +180,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             )
         except requests.RequestException as exc:
             logger.warning("카카오 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
-            return None
+            raise GeocoderTransientError(f"카카오 API 네트워크 오류: {exc}") from exc
 
         if resp.status_code in (401, 403):
             raise GeocoderAuthError(
@@ -184,6 +188,9 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             )
         if resp.status_code == 429:
             raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
+        if resp.status_code >= 500:
+            logger.warning("카카오 API 일시 서버 오류 (%d): %s", resp.status_code, query)
+            raise GeocoderTransientError(f"카카오 API 서버 오류 (HTTP {resp.status_code})")
         if resp.status_code != 200:
             logger.warning("카카오 API 비정상 응답 (%d): %s", resp.status_code, query)
             return None
@@ -238,12 +245,14 @@ class NaverGeocoderClient(BaseGeocoderClient):
             )
         except requests.RequestException as exc:
             logger.warning("네이버 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
-            return None
+            raise GeocoderTransientError(f"네이버 API 네트워크 오류: {exc}") from exc
 
         if resp.status_code in (401, 403):
             raise GeocoderAuthError(f"네이버 Geocoding API 인증 실패 (HTTP {resp.status_code})")
         if resp.status_code == 429:
             raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
+        if resp.status_code >= 500:
+            raise GeocoderTransientError(f"네이버 API 서버 오류 (HTTP {resp.status_code})")
         if resp.status_code != 200:
             return None
 
@@ -339,11 +348,16 @@ class StoreGeocoder:
             return GeocodeResult(latitude=None, longitude=None, stage="online_url"), 0
 
         api_calls = 0
+        transient_error_occurred = False
 
         # 1~3단계 주소 검색
         for stage, query in build_fallback_address_queries(store.address, store.sigungu):
             api_calls += 1
-            coords = self.client.geocode_address(query)
+            try:
+                coords = self.client.geocode_address(query)
+            except GeocoderTransientError:
+                transient_error_occurred = True
+                coords = None
             if self.request_delay_seconds > 0:
                 time.sleep(self.request_delay_seconds)
             if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
@@ -365,7 +379,11 @@ class StoreGeocoder:
         ).strip()
         if keyword:
             api_calls += 1
-            coords = self.client.geocode_keyword(keyword)
+            try:
+                coords = self.client.geocode_keyword(keyword)
+            except GeocoderTransientError:
+                transient_error_occurred = True
+                coords = None
             if self.request_delay_seconds > 0:
                 time.sleep(self.request_delay_seconds)
             if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
@@ -379,7 +397,8 @@ class StoreGeocoder:
                     api_calls,
                 )
 
-        return GeocodeResult(latitude=None, longitude=None, stage="failed"), api_calls
+        final_stage = "transient_error" if transient_error_occurred else "failed"
+        return GeocodeResult(latitude=None, longitude=None, stage=final_stage), api_calls
 
     def geocode_all(self, stores: list[NormalizedStore]) -> GeocodeStats:
         """전체 가맹점 목록을 지오코딩하고 100건마다 캐시를 원자적으로 저장한다."""
@@ -404,7 +423,9 @@ class StoreGeocoder:
                 key = self._cache_key(store)
                 cached = self.cache.get(key)
                 if cached is not None and (
-                    cached.latitude is not None or not self.retry_failed_cache
+                    cached.latitude is not None
+                    or cached.stage == "online_url"
+                    or not self.retry_failed_cache
                 ):
                     cache_hits += 1
                     store.latitude = cached.latitude
@@ -419,7 +440,8 @@ class StoreGeocoder:
                 total_api_calls += calls
                 store.latitude = result.latitude
                 store.longitude = result.longitude
-                self.cache.put(key, result)
+                if result.stage != "transient_error":
+                    self.cache.put(key, result)
 
                 if result.latitude is not None and result.longitude is not None:
                     succeeded += 1

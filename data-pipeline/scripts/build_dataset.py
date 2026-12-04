@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
-from pipeline.builder import build_atomic_bundle, write_seed_json
+from pipeline.builder import build_atomic_bundle, load_existing_stores, write_seed_json
 from pipeline.geocoder import (
     BaseGeocoderClient,
     GeocodeCache,
@@ -21,6 +22,39 @@ from pipeline.jge_fetcher import JgeFetcher
 from pipeline.normalizer import load_records_from_file, normalize_records
 from pipeline.notifier import create_notifier_from_env
 from pipeline.scheduler import execute_sync
+
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _load_env_file_if_present(env_path: Path | None = None) -> None:
+    """docker exec 수동 실행 시 ${DATA_DIR}/${APP_NAME}.env를 미설정 환경변수에 보완 로드한다."""
+    if env_path is None:
+        app_name = os.getenv("APP_NAME", "jeonnam-edumap-server")
+        data_dir = Path(os.getenv("DATA_DIR", "/data"))
+        env_path = data_dir / f"{app_name}.env"
+
+    if not env_path.is_file():
+        return
+
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    for raw_line in lines:
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed.startswith("#") or "=" not in trimmed:
+            continue
+        key, val = trimmed.split("=", 1)
+        key = key.strip()
+        if not _ENV_KEY_RE.match(key):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if not os.environ.get(key):
+            os.environ[key] = val
 
 
 def _build_geocoder_client(provider: str) -> BaseGeocoderClient:
@@ -53,12 +87,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--incremental",
         action="store_true",
-        help="기존 manifest의 maxSeqNo 기준 증분 수집 모드",
+        help="기존 매장 고유 ID 기반 증분 수집 모드",
     )
     parser.add_argument(
         "--full",
         action="store_true",
         help="공식 12개 카테고리 전체 재수집 모드",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="지오코딩 캐시의 기존 실패(lat=null) 항목을 재시도 (--full 시 기본 활성화)",
     )
     parser.add_argument(
         "--max-pages",
@@ -116,7 +155,11 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    _load_env_file_if_present()
     args = parse_args(argv)
+
+    full_sync = args.full or not args.incremental
+    retry_failed_cache = args.retry_failed or (args.source == "jge" and full_sync)
 
     cache = GeocodeCache(args.cache)
     failed_csv = args.cache.parent / "failed_geocodes.csv"
@@ -125,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         cache=cache,
         failed_csv_path=failed_csv,
         checkpoint_every=args.checkpoint_every,
+        retry_failed_cache=retry_failed_cache,
     )
 
     notifier = (
@@ -161,16 +205,21 @@ def main(argv: list[str] | None = None) -> int:
         fetcher=fetcher,
         geocoder=geocoder,
         public_dir=args.output_dir,
-        full_sync=args.full or not args.incremental,
+        full_sync=full_sync,
         notifier=notifier,
         notify_on_success=bool(args.notify),
         max_pages=args.max_pages,
     )
+    if args.seed_output:
+        stores = load_existing_stores(args.output_dir)
+        if stores:
+            write_seed_json(stores, args.seed_output)
     logging.info(
-        "수집 완료: mode=%s, changed=%s, added=%d, total=%d, geocoded=%d, version=%s",
+        "수집 완료: mode=%s, changed=%s, added=%d, removed=%d, total=%d, geocoded=%d, version=%s",
         outcome.mode,
         outcome.changed,
         outcome.added_count,
+        outcome.removed_count,
         outcome.total_count,
         outcome.geocoded_count,
         outcome.version,

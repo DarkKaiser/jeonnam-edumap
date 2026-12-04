@@ -172,11 +172,10 @@ def parse_jge_list_html(
 
 
 def _record_merge_key(rec: RawStoreRecord) -> str:
-    """화면 표시 순번(source_seq_no) 충돌을 피하기 위한 매장 고유 병합 키."""
-    norm_region = re.sub(r"\s+", "", (rec.region or "").strip()).lower()
-    norm_name = re.sub(r"[^0-9a-zA-Z가-힣]", "", rec.name or "").lower()
-    norm_addr = re.sub(r"[^0-9a-zA-Z가-힣]", "", rec.address or "").lower()
-    return f"{norm_region}|{norm_name}|{norm_addr}"
+    """화면 표시 순번(source_seq_no) 충돌을 피하기 위한 정규화 기반 매장 고유 ID."""
+    from pipeline.normalizer import compute_raw_record_id
+
+    return compute_raw_record_id(rec)
 
 
 class JgeFetcher:
@@ -205,6 +204,7 @@ class JgeFetcher:
         self.session.headers.setdefault(
             "Referer", f"{self.url}?mi={self.mi}&bbsId={self.bbs_id}"
         )
+        self.last_source_total_count: Optional[int] = None
 
     def fetch_page(
         self,
@@ -274,9 +274,11 @@ class JgeFetcher:
         이미 수집된 매장을 연속으로 만날 때 안전하게 중단한다.
         """
         collected: list[RawStoreRecord] = []
+        seen_keys: set[str] = set()
         curr_page = 1
         total_pages: Optional[int] = None
         consecutive_known = 0
+        use_key_stop = bool(existing_keys)
 
         while True:
             if max_pages is not None and curr_page > max_pages:
@@ -286,6 +288,8 @@ class JgeFetcher:
                 curr_page=curr_page,
                 allow_empty=(curr_page > 1),
             )
+            if curr_page == 1 and parsed.total_count is not None:
+                self.last_source_total_count = parsed.total_count
             if total_pages is None and parsed.total_pages:
                 total_pages = parsed.total_pages
 
@@ -294,7 +298,7 @@ class JgeFetcher:
 
             stop_reached = False
             for rec in parsed.records:
-                if existing_keys is not None:
+                if use_key_stop and existing_keys is not None:
                     key = _record_merge_key(rec)
                     if key in existing_keys:
                         consecutive_known += 1
@@ -303,18 +307,29 @@ class JgeFetcher:
                             break
                         continue
                     consecutive_known = 0
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
                 elif since_seq_no > 0 and rec.source_seq_no <= since_seq_no:
                     stop_reached = True
                     break
                 collected.append(rec)
 
             if stop_reached:
-                logger.info(
-                    "증분 중단 지점 도달 (since_seq_no=%d, 수집=%d건, page=%d)",
-                    since_seq_no,
-                    len(collected),
-                    curr_page,
-                )
+                if use_key_stop:
+                    logger.info(
+                        "증분 중단 지점 도달 (기존 매장 %d건 연속 일치, 신규=%d건, page=%d)",
+                        consecutive_known,
+                        len(collected),
+                        curr_page,
+                    )
+                else:
+                    logger.info(
+                        "증분 중단 지점 도달 (since_seq_no=%d, 수집=%d건, page=%d)",
+                        since_seq_no,
+                        len(collected),
+                        curr_page,
+                    )
                 break
 
             if total_pages is not None and curr_page >= total_pages:
@@ -338,6 +353,7 @@ class JgeFetcher:
         source_seq_no가 아닌 매장 고유 키(지역+상호+주소)로 병합한다.
         """
         first_all = self.fetch_page(curr_page=1, allow_empty=False)
+        self.last_source_total_count = first_all.total_count
         options = first_all.category_options
 
         if not options:
@@ -394,17 +410,7 @@ class JgeFetcher:
                         added_missing += 1
                 logger.info("미분류 누락분 보완 완료 (+%d건, 최종=%d건)", added_missing, len(records_by_key))
 
-        result = sorted(records_by_key.values(), key=lambda r: (-r.source_seq_no, r.name))
-        # 다음 증분 수집의 기준(maxSeqNo)이 전체 목록 총 건수와 일치하도록 최고 순번 보정
-        if result and first_all.total_count and result[0].source_seq_no < first_all.total_count:
-            top = result[0]
-            result[0] = RawStoreRecord(
-                source_seq_no=first_all.total_count,
-                region=top.region,
-                name=top.name,
-                raw_category=top.raw_category,
-                address=top.address,
-                official_category_label=top.official_category_label,
-                phone=top.phone,
-            )
-        return result
+        return sorted(
+            records_by_key.values(),
+            key=lambda r: (r.region, r.name, r.address),
+        )

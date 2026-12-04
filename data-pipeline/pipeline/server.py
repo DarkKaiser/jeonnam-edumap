@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,7 +82,7 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                 self._serve_file(
                     file_path=self.server.public_dir / DATA_FILE_NAME,
                     content_type="application/gzip",
-                    cache_control="public, max-age=3600",
+                    cache_control="no-cache",
                     head_only=head_only,
                 )
             else:
@@ -245,6 +246,7 @@ def main() -> None:
             cache=cache,
             failed_csv_path=cache_dir / "failed_geocodes.csv",
             checkpoint_every=checkpoint_every,
+            retry_failed_cache=full_sync,
         )
         return execute_sync(
             fetcher=fetcher,
@@ -273,10 +275,19 @@ def main() -> None:
         notifier=notifier,
     )
 
+    shutting_down = threading.Event()
+
     def _shutdown_handler(signum, _frame) -> None:
+        if shutting_down.is_set():
+            return
+        shutting_down.set()
         logger.info("종료 시그널 수신 (%s): 서버와 스케줄러를 안전하게 종료합니다.", signum)
-        scheduler.stop(timeout=5.0)
-        httpd.shutdown()
+        # serve_forever()와 동일 스레드에서 shutdown() 직접 호출 시 데드락 방지
+        threading.Thread(
+            target=httpd.shutdown,
+            name="httpd-shutdown",
+            daemon=True,
+        ).start()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)

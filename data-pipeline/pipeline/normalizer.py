@@ -167,9 +167,17 @@ def generate_stable_id(sigungu: str, name: str, address: str) -> str:
     return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
 
 
+def compute_raw_record_id(rec: RawStoreRecord) -> str:
+    """원본 레코드를 정규화한 뒤 generate_stable_id와 100% 동일한 매장 고유 ID를 계산한다."""
+    name = _WHITESPACE_RE.sub(" ", (rec.name or "").strip())
+    sigungu = normalize_sigungu(rec.region, rec.address)
+    address = normalize_address(rec.address, sigungu)
+    return generate_stable_id(sigungu, name, address)
+
+
 def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore]:
     """원본 레코드들을 정규화·분류하고 중복을 제거한다."""
-    by_id: dict[str, NormalizedStore] = {}
+    by_id: dict[str, tuple[NormalizedStore, bool]] = {}
     for rec in records:
         name = _WHITESPACE_RE.sub(" ", (rec.name or "").strip())
         if not name:
@@ -177,6 +185,7 @@ def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore
         sigungu = normalize_sigungu(rec.region, rec.address)
         address = normalize_address(rec.address, sigungu)
         raw_category = _WHITESPACE_RE.sub(" ", (rec.raw_category or "").strip())
+        has_official_label = bool((rec.official_category_label or "").strip())
         category = resolve_category_code(
             official_label=rec.official_category_label,
             raw_category=raw_category,
@@ -194,20 +203,27 @@ def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore
             address=address,
             phone=phone,
         )
-        existing = by_id.get(store_id)
-        if existing is None:
-            by_id[store_id] = candidate
+        existing_entry = by_id.get(store_id)
+        if existing_entry is None:
+            by_id[store_id] = (candidate, has_official_label)
         else:
-            # 공식 분류가 명확하거나 최신 번호인 레코드 우선
-            existing_is_other = existing.category == "OTHER"
-            candidate_is_other = candidate.category == "OTHER"
-            if (existing_is_other and not candidate_is_other) or (
-                existing_is_other == candidate_is_other
-                and candidate.source_seq_no > existing.source_seq_no
-            ):
-                by_id[store_id] = candidate
+            existing, existing_has_official = existing_entry
+            # 공식 카테고리 라벨 보유 -> 비-OTHER 분류 -> 기존 수집본 유지 우선순위
+            existing_rank = (
+                1 if existing_has_official else 0,
+                1 if existing.category != "OTHER" else 0,
+            )
+            candidate_rank = (
+                1 if has_official_label else 0,
+                1 if candidate.category != "OTHER" else 0,
+            )
+            if candidate_rank > existing_rank:
+                by_id[store_id] = (candidate, has_official_label)
 
-    return sorted(by_id.values(), key=lambda s: (-s.source_seq_no, s.name))
+    return sorted(
+        (store for store, _ in by_id.values()),
+        key=lambda s: (s.sigungu, s.name, s.address, s.id),
+    )
 
 
 def load_records_from_file(file_path: Path) -> list[RawStoreRecord]:

@@ -58,6 +58,7 @@ def build_atomic_bundle(
     stores: list[NormalizedStore],
     output_dir: Path,
     now: Optional[datetime] = None,
+    source_total_count: Optional[int] = None,
 ) -> BuildArtifact:
     """stores.json.gz를 검증 후 먼저 교체하고, 마지막에 manifest.json을 원자적으로 교체한다."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -85,7 +86,10 @@ def build_atomic_bundle(
             raise RuntimeError("GZIP 복원 검증 실패: 레코드 수가 일치하지 않습니다.")
 
     sha256_hex = compute_sha256(data_tmp)
-    max_seq_no = max((s.source_seq_no for s in stores), default=0)
+    max_seq_no = max(
+        source_total_count or 0,
+        max((s.source_seq_no for s in stores), default=0),
+    )
     geocoded_count = sum(
         1 for s in stores if s.latitude is not None and s.longitude is not None
     )

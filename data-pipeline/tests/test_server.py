@@ -95,7 +95,7 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
         r_head = http.head(f"{base}/stores.json.gz", timeout=5)
         assert r_head.status_code == 200
         assert r_head.headers["Content-Type"] == "application/gzip"
-        assert "max-age=3600" in r_head.headers["Cache-Control"]
+        assert r_head.headers["Cache-Control"] == "no-cache"
 
         r_gz = http.get(f"{base}/stores.json.gz", timeout=5)
         assert r_gz.status_code == 200
