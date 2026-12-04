@@ -26,4 +26,5 @@ htmlcov/
 venv/
 data-pipeline/.env
 data-pipeline/config.env
+data-pipeline/jeonnam-edumap-server.env
 data-pipeline/data/

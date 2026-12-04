@@ -85,7 +85,7 @@ RUN pip install -r requirements.txt
 COPY --chown=appuser:appuser data-pipeline/pipeline ./pipeline
 COPY --chown=appuser:appuser data-pipeline/scripts ./scripts
 COPY --chown=appuser:appuser --chmod=755 data-pipeline/docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
-COPY --chown=appuser:appuser secrets/${APP_NAME}.운영.env /docker-entrypoint/dist/config.env
+COPY --chown=appuser:appuser secrets/${APP_NAME}.운영.env /docker-entrypoint/dist/${APP_NAME}.env
 
 USER appuser
 

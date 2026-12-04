@@ -46,7 +46,7 @@
    sudo mkdir -p /usr/local/docker/jeonnam-edumap/cache /usr/local/docker/jeonnam-edumap/public
    sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
    ```
-   *(Docker 빌드 시 `secrets/jeonnam-edumap-server.운영.env`가 이미지로 패키징되며, 컨테이너 기동 시 `docker-entrypoint.sh`가 `/data/config.env`로 자동 배치·로드합니다.)*
+   *(Docker 빌드 시 `secrets/jeonnam-edumap-server.운영.env`가 이미지로 패키징되며, 컨테이너 기동 시 `docker-entrypoint.sh`가 `/data/jeonnam-edumap-server.env`로 자동 배치·로드합니다.)*
 
 ### 3. Jenkins Pipeline Job 실행
 
