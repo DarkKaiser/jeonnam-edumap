@@ -9,19 +9,25 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-val localProps = Properties().apply {
-    val file = rootProject.file("local.properties")
+fun loadPropertiesIfExists(file: java.io.File): Properties = Properties().apply {
     if (file.exists()) {
         file.inputStream().use { load(it) }
     }
 }
 
-fun localPropOrEnv(key: String): String {
-    return (localProps.getProperty(key) ?: System.getenv(key) ?: "").trim()
+val localProps = loadPropertiesIfExists(rootProject.file("local.properties"))
+val secretProps = loadPropertiesIfExists(rootProject.file("secrets/android/local.secrets.properties"))
+
+fun localPropOrSecretOrEnv(key: String): String {
+    return listOf(
+        localProps.getProperty(key),
+        secretProps.getProperty(key),
+        System.getenv(key),
+    ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 }
 
-val naverMapClientId = localPropOrEnv("NAVER_MAP_CLIENT_ID")
-val dataManifestUrl = localPropOrEnv("DATA_MANIFEST_URL")
+val naverMapClientId = localPropOrSecretOrEnv("NAVER_MAP_CLIENT_ID")
+val dataManifestUrl = localPropOrSecretOrEnv("DATA_MANIFEST_URL")
 
 android {
     namespace = "com.darkkaiser.jeonnamedumap"

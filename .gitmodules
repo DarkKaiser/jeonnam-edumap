@@ -1,0 +1,4 @@
+[submodule "secrets"]
+	path = secrets
+	url = https://github.com/DarkKaiser/jeonnam-edumap-secrets.git
+	branch = main

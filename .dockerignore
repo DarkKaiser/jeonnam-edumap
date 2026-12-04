@@ -1,0 +1,16 @@
+# 루트 컨텍스트 Docker 빌드 시 불필요한 파일 전송 차단
+*
+!data-pipeline/
+!data-pipeline/**
+!secrets/
+!secrets/**
+
+# data-pipeline 내부 제외 대상
+data-pipeline/.venv/
+data-pipeline/.pytest_cache/
+data-pipeline/data/
+data-pipeline/**/__pycache__/
+data-pipeline/**/*.pyc
+data-pipeline/coverage.xml
+secrets/.git
+secrets/android/

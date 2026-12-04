@@ -44,7 +44,14 @@ pipeline {
                 checkout([
                     $class: 'GitSCM',
                     branches: [[ name: '*/main' ]],
-                    extensions: [],
+                    extensions: [[
+                        $class: 'SubmoduleOption',
+                        disableSubmodules: false,
+                        parentCredentials: true,
+                        recursiveSubmodules: false,
+                        reference: '',
+                        trackingSubmodules: true
+                    ]],
                     submoduleCfg: [],
                     userRemoteConfigs: [[
                         credentialsId: 'github-darkkaiser-credentials',
@@ -82,7 +89,7 @@ pipeline {
                             --build-arg BUILD_DATE=${env.BUILD_TIMESTAMP} \\
                             --build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \\
                             -t ${env.CONTAINER_NAME}:test \\
-                            data-pipeline
+                            .
                     """
 
                     echo "테스트 커버리지 추출 중..."
@@ -122,7 +129,7 @@ pipeline {
                             --build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \\
                             -t ${env.DOCKER_IMAGE_NAME}:latest \\
                             -t ${env.DOCKER_IMAGE_NAME}:${env.VERSION_TAG} \\
-                            data-pipeline
+                            .
                     """
 
                     echo "이미지 빌드 완료: latest, ${env.VERSION_TAG}"

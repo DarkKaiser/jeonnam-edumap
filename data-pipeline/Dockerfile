@@ -1,5 +1,6 @@
 # ------------------------------------------
 # 1. Build & Test Image
+# (프로젝트 루트 컨텍스트 기준: docker build -f data-pipeline/Dockerfile .)
 # ------------------------------------------
 FROM python:3.12-slim AS builder
 
@@ -17,14 +18,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 # 의존성 캐싱 최적화
-COPY requirements.txt requirements-dev.txt ./
+COPY data-pipeline/requirements.txt data-pipeline/requirements-dev.txt ./
 RUN pip install --upgrade pip && \
     pip install -r requirements-dev.txt
 
 # 소스 코드 및 테스트 복사
-COPY pipeline ./pipeline
-COPY scripts ./scripts
-COPY tests ./tests
+COPY data-pipeline/pipeline ./pipeline
+COPY data-pipeline/scripts ./scripts
+COPY data-pipeline/tests ./tests
 
 # 테스트 및 커버리지 검증 (실패 시 빌드 중단)
 RUN python -m pytest tests -v --cov=pipeline --cov-report=term-missing --cov-report=xml:coverage.xml
@@ -73,17 +74,18 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -g 1000 appuser && \
     useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
-    mkdir -p /docker-entrypoint /data/cache /data/public && \
+    mkdir -p /docker-entrypoint/dist /data/cache /data/public && \
     chown -R appuser:appuser /app /docker-entrypoint /data
 
 # 런타임 의존성만 설치
-COPY requirements.txt ./
+COPY data-pipeline/requirements.txt ./
 RUN pip install -r requirements.txt
 
-# 애플리케이션 코드 및 엔트리포인트 복사
-COPY --chown=appuser:appuser pipeline ./pipeline
-COPY --chown=appuser:appuser scripts ./scripts
-COPY --chown=appuser:appuser --chmod=755 docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
+# 애플리케이션 코드, 엔트리포인트 및 운영 설정(secrets 서브모듈) 복사
+COPY --chown=appuser:appuser data-pipeline/pipeline ./pipeline
+COPY --chown=appuser:appuser data-pipeline/scripts ./scripts
+COPY --chown=appuser:appuser --chmod=755 data-pipeline/docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
+COPY --chown=appuser:appuser secrets/${APP_NAME}.운영.env /docker-entrypoint/dist/config.env
 
 USER appuser
 

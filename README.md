@@ -21,9 +21,10 @@
 ## 시작하기
 
 ### 1. 안드로이드 앱 (`app/`)
-1. `local.properties.example`을 복사해 루트에 `local.properties` 생성
-2. `NAVER_MAP_CLIENT_ID`(NCP 패키지명 `com.darkkaiser.jeonnamedumap` 등록) 및 `DATA_MANIFEST_URL` 입력
-3. **Android Studio**에서 프로젝트 루트를 열어 Gradle Sync 후 실행 (또는 JDK 17 + Android SDK 환경에서 `./gradlew testDebugUnitTest assembleDebug`)
+1. 서브모듈 포함 클론: `git clone --recursive <저장소 URL>` (기존 클론 시 `git submodule update --init --recursive`)
+2. `secrets/android/local.secrets.properties` (또는 로컬 `local.properties`)에 `NAVER_MAP_CLIENT_ID`(NCP 패키지명 `com.darkkaiser.jeonnamedumap` 등록) 및 `DATA_MANIFEST_URL` 입력
+   - 로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수
+3. **Android Studio**에서 프로젝트 루트를 열어 Gradle Sync 후 실행 (또는 `./gradlew testDebugUnitTest assembleDebug`)
 
 ### 2. 라즈베리파이 데이터 서버 (`data-pipeline/`)
 상세 배포 및 Jenkins·NPM·`notify-server` 연동 방법은 [data-pipeline/README.md](data-pipeline/README.md)를 참고하세요.
