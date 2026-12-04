@@ -17,7 +17,7 @@ SAMPLE_HTML_PAGE_1 = """
 <body>
 <form id="srchForm" method="post">
   <select name="searchCate1">
-    <option value="">전체</option>
+    <option value="all">분류(전체)</option>
     <option value="C01">교육활동</option>
     <option value="C02">진로적성 체험활동</option>
     <option value="C03">체육용품</option>

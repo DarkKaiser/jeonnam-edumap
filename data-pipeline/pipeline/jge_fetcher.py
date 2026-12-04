@@ -75,7 +75,12 @@ def parse_jge_list_html(
         for opt in select_el.find_all("option"):
             val = (opt.get("value") or "").strip()
             label = opt.get_text(" ", strip=True)
-            if not val or label in ("전체", "분류", "선택"):
+            if (
+                not val
+                or val.lower() == "all"
+                or "전체" in label
+                or label in ("분류", "선택")
+            ):
                 continue
             category_options.append(CategoryOption(value=val, label=label))
 
