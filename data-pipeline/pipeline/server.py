@@ -58,6 +58,11 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
+        path = urlsplit(getattr(self, "path", "") or "").path
+        status_code = str(args[1]) if len(args) >= 2 else ""
+        if path == "/health" and status_code == "200":
+            logger.debug("%s - %s", self.address_string(), format % args)
+            return
         logger.info("%s - %s", self.address_string(), format % args)
 
     def do_HEAD(self) -> None:

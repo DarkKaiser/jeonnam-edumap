@@ -248,6 +248,18 @@ def execute_sync(
             geocode_stats=geocode_stats,
             removed_count=removed_count,
         )
+        logger.info(
+            "데이터 동기화 완료 (모드=%s, 신규=+%d, 삭제=-%d, 전체=%d, 위치확인=%d, 미확인=%d, API호출=%d, 버전=%s, 소요=%.1f초)",
+            _mode_label(mode),
+            outcome.added_count,
+            outcome.removed_count,
+            outcome.total_count,
+            outcome.geocoded_count,
+            outcome.ungeocoded_count,
+            geocode_stats.api_calls,
+            outcome.version,
+            elapsed,
+        )
 
         # 지오코딩 실패율 임계치 초과 시 경고(오류) 알림
         if (
@@ -395,6 +407,10 @@ class BackgroundSyncScheduler:
             logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
             self.trigger_once()
             wait_seconds = self.interval_seconds
+            logger.info(
+                "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                wait_seconds / 3600.0,
+            )
         else:
             wait_seconds = self._compute_initial_wait_seconds()
             if wait_seconds <= 0.0:
@@ -405,6 +421,10 @@ class BackgroundSyncScheduler:
                 self._run_count += 1
                 self.trigger_once()
                 wait_seconds = self.interval_seconds
+                logger.info(
+                    "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                    wait_seconds / 3600.0,
+                )
             else:
                 logger.info(
                     "다음 정기 전체 재동기화까지 남은 대기 시간: %.1f시간",
@@ -416,3 +436,7 @@ class BackgroundSyncScheduler:
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
             self.trigger_once()
             wait_seconds = self.interval_seconds
+            logger.info(
+                "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                wait_seconds / 3600.0,
+            )
