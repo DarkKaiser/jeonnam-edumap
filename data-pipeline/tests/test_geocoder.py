@@ -31,6 +31,23 @@ def test_build_fallback_address_queries_three_stages():
     assert texts[1].startswith("전라남도 여수시 망마로61")
     assert any("여수시 망마로61" == t for t in texts)
 
+    # 복수 지번·통반(15/1)·URL 주소 처리 검증
+    lot_queries = [
+        q for _, q in build_fallback_address_queries(
+            "전남광주통합특별시 순천시 덕월동 15-25, 15-26, 15-27", "순천시"
+        )
+    ]
+    assert "순천시 덕월동 15-25" in lot_queries
+
+    tong_queries = [
+        q for _, q in build_fallback_address_queries(
+            "전남광주통합특별시 함평군 함평읍 수호리 130-2 15/1", "함평군"
+        )
+    ]
+    assert "함평군 함평읍 수호리 130-2" in tong_queries
+
+    assert build_fallback_address_queries("https://www.ticketlink.co.kr/sports", "전남 외") == []
+
 
 def test_is_valid_coordinate_jeonnam_vs_outside():
     assert is_valid_coordinate(34.7604, 127.6622, "여수시") is True

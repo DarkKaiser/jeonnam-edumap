@@ -27,11 +27,17 @@ JEONNAM_LNG_MAX = 128.0
 # 괄호·층/호수·상호 꼬리표 제거용 정규식
 _PAREN_RE = re.compile(r"\([^)]*\)")
 _FLOOR_UNIT_RE = re.compile(
-    r"(?:\b지하\s*\d+층|\b[Bb]?\d+층|\b\d+호|\b\d+동\s*\d+호|외\s*\d+필지).*$"
+    r"(?:\b지하\s*\d+층|\b[Bb]?\d+(?:,\d+)*층|\b\d+(?:,\d+)*호|\b\d+동\s*\d+호|외\s*\d+필지|외\s*\d+-\d+).*$"
 )
 _ROAD_CORE_RE = re.compile(
-    r"([가-힣0-9]+(?:시|군)\s+[가-힣0-9\s]+?(?:로|길)\s*\d+(?:-\d+)?)"
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9\s]+?(?:로|길)\s*\d+(?:-\d+)?)"
 )
+# 지번 주소 핵심 추출 (예: '순천시 덕월동 15-25', '함평군 함평읍 수호리 130-2')
+_LOT_CORE_RE = re.compile(
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9]+(?:동|리|가)\s+(?:산\s*)?\d+(?:-\d+)?)"
+)
+_TONG_BAN_RE = re.compile(r"\s+\d+/\d+\b.*$")
+_URL_RE = re.compile(r"^https?://", re.I)
 
 
 class GeocoderError(RuntimeError):
@@ -80,7 +86,7 @@ def is_valid_coordinate(latitude: float, longitude: float, sigungu: str) -> bool
 def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str, str]]:
     """3단계 폴백 주소 쿼리 목록 (stage_name, query)을 순서대로 생성한다."""
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
-    if not cleaned:
+    if not cleaned or _URL_RE.match(cleaned):
         return []
 
     queries: list[tuple[str, str]] = []
@@ -100,8 +106,10 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
         legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
         _add("stage2_legacy_prefix", legacy)
 
-    # 3차: 괄호·층/호수·상호 꼬리표 제거된 핵심 도로명 주소
+    # 3차: 괄호·쉼표 뒤 복수지번·통반(15/1)·층/호수 꼬리표 제거된 핵심 도로명/지번 주소
     stripped = _PAREN_RE.sub(" ", cleaned)
+    stripped = stripped.split(",", 1)[0]
+    stripped = _TONG_BAN_RE.sub("", stripped)
     stripped = _FLOOR_UNIT_RE.sub("", stripped).strip()
     if stripped.startswith(OFFICIAL_METRO_PREFIX):
         stripped_no_metro = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
@@ -111,7 +119,10 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
     road_match = _ROAD_CORE_RE.search(stripped_no_metro)
     if road_match:
         _add("stage3_core_road", road_match.group(1))
-    else:
+    lot_match = _LOT_CORE_RE.search(stripped_no_metro)
+    if lot_match:
+        _add("stage3_core_lot", lot_match.group(1))
+    if not road_match and not lot_match:
         _add("stage3_core_stripped", stripped_no_metro)
 
     return queries
@@ -324,6 +335,9 @@ class StoreGeocoder:
 
     def geocode_store(self, store: NormalizedStore) -> tuple[GeocodeResult, int]:
         """단일 가맹점을 3단계 폴백 체인으로 지오코딩한다. (결과, API 호출 횟수) 반환."""
+        if _URL_RE.match((store.address or "").strip()):
+            return GeocodeResult(latitude=None, longitude=None, stage="online_url"), 0
+
         api_calls = 0
 
         # 1~3단계 주소 검색

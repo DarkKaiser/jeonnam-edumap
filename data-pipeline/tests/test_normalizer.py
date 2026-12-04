@@ -50,8 +50,41 @@ def test_normalize_address_handles_typos_and_missing_sigungu():
         normalize_address("광양읍 서천2길25 1층", "광양시")
         == "전남광주통합특별시 광양시 광양읍 서천2길25 1층"
     )
-    # 전남 외 주소는 원문 유지
+    # 전남 외 주소는 원문 유지 (단, 구 지번 '의' 표기는 '-' 보정)
     assert normalize_address("서울특별시 중구 세종대로 110", "전남 외") == "서울특별시 중구 세종대로 110"
+    assert (
+        normalize_address("서울 종로구 서린동 우정사업본부 111의1 인주빌딩", "전남 외")
+        == "서울 종로구 서린동 우정사업본부 111-1 인주빌딩"
+    )
+    # 실측 failed_geocodes.csv 패턴: 광역/시군 오타·공백 누락·군.읍·구 지번 '의'
+    assert (
+        normalize_address("광주통합 여수시 관문 1길 14 상가동 106호", "여수시")
+        == "전남광주통합특별시 여수시 관문 1길 14 상가동 106호"
+    )
+    assert (
+        normalize_address("잔라남도 장성군 삼서면 드림빌길 45-1", "장성군")
+        == "전남광주통합특별시 장성군 삼서면 드림빌길 45-1"
+    )
+    assert (
+        normalize_address("전감광주통합특별시 목포 산정동 1732", "목포시")
+        == "전남광주통합특별시 목포시 산정동 1732"
+    )
+    assert (
+        normalize_address("순천시옥천길 가동1층", "순천시")
+        == "전남광주통합특별시 순천시 옥천길 가동1층"
+    )
+    assert (
+        normalize_address("완도군.읍 개포로 135번길 34번지", "완도군")
+        == "전남광주통합특별시 완도군 완도읍 개포로 135번길 34번지"
+    )
+    assert (
+        normalize_address("영광군, 읍 중앙로 177-5", "영광군")
+        == "전남광주통합특별시 영광군 영광읍 중앙로 177-5"
+    )
+    assert (
+        normalize_address("여수시 공화동 1050의 1번지", "여수시")
+        == "전남광주통합특별시 여수시 공화동 1050-1번지"
+    )
 
 
 def test_normalize_records_official_categories_and_deduplication():

@@ -19,22 +19,30 @@ from pipeline.jge_fetcher import RawStoreRecord
 
 OFFICIAL_METRO_PREFIX = "전남광주통합특별시"
 
-# 다양한 비정규/오타 광역 접두사 패턴
+# 다양한 비정규/오타 광역 접두사 패턴 (실측 오타: 잔라남도, 전감광주통합특별시, 광주통합 등 포함)
 _PREFIX_PATTERN = re.compile(
     r"^(?:"
-    r"전남\s*광주\s*통합\s*특별시|"
-    r"전남\s*광주\s*특별\s*통합시|"
-    r"전남\s*광주\s*특별시|"
-    r"전남\s*광주\s*통합시|"
+    r"전[남감]\s*광주\s*통합\s*특별시|"
+    r"전[남감]\s*광주\s*특별\s*통합시|"
+    r"전[남감]\s*광주\s*특별시|"
+    r"전[남감]\s*광주\s*통합시|"
     r"광주\s*전남\s*통합\s*특별시|"
     r"광주\s*통합\s*특별시|"
+    r"광주\s*통합|"
     r"전라남도|"
-    r"전남"
+    r"잔라남도|"
+    r"전남|"
+    r"광주시(?=\s*(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안))|"
+    r"광주(?=\s+(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안))"
     r")(?:\s+|(?=[가-힣]))"
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _SIGUNGU_SHORT_TO_FULL = {s[:-1]: s for s in JEONNAM_22_SIGUNGU}
+# '완도군.읍', '영광군, 읍' -> '완도읍', '영광읍' 보정 패턴
+_SIGUNGU_DOT_EUP_RE = re.compile(r"^([가-힣]{2,3})(?:군|시)\s*[.,]\s*읍(?=\s|$)")
+# 구 지번 '1050의 1번지', '1372의16' -> '1050-1번지', '1372-16'
+_OLD_LOT_UI_RE = re.compile(r"(\d+)\s*의\s*(\d+)")
 
 
 @dataclass
@@ -104,27 +112,46 @@ def normalize_address(raw_address: str, sigungu: str) -> str:
     if not addr:
         return ""
 
-    # '전남 외' 지역은 원문 주소를 보존한다 (임의로 전남광주통합특별시 접두사를 붙이지 않음)
+    # '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
     if sigungu == "전남 외":
-        return addr
+        return _OLD_LOT_UI_RE.sub(r"\1-\2", addr)
 
-    # 광역 접두사 제거 후 본문만 분리
-    body = _PREFIX_PATTERN.sub("", addr).strip()
-
-    # 본문 앞부분에 이미 표준 시·군명이 있는지 확인
-    detected_sigungu: Optional[str] = None
-    for full_name in JEONNAM_22_SIGUNGU:
-        if body.startswith(full_name + " ") or body == full_name:
-            detected_sigungu = full_name
-            body = body[len(full_name) :].strip()
+    # 광역 접두사 제거 후 본문만 분리 (이중 접두사 방어를 위해 최대 2회 반복)
+    body = addr
+    for _ in range(2):
+        stripped = _PREFIX_PATTERN.sub("", body).strip()
+        if stripped == body:
             break
+        body = stripped
 
-    # '목포 원산로...' 같이 약칭으로 시작하는 경우 보정
+    # '완도군.읍 ...' / '영광군, 읍 ...' -> '완도읍 ...' 보정
+    dot_eup_match = _SIGUNGU_DOT_EUP_RE.match(body)
+    detected_sigungu: Optional[str] = None
+    if dot_eup_match:
+        short_name = dot_eup_match.group(1)
+        if short_name in _SIGUNGU_SHORT_TO_FULL:
+            detected_sigungu = _SIGUNGU_SHORT_TO_FULL[short_name]
+            body = f"{short_name}읍{body[dot_eup_match.end():]}".strip()
+
+    # 본문 앞부분에 이미 표준 시·군명이 있는지 확인 ('순천시옥천길'처럼 공백 누락도 분리)
+    if detected_sigungu is None:
+        for full_name in JEONNAM_22_SIGUNGU:
+            if body.startswith(full_name):
+                rest = body[len(full_name) :]
+                if not rest or rest[0].isspace() or re.match(r"^[가-힣0-9]", rest):
+                    detected_sigungu = full_name
+                    body = rest.strip()
+                    break
+
+    # '목포 산정동...' 같이 약칭으로 시작하는 경우 보정
     if detected_sigungu is None:
         first_token = body.split(" ", 1)[0] if body else ""
         if first_token in _SIGUNGU_SHORT_TO_FULL:
             detected_sigungu = _SIGUNGU_SHORT_TO_FULL[first_token]
             body = body[len(first_token) :].strip()
+
+    # 구 지번 '1050의 1' -> '1050-1' 정규화
+    body = _OLD_LOT_UI_RE.sub(r"\1-\2", body)
 
     final_sigungu = detected_sigungu or sigungu
     if body:
