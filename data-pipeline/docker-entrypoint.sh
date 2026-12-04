@@ -20,7 +20,7 @@ LATEST_CONFIG_FILE="/docker-entrypoint/dist/${APP_NAME}.env"
 
 mkdir -p "${DATA_DIR}/cache" "${DATA_DIR}/public"
 
-# secrets 서브모듈에서 패키징된 최신 운영 설정을 볼륨(/data/jeonnam-edumap-server.env)으로 자동 배치
+# secrets 서브모듈에서 패키징된 최신 운영 설정을 ${DATA_DIR}/${APP_NAME}.env 로 자동 배치
 if [ -f "${LATEST_CONFIG_FILE}" ]; then
     log_info "최신 설정 파일을 ${CONFIG_FILE} 로 배치 중..."
     mv -f "${LATEST_CONFIG_FILE}" "${CONFIG_FILE}" || {
