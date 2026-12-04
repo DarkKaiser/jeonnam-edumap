@@ -32,7 +32,7 @@ else
     log_warn "배포 설정 파일이 없습니다: ${LATEST_CONFIG_FILE} (기존 ${CONFIG_FILE} 또는 환경변수 사용)"
 fi
 
-# /data/config.env 가 존재하면 미설정 환경변수에 안전하게 주입
+# ${CONFIG_FILE} 가 존재하면 미설정 환경변수에 안전하게 주입
 if [ -f "${CONFIG_FILE}" ]; then
     log_info "설정 파일 로드 중: ${CONFIG_FILE}"
     while IFS= read -r line || [ -n "${line}" ]; do
