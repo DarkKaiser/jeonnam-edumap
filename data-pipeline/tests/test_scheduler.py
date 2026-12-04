@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 from typing import Optional
 
 import pytest
 
-from pipeline.builder import build_atomic_bundle, load_existing_stores
+from pipeline.builder import KST, build_atomic_bundle, load_existing_stores
 from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, StoreGeocoder
 from pipeline.jge_fetcher import DomStructureError, JgeFetcher, JgeFetchError, RawStoreRecord
 from pipeline.normalizer import NormalizedStore
@@ -294,3 +295,47 @@ def test_execute_sync_recovers_corrupted_bundle_and_notifies_category_update(tmp
     out3 = execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
     assert out3.changed is True
     assert len(load_existing_stores(public_dir)) == 1
+
+
+def test_background_scheduler_preserves_remaining_wait_across_restarts(tmp_path: Path):
+    """컨테이너 재시작 시 manifest.json 생성 시각 기준으로 남은 대기 시간만 계산한다."""
+    public_dir = tmp_path / "public"
+    state = SyncState(public_dir)
+    scheduler = BackgroundSyncScheduler(
+        sync_fn=lambda: None,  # type: ignore[arg-type, return-value]
+        state=state,
+        public_dir=public_dir,
+        interval_hours=168.0,
+    )
+
+    # manifest 없으면 전체 주기 반환
+    assert scheduler._compute_initial_wait_seconds() == pytest.approx(168.0 * 3600.0)
+
+    generated_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=KST)
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore(
+                id="t1",
+                source_seq_no=1,
+                name="여수서점",
+                category="EDUCATION",
+                raw_category="서점",
+                sigungu="여수시",
+                address="전남광주통합특별시 여수시 중앙로 1",
+                latitude=34.7604,
+                longitude=127.6622,
+            )
+        ],
+        output_dir=public_dir,
+        now=generated_at,
+    )
+
+    # 3일(72시간) 경과 -> 남은 시간 4일(96시간)
+    now_after_3d = generated_at + timedelta(hours=72)
+    assert scheduler._compute_initial_wait_seconds(now=now_after_3d) == pytest.approx(
+        96.0 * 3600.0
+    )
+
+    # 8일(192시간) 경과 -> 즉시 실행(0초)
+    now_after_8d = generated_at + timedelta(hours=192)
+    assert scheduler._compute_initial_wait_seconds(now=now_after_8d) == 0.0

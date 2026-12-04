@@ -373,12 +373,46 @@ class BackgroundSyncScheduler:
         if self._thread is not None:
             self._thread.join(timeout=timeout)
 
+    def _compute_initial_wait_seconds(self, now: Optional[datetime] = None) -> float:
+        """마지막 manifest.json 생성 시각 기준으로 다음 주기까지 남은 대기 시간(초)을 계산한다."""
+        manifest = load_existing_manifest(self.public_dir)
+        if not manifest or not manifest.get("generatedAt"):
+            return self.interval_seconds
+        try:
+            generated_at = datetime.fromisoformat(str(manifest["generatedAt"]))
+        except ValueError:
+            return self.interval_seconds
+        if generated_at.tzinfo is None:
+            generated_at = generated_at.replace(tzinfo=KST)
+        current = (now or datetime.now(KST)).astimezone(KST)
+        elapsed = (current - generated_at.astimezone(KST)).total_seconds()
+        if elapsed < 0:
+            return self.interval_seconds
+        return max(0.0, self.interval_seconds - elapsed)
+
     def _loop(self) -> None:
         if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
             logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
             self.trigger_once()
+            wait_seconds = self.interval_seconds
+        else:
+            wait_seconds = self._compute_initial_wait_seconds()
+            if wait_seconds <= 0.0:
+                logger.info(
+                    "마지막 수집 이후 주기(%.1f시간)가 경과하여 즉시 전체 재동기화를 시작합니다.",
+                    self.interval_seconds / 3600.0,
+                )
+                self._run_count += 1
+                self.trigger_once()
+                wait_seconds = self.interval_seconds
+            else:
+                logger.info(
+                    "다음 정기 전체 재동기화까지 남은 대기 시간: %.1f시간",
+                    wait_seconds / 3600.0,
+                )
 
-        while not self._stop_event.wait(self.interval_seconds):
+        while not self._stop_event.wait(wait_seconds):
             self._run_count += 1
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
             self.trigger_once()
+            wait_seconds = self.interval_seconds
