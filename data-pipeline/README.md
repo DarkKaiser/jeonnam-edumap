@@ -1,0 +1,84 @@
+# 전남학생교육수당 데이터 서버 (`jeonnam-edumap-server`)
+
+전남광주통합특별시교육청(`www.jge.go.kr`) 공식 사용처 목록(`mi=2401&bbsId=1062`)을 주기적으로 수집·정규화·지오코딩하여 정적 번들(`manifest.json` + `stores.json.gz`)을 원자적으로 서빙하는 라즈베리파이 단일 컨테이너 서버입니다.
+
+## 주요 기능
+
+- **공식 12개 카테고리 1:1 수집**: `jge.go.kr`의 `searchCate1` 12개 분류별 전체 수집 + `sourceSeqNo` 기반 고속 증분 수집
+- **전남광주통합특별시 주소 정규화**: 오타 접두사(`광주통합특별시`, `전남광주특별통합시` 등) 및 시·군명 누락 자동 보정
+- **카카오 로컬 API 3단계 폴백 지오코딩**:
+  1. 정규화 공식 주소 (`전남광주통합특별시 ...`)
+  2. 구 `전라남도` 접두사 변환
+  3. 핵심 도로명 / `상호명 + 시군` 키워드 검색
+  - 매 100건마다 `/data/cache/geocode_cache.json` 원자적 체크포인트 저장
+  - 최종 실패 레코드는 `/data/cache/failed_geocodes.csv`에 기록하고, 번들에는 `latitude: null, longitude: null`로 보존해 앱 목록 검색에서 누락 방지
+- **무중단 원자적 교체 & 초경량 정적 서빙 (`:18080`)**:
+  - `GET /manifest.json` (`Cache-Control: no-cache`, `ETag` / `304`)
+  - `GET /stores.json.gz` (`Content-Type: application/gzip`, `Cache-Control: public, max-age=3600`, `ETag` / `304`)
+  - `GET /health` (빌드 버전·커밋·동기화 상태·총 건수 JSON)
+- **`notify-server` 알림 연동**: 크롤링/DOM 변경·지오코딩 API 오류·5xx 서버 오류 시 `error_occurred: true` 알림, 신규 가맹점 반영 시 요약 알림(`error_occurred: false`) 발송
+
+---
+
+## 라즈베리파이 배포 가이드 (Jenkins + NPM + notify-server)
+
+### 1. `notify-server.json` 애플리케이션 등록
+
+기존 `notify-server` 설정의 `notify_api.applications`에 아래 항목 1건을 추가합니다:
+
+```json
+{
+  "id": "jeonnam-edumap-server",
+  "title": "전남교육수당 데이터 서버",
+  "description": "전남학생교육수당 사용처 수집·지오코딩 서버",
+  "default_notifier_id": "my-telegram",
+  "app_key": "<생성한_시크릿_앱_키>"
+}
+```
+
+### 2. 호스트 데이터 디렉토리 및 `config.env` 준비
+
+```bash
+sudo mkdir -p /usr/local/docker/jeonnam-edumap/cache /usr/local/docker/jeonnam-edumap/public
+sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
+cp config.env.example /usr/local/docker/jeonnam-edumap/config.env
+# config.env 에 KAKAO_REST_API_KEY, NOTIFY_APP_KEY 입력
+```
+
+### 3. Jenkins Pipeline Job 실행
+
+- Jenkins에서 Pipeline Job 생성 → `data-pipeline/Jenkinsfile` 지정 후 빌드 실행
+- 자동으로 `pytest` 커버리지 검증 → `darkkaiser/jeonnam-edumap-server:latest` 빌드 → 컨테이너 교체 실행(`--add-host=api.darkkaiser.com:192.168.219.110`) → 최근 5개 태그만 유지 → 텔레그램 결과 알림이 수행됩니다.
+
+### 4. Nginx Proxy Manager (NPM) 연결
+
+- Proxy Host 추가:
+  - Domain: 예) `edumap.darkkaiser.com`
+  - Forward Hostname / IP: `<라즈베리파이 IP>` / Port: `18080`
+  - SSL: Let's Encrypt 활성화 (`Force SSL` 권장)
+- 확인:
+  ```bash
+  curl https://edumap.darkkaiser.com/health
+  curl https://edumap.darkkaiser.com/manifest.json
+  curl -I https://edumap.darkkaiser.com/stores.json.gz
+  ```
+
+### 5. 수동 즉시 갱신 명령어
+
+```bash
+# 증분 수집 즉시 실행 (알림 포함)
+docker exec jeonnam-edumap-server python -m scripts.build_dataset --source jge --incremental --notify
+
+# 공식 12개 카테고리 전체 재동기화
+docker exec jeonnam-edumap-server python -m scripts.build_dataset --source jge --full --notify
+```
+
+---
+
+## 로컬 개발 & 테스트
+
+```bash
+cd data-pipeline
+pip install -r requirements-dev.txt
+python -m pytest tests -v --cov=pipeline
+```

@@ -1,0 +1,449 @@
+"""카카오 로컬 API(기본) 및 네이버 Geocoding 기반 3단계 폴백 지오코더."""
+
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import requests
+
+from pipeline.normalizer import OFFICIAL_METRO_PREFIX, NormalizedStore
+
+logger = logging.getLogger(__name__)
+
+# 전남 유효 좌표 경계 ('전남 외' 지역 제외)
+JEONNAM_LAT_MIN = 33.8
+JEONNAM_LAT_MAX = 35.6
+JEONNAM_LNG_MIN = 125.0
+JEONNAM_LNG_MAX = 128.0
+
+# 괄호·층/호수·상호 꼬리표 제거용 정규식
+_PAREN_RE = re.compile(r"\([^)]*\)")
+_FLOOR_UNIT_RE = re.compile(
+    r"(?:\b지하\s*\d+층|\b[Bb]?\d+층|\b\d+호|\b\d+동\s*\d+호|외\s*\d+필지).*$"
+)
+_ROAD_CORE_RE = re.compile(
+    r"([가-힣0-9]+(?:시|군)\s+[가-힣0-9\s]+?(?:로|길)\s*\d+(?:-\d+)?)"
+)
+
+
+class GeocoderError(RuntimeError):
+    """지오코딩 일반 오류."""
+
+
+class GeocoderAuthError(GeocoderError):
+    """지오코딩 API 키 인증 오류 (401/403)."""
+
+
+class GeocoderQuotaError(GeocoderError):
+    """지오코딩 API 호출 한도 초과 (429)."""
+
+
+@dataclass(frozen=True)
+class GeocodeResult:
+    latitude: Optional[float]
+    longitude: Optional[float]
+    matched_query: Optional[str] = None
+    stage: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class GeocodeStats:
+    total: int
+    cache_hits: int
+    api_calls: int
+    succeeded: int
+    failed: int
+
+    @property
+    def fail_rate(self) -> float:
+        return (self.failed / self.total) if self.total > 0 else 0.0
+
+
+def is_valid_coordinate(latitude: float, longitude: float, sigungu: str) -> bool:
+    """좌표 유효 범위 검증 ('전남 외'는 대한민국 전체 범위 허용)."""
+    if sigungu == "전남 외":
+        return 33.0 <= latitude <= 38.9 and 124.5 <= longitude <= 132.0
+    return (
+        JEONNAM_LAT_MIN <= latitude <= JEONNAM_LAT_MAX
+        and JEONNAM_LNG_MIN <= longitude <= JEONNAM_LNG_MAX
+    )
+
+
+def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str, str]]:
+    """3단계 폴백 주소 쿼리 목록 (stage_name, query)을 순서대로 생성한다."""
+    cleaned = re.sub(r"\s+", " ", (address or "").strip())
+    if not cleaned:
+        return []
+
+    queries: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(stage: str, value: str) -> None:
+        v = re.sub(r"\s+", " ", value.strip())
+        if v and v not in seen:
+            seen.add(v)
+            queries.append((stage, v))
+
+    # 1차: 정규화된 공식 주소 (전남광주통합특별시 ...)
+    _add("stage1_official", cleaned)
+
+    # 2차: 구 '전라남도' 접두사 변환 (지오코딩 API 통합특별시 반영 과도기 대응)
+    if cleaned.startswith(OFFICIAL_METRO_PREFIX):
+        legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
+        _add("stage2_legacy_prefix", legacy)
+
+    # 3차: 괄호·층/호수·상호 꼬리표 제거된 핵심 도로명 주소
+    stripped = _PAREN_RE.sub(" ", cleaned)
+    stripped = _FLOOR_UNIT_RE.sub("", stripped).strip()
+    if stripped.startswith(OFFICIAL_METRO_PREFIX):
+        stripped_no_metro = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
+    else:
+        stripped_no_metro = stripped
+
+    road_match = _ROAD_CORE_RE.search(stripped_no_metro)
+    if road_match:
+        _add("stage3_core_road", road_match.group(1))
+    else:
+        _add("stage3_core_stripped", stripped_no_metro)
+
+    return queries
+
+
+class BaseGeocoderClient:
+    """지오코딩 API 클라이언트 인터페이스."""
+
+    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+        raise NotImplementedError
+
+    def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
+        return None
+
+
+class NoOpGeocoderClient(BaseGeocoderClient):
+    """오프라인 테스트/비활성용 더미 지오코더."""
+
+    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+        return None
+
+
+class KakaoGeocoderClient(BaseGeocoderClient):
+    """카카오 로컬 API (주소 검색 + 키워드 보조 검색)."""
+
+    ADDRESS_URL = "https://dapi.kakao.com/v2/local/search/address.json"
+    KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
+
+    def __init__(
+        self,
+        rest_api_key: str,
+        timeout_seconds: float = 10.0,
+        session: Optional[requests.Session] = None,
+    ) -> None:
+        if not rest_api_key.strip():
+            raise GeocoderAuthError("KAKAO_REST_API_KEY가 설정되지 않았습니다.")
+        self.rest_api_key = rest_api_key.strip()
+        self.timeout_seconds = timeout_seconds
+        self.session = session or requests.Session()
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"KakaoAK {self.rest_api_key}"}
+
+    def _request(self, url: str, query: str) -> Optional[tuple[float, float]]:
+        try:
+            resp = self.session.get(
+                url,
+                headers=self._headers(),
+                params={"query": query, "size": 1},
+                timeout=self.timeout_seconds,
+            )
+        except requests.RequestException as exc:
+            logger.warning("카카오 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
+            return None
+
+        if resp.status_code in (401, 403):
+            raise GeocoderAuthError(
+                f"카카오 로컬 API 인증 실패 (HTTP {resp.status_code}): API 키를 확인하세요."
+            )
+        if resp.status_code == 429:
+            raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
+        if resp.status_code != 200:
+            logger.warning("카카오 API 비정상 응답 (%d): %s", resp.status_code, query)
+            return None
+
+        docs = resp.json().get("documents") or []
+        if not docs:
+            return None
+        first = docs[0]
+        try:
+            lat = float(first["y"])
+            lng = float(first["x"])
+            return lat, lng
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+        return self._request(self.ADDRESS_URL, query)
+
+    def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
+        return self._request(self.KEYWORD_URL, keyword)
+
+
+class NaverGeocoderClient(BaseGeocoderClient):
+    """네이버 클라우드 플랫폼 Maps Geocoding API (보조 어댑터)."""
+
+    URL = "https://maps.apigw.ntruss.com/map-geocode/v2/geocode"
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        timeout_seconds: float = 10.0,
+        session: Optional[requests.Session] = None,
+    ) -> None:
+        if not client_id.strip() or not client_secret.strip():
+            raise GeocoderAuthError("NAVER_NCP_CLIENT_ID / SECRET이 설정되지 않았습니다.")
+        self.client_id = client_id.strip()
+        self.client_secret = client_secret.strip()
+        self.timeout_seconds = timeout_seconds
+        self.session = session or requests.Session()
+
+    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+        try:
+            resp = self.session.get(
+                self.URL,
+                headers={
+                    "x-ncp-apigw-api-key-id": self.client_id,
+                    "x-ncp-apigw-api-key": self.client_secret,
+                },
+                params={"query": query},
+                timeout=self.timeout_seconds,
+            )
+        except requests.RequestException as exc:
+            logger.warning("네이버 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
+            return None
+
+        if resp.status_code in (401, 403):
+            raise GeocoderAuthError(f"네이버 Geocoding API 인증 실패 (HTTP {resp.status_code})")
+        if resp.status_code == 429:
+            raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
+        if resp.status_code != 200:
+            return None
+
+        addresses = resp.json().get("addresses") or []
+        if not addresses:
+            return None
+        first = addresses[0]
+        try:
+            return float(first["y"]), float(first["x"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+
+class GeocodeCache:
+    """영속 지오코딩 캐시 (원자적 체크포인트 저장 지원)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._data: dict[str, dict] = {}
+        self._dirty = False
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.exists():
+            self._data = {}
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self._data = raw
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("지오코딩 캐시 로드 실패(%s), 새 캐시로 초기화: %s", self.path, exc)
+            self._data = {}
+
+    def get(self, key: str) -> Optional[GeocodeResult]:
+        entry = self._data.get(key)
+        if entry is None:
+            return None
+        return GeocodeResult(
+            latitude=entry.get("lat"),
+            longitude=entry.get("lng"),
+            matched_query=entry.get("matched_query"),
+            stage=entry.get("stage"),
+        )
+
+    def put(self, key: str, result: GeocodeResult) -> None:
+        self._data[key] = {
+            "lat": result.latitude,
+            "lng": result.longitude,
+            "matched_query": result.matched_query,
+            "stage": result.stage,
+        }
+        self._dirty = True
+
+    def save(self) -> None:
+        if not self._dirty and self.path.exists():
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp_path.write_text(
+            json.dumps(self._data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.path)
+        self._dirty = False
+
+
+class StoreGeocoder:
+    """3단계 폴백 + 100건 단위 원자적 체크포인트 지오코딩 오케스트레이터."""
+
+    def __init__(
+        self,
+        client: BaseGeocoderClient,
+        cache: GeocodeCache,
+        failed_csv_path: Optional[Path] = None,
+        checkpoint_every: int = 100,
+        request_delay_seconds: float = 0.05,
+        retry_failed_cache: bool = False,
+    ) -> None:
+        self.client = client
+        self.cache = cache
+        self.failed_csv_path = failed_csv_path
+        self.checkpoint_every = max(1, checkpoint_every)
+        self.request_delay_seconds = max(0.0, request_delay_seconds)
+        self.retry_failed_cache = retry_failed_cache
+
+    def _cache_key(self, store: NormalizedStore) -> str:
+        return f"{store.sigungu}|{store.address}|{store.name}"
+
+    def geocode_store(self, store: NormalizedStore) -> tuple[GeocodeResult, int]:
+        """단일 가맹점을 3단계 폴백 체인으로 지오코딩한다. (결과, API 호출 횟수) 반환."""
+        api_calls = 0
+
+        # 1~3단계 주소 검색
+        for stage, query in build_fallback_address_queries(store.address, store.sigungu):
+            api_calls += 1
+            coords = self.client.geocode_address(query)
+            if self.request_delay_seconds > 0:
+                time.sleep(self.request_delay_seconds)
+            if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                return (
+                    GeocodeResult(
+                        latitude=round(coords[0], 6),
+                        longitude=round(coords[1], 6),
+                        matched_query=query,
+                        stage=stage,
+                    ),
+                    api_calls,
+                )
+
+        # 3단계 최종 폴백: 상호명 + 시군 키워드 검색
+        keyword = (
+            f"{store.sigungu} {store.name}"
+            if store.sigungu != "전남 외"
+            else store.name
+        ).strip()
+        if keyword:
+            api_calls += 1
+            coords = self.client.geocode_keyword(keyword)
+            if self.request_delay_seconds > 0:
+                time.sleep(self.request_delay_seconds)
+            if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                return (
+                    GeocodeResult(
+                        latitude=round(coords[0], 6),
+                        longitude=round(coords[1], 6),
+                        matched_query=keyword,
+                        stage="stage3_keyword",
+                    ),
+                    api_calls,
+                )
+
+        return GeocodeResult(latitude=None, longitude=None, stage="failed"), api_calls
+
+    def geocode_all(self, stores: list[NormalizedStore]) -> GeocodeStats:
+        """전체 가맹점 목록을 지오코딩하고 100건마다 캐시를 원자적으로 저장한다."""
+        cache_hits = 0
+        total_api_calls = 0
+        succeeded = 0
+        failed_stores: list[NormalizedStore] = []
+        processed_since_checkpoint = 0
+
+        try:
+            for store in stores:
+                # 이미 유효한 좌표를 가진 레코드는 유지 (예: 증분 병합 시 기존 레코드)
+                if (
+                    store.latitude is not None
+                    and store.longitude is not None
+                    and is_valid_coordinate(store.latitude, store.longitude, store.sigungu)
+                ):
+                    cache_hits += 1
+                    succeeded += 1
+                    continue
+
+                key = self._cache_key(store)
+                cached = self.cache.get(key)
+                if cached is not None and (
+                    cached.latitude is not None or not self.retry_failed_cache
+                ):
+                    cache_hits += 1
+                    store.latitude = cached.latitude
+                    store.longitude = cached.longitude
+                    if cached.latitude is not None and cached.longitude is not None:
+                        succeeded += 1
+                    else:
+                        failed_stores.append(store)
+                    continue
+
+                result, calls = self.geocode_store(store)
+                total_api_calls += calls
+                store.latitude = result.latitude
+                store.longitude = result.longitude
+                self.cache.put(key, result)
+
+                if result.latitude is not None and result.longitude is not None:
+                    succeeded += 1
+                else:
+                    failed_stores.append(store)
+
+                processed_since_checkpoint += 1
+                if processed_since_checkpoint >= self.checkpoint_every:
+                    self.cache.save()
+                    processed_since_checkpoint = 0
+                    logger.info(
+                        "지오코딩 체크포인트 저장 완료 (성공=%d, 실패=%d, API호출=%d)",
+                        succeeded,
+                        len(failed_stores),
+                        total_api_calls,
+                    )
+        finally:
+            # 중간에 인증/할당량 예외가 발생하더라도 지금까지 성공한 캐시는 반드시 저장
+            self.cache.save()
+
+        if self.failed_csv_path is not None:
+            self._write_failed_csv(failed_stores)
+
+        return GeocodeStats(
+            total=len(stores),
+            cache_hits=cache_hits,
+            api_calls=total_api_calls,
+            succeeded=succeeded,
+            failed=len(failed_stores),
+        )
+
+    def _write_failed_csv(self, failed_stores: list[NormalizedStore]) -> None:
+        assert self.failed_csv_path is not None
+        self.failed_csv_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.failed_csv_path.with_suffix(".csv.tmp")
+        with tmp_path.open("w", encoding="utf-8-sig", newline="") as fp:
+            writer = csv.writer(fp)
+            writer.writerow(["id", "sourceSeqNo", "sigungu", "name", "category", "address"])
+            for s in failed_stores:
+                writer.writerow([s.id, s.source_seq_no, s.sigungu, s.name, s.category, s.address])
+        os.replace(tmp_path, self.failed_csv_path)

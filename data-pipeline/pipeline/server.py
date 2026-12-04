@@ -1,0 +1,301 @@
+"""라즈베리파이 단일 컨테이너용 초경량 HTTP 정적 번들·헬스체크 서버."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import signal
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional
+from urllib.parse import urlsplit
+
+from pipeline.builder import DATA_FILE_NAME, MANIFEST_FILE_NAME
+from pipeline.geocoder import (
+    BaseGeocoderClient,
+    GeocodeCache,
+    KakaoGeocoderClient,
+    NaverGeocoderClient,
+    NoOpGeocoderClient,
+    StoreGeocoder,
+)
+from pipeline.jge_fetcher import JgeFetcher
+from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
+from pipeline.scheduler import BackgroundSyncScheduler, SyncState, execute_sync
+
+logger = logging.getLogger(__name__)
+
+
+class EduMapHTTPServer(ThreadingHTTPServer):
+    """정적 파일 디렉토리·동기화 상태·빌드 메타데이터·알림 클라이언트를 보유한 HTTP 서버."""
+
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        public_dir: Path,
+        sync_state: SyncState,
+        build_meta: dict,
+        notifier: Optional[BaseNotifier] = None,
+    ) -> None:
+        self.public_dir = public_dir
+        self.sync_state = sync_state
+        self.build_meta = build_meta
+        self.notifier = notifier or NoOpNotifier()
+        super().__init__(server_address, EduMapRequestHandler)
+
+
+class EduMapRequestHandler(BaseHTTPRequestHandler):
+    """허용된 3개 엔드포인트(/health, /manifest.json, /stores.json.gz)만 안전 서빙한다."""
+
+    server: EduMapHTTPServer  # type: ignore[assignment]
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        logger.info("%s - %s", self.address_string(), format % args)
+
+    def do_HEAD(self) -> None:
+        self._handle(head_only=True)
+
+    def do_GET(self) -> None:
+        self._handle(head_only=False)
+
+    def _handle(self, head_only: bool) -> None:
+        try:
+            path = urlsplit(self.path).path
+            if path == "/health":
+                self._serve_health(head_only=head_only)
+            elif path == f"/{MANIFEST_FILE_NAME}":
+                self._serve_file(
+                    file_path=self.server.public_dir / MANIFEST_FILE_NAME,
+                    content_type="application/json; charset=utf-8",
+                    cache_control="no-cache",
+                    head_only=head_only,
+                )
+            elif path == f"/{DATA_FILE_NAME}":
+                self._serve_file(
+                    file_path=self.server.public_dir / DATA_FILE_NAME,
+                    content_type="application/gzip",
+                    cache_control="public, max-age=3600",
+                    head_only=head_only,
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "not_found"},
+                    head_only=head_only,
+                )
+        except Exception as exc:
+            logger.exception("HTTP 요청 처리 중 5xx 오류 발생 (path=%s): %s", self.path, exc)
+            self.server.notifier.notify_error_async(
+                f"[전남학생교육수당 서버 HTTP 500 오류]\n"
+                f"경로: {self.path}\n"
+                f"오류: {type(exc).__name__}: {exc}"
+            )
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "internal_server_error"},
+                head_only=head_only,
+            )
+
+    def _serve_health(self, head_only: bool) -> None:
+        body = {
+            "status": "ok",
+            **self.server.build_meta,
+            **self.server.sync_state.snapshot(),
+        }
+        self._send_json(
+            HTTPStatus.OK,
+            body,
+            cache_control="no-cache",
+            head_only=head_only,
+        )
+
+    def _serve_file(
+        self,
+        file_path: Path,
+        content_type: str,
+        cache_control: str,
+        head_only: bool,
+    ) -> None:
+        if not file_path.is_file():
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "dataset_not_ready"},
+                cache_control="no-cache",
+                head_only=head_only,
+            )
+            return
+
+        raw_bytes = file_path.read_bytes()
+        etag = f'"{hashlib.sha256(raw_bytes).hexdigest()[:16]}"'
+
+        if_none_match = self.headers.get("If-None-Match")
+        if if_none_match and if_none_match.strip() == etag:
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw_bytes)))
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(raw_bytes)
+
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        payload: dict,
+        cache_control: str = "no-cache",
+        head_only: bool = False,
+    ) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(raw)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def build_geocoder_client_from_env() -> BaseGeocoderClient:
+    provider = os.getenv("GEOCODER_PROVIDER", "kakao").strip().lower()
+    if provider == "none":
+        return NoOpGeocoderClient()
+    if provider == "naver":
+        return NaverGeocoderClient(
+            client_id=os.getenv("NAVER_NCP_CLIENT_ID", ""),
+            client_secret=os.getenv("NAVER_NCP_CLIENT_SECRET", ""),
+        )
+    kakao_key = os.getenv("KAKAO_REST_API_KEY", "").strip()
+    if not kakao_key:
+        logger.warning(
+            "KAKAO_REST_API_KEY가 비어 있어 NoOpGeocoderClient로 동작합니다 (좌표 미확인 상태)."
+        )
+        return NoOpGeocoderClient()
+    return KakaoGeocoderClient(rest_api_key=kakao_key)
+
+
+def main() -> None:
+    debug = _env_bool("DEBUG", False)
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+
+    host = os.getenv("SERVER_HOST", "0.0.0.0")
+    port = int(os.getenv("SERVER_PORT", "18080"))
+    data_dir = Path(os.getenv("DATA_DIR", "/data"))
+    cache_dir = data_dir / "cache"
+    public_dir = data_dir / "public"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    public_dir.mkdir(parents=True, exist_ok=True)
+
+    interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "168"))
+    run_on_startup = _env_bool("RUN_ON_STARTUP_IF_EMPTY", True)
+    full_sync_every = int(os.getenv("FULL_SYNC_EVERY_N_RUNS", "4"))
+    fetch_delay = float(os.getenv("FETCH_DELAY_SECONDS", "0.4"))
+    checkpoint_every = int(os.getenv("CHECKPOINT_EVERY", "100"))
+    notify_on_success = _env_bool("NOTIFY_ON_SUCCESS", True)
+    fail_rate_threshold = float(os.getenv("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", "0.10"))
+
+    notifier = create_notifier_from_env(
+        url=os.getenv("NOTIFY_API_URL", ""),
+        app_key=os.getenv("NOTIFY_APP_KEY", ""),
+        application_id=os.getenv("NOTIFY_APPLICATION_ID", "jeonnam-edumap-server"),
+        debug=debug,
+    )
+
+    sync_state = SyncState(public_dir)
+    build_meta = {
+        "appName": os.getenv("APP_NAME", "jeonnam-edumap-server"),
+        "version": os.getenv("APP_VERSION", "dev"),
+        "gitCommit": os.getenv("GIT_COMMIT_HASH", "unknown"),
+        "buildNumber": os.getenv("BUILD_NUMBER", "local"),
+    }
+
+    def _run_sync(full_sync: bool):
+        fetcher = JgeFetcher(delay_seconds=fetch_delay)
+        cache = GeocodeCache(cache_dir / "geocode_cache.json")
+        geocoder = StoreGeocoder(
+            client=build_geocoder_client_from_env(),
+            cache=cache,
+            failed_csv_path=cache_dir / "failed_geocodes.csv",
+            checkpoint_every=checkpoint_every,
+        )
+        return execute_sync(
+            fetcher=fetcher,
+            geocoder=geocoder,
+            public_dir=public_dir,
+            full_sync=full_sync,
+            notifier=notifier,
+            notify_on_success=notify_on_success,
+            geocode_fail_rate_threshold=fail_rate_threshold,
+        )
+
+    scheduler = BackgroundSyncScheduler(
+        sync_fn=_run_sync,
+        state=sync_state,
+        public_dir=public_dir,
+        interval_hours=interval_hours,
+        run_on_startup_if_empty=run_on_startup,
+        full_sync_every_n_runs=full_sync_every,
+    )
+
+    httpd = EduMapHTTPServer(
+        server_address=(host, port),
+        public_dir=public_dir,
+        sync_state=sync_state,
+        build_meta=build_meta,
+        notifier=notifier,
+    )
+
+    def _shutdown_handler(signum, _frame) -> None:
+        logger.info("종료 시그널 수신 (%s): 서버와 스케줄러를 안전하게 종료합니다.", signum)
+        scheduler.stop(timeout=5.0)
+        httpd.shutdown()
+
+    signal.signal(signal.SIGTERM, _shutdown_handler)
+    signal.signal(signal.SIGINT, _shutdown_handler)
+
+    scheduler.start()
+    logger.info(
+        "jeonnam-edumap-server 시작 (http://%s:%d, data_dir=%s, version=%s)",
+        host,
+        port,
+        data_dir,
+        build_meta["version"],
+    )
+    try:
+        httpd.serve_forever()
+    finally:
+        scheduler.stop(timeout=5.0)
+        httpd.server_close()
+        logger.info("jeonnam-edumap-server 종료 완료.")
+
+
+if __name__ == "__main__":
+    main()

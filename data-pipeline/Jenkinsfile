@@ -1,0 +1,235 @@
+pipeline {
+
+    agent any
+
+    environment {
+        PROJECT_NAME = "전남교육수당 데이터 서버"
+        BUILD_TIMESTAMP = sh(script: "date -u +'%Y-%m-%dT%H:%M:%SZ'", returnStdout: true).trim()
+        DOCKER_IMAGE_NAME = "darkkaiser/jeonnam-edumap-server"
+        CONTAINER_NAME = "jeonnam-edumap-server"
+        HOST_DATA_DIR = "/usr/local/docker/jeonnam-edumap"
+        SERVICE_PORT = "18080"
+        NOTIFY_SERVER_HOST_MAP = "api.darkkaiser.com:192.168.219.110"
+    }
+
+    stages {
+
+        stage('환경 검증') {
+            steps {
+                script {
+                    echo "환경 변수 검증 중..."
+
+                    if (!env.TELEGRAM_BOT_TOKEN) {
+                        error("필수 환경 변수가 설정되지 않았습니다: TELEGRAM_BOT_TOKEN")
+                    }
+
+                    if (!env.TELEGRAM_CHAT_ID) {
+                        error("필수 환경 변수가 설정되지 않았습니다: TELEGRAM_CHAT_ID")
+                    }
+
+                    echo "환경 검증 완료"
+                    echo "빌드 타임스탬프: ${env.BUILD_TIMESTAMP}"
+                }
+            }
+        }
+
+        stage('준비') {
+            steps {
+                cleanWs()
+            }
+        }
+
+        stage('소스 체크아웃') {
+            steps {
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[ name: '*/main' ]],
+                    extensions: [],
+                    submoduleCfg: [],
+                    userRemoteConfigs: [[
+                        credentialsId: 'github-darkkaiser-credentials',
+                        url: 'https://github.com/DarkKaiser/jeonnam-edumap.git'
+                    ]]
+                ])
+
+                script {
+                    env.APP_VERSION = sh(script: "git describe --tags --always --dirty", returnStdout: true).trim()
+                    env.GIT_COMMIT_HASH_SHORT = sh(script: "git rev-parse --short HEAD", returnStdout: true).trim()
+                    env.GIT_COMMIT_HASH_FULL = sh(script: "git rev-parse HEAD", returnStdout: true).trim()
+                    env.GIT_TREE_STATE = sh(script: 'if [ -z "$(git status --porcelain)" ]; then echo "clean"; else echo "dirty"; fi', returnStdout: true).trim()
+
+                    echo "Git 정보:"
+                    echo "  버전: ${env.APP_VERSION}"
+                    echo "  상태: ${env.GIT_TREE_STATE}"
+                    echo "  커밋: ${env.GIT_COMMIT_HASH_SHORT} (${env.GIT_COMMIT_HASH_FULL})"
+                    echo "  빌드: #${env.BUILD_NUMBER}"
+                }
+            }
+        }
+
+        stage('테스트 및 코드 품질 검사') {
+            steps {
+                script {
+                    // Dockerfile의 builder 스테이지에서 pytest + coverage 검증을 수행해
+                    // Jenkins(DinD) 볼륨 마운트 문제를 회피하고 일관된 테스트 환경을 보장합니다.
+                    echo "빌드 및 pytest 실행 시작..."
+                    sh """
+                        docker build --target builder \\
+                            -f data-pipeline/Dockerfile \\
+                            --build-arg APP_VERSION=${env.APP_VERSION} \\
+                            --build-arg GIT_COMMIT_HASH=${env.GIT_COMMIT_HASH_SHORT} \\
+                            --build-arg GIT_TREE_STATE=${env.GIT_TREE_STATE} \\
+                            --build-arg BUILD_DATE=${env.BUILD_TIMESTAMP} \\
+                            --build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \\
+                            -t ${env.CONTAINER_NAME}:test \\
+                            data-pipeline
+                    """
+
+                    echo "테스트 커버리지 추출 중..."
+                    sh """
+                        docker rm -f temp-edumap-coverage || true
+                        docker create --name temp-edumap-coverage ${env.CONTAINER_NAME}:test
+                        docker cp temp-edumap-coverage:/app/coverage.xml ./coverage.xml || echo "커버리지 파일을 찾을 수 없습니다."
+                        docker rm temp-edumap-coverage
+                    """
+
+                    if (fileExists('coverage.xml')) {
+                        archiveArtifacts artifacts: 'coverage.xml', allowEmptyArchive: true
+                    }
+                }
+            }
+        }
+
+        stage('테스트 이미지 정리') {
+            steps {
+                sh "docker rmi ${env.CONTAINER_NAME}:test || true"
+            }
+        }
+
+        stage('도커 이미지 빌드') {
+            steps {
+                script {
+                    echo "프로덕션 이미지 빌드 중..."
+                    env.VERSION_TAG = "${env.APP_VERSION}"
+
+                    sh """
+                        docker build \\
+                            -f data-pipeline/Dockerfile \\
+                            --build-arg APP_VERSION=${env.APP_VERSION} \\
+                            --build-arg GIT_COMMIT_HASH=${env.GIT_COMMIT_HASH_SHORT} \\
+                            --build-arg GIT_TREE_STATE=${env.GIT_TREE_STATE} \\
+                            --build-arg BUILD_DATE=${env.BUILD_TIMESTAMP} \\
+                            --build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \\
+                            -t ${env.DOCKER_IMAGE_NAME}:latest \\
+                            -t ${env.DOCKER_IMAGE_NAME}:${env.VERSION_TAG} \\
+                            data-pipeline
+                    """
+
+                    echo "이미지 빌드 완료: latest, ${env.VERSION_TAG}"
+                }
+            }
+        }
+
+        stage('도커 컨테이너 실행') {
+            steps {
+                script {
+                    sh """
+                        if docker ps -a --filter name=^/${env.CONTAINER_NAME}\$ --format '{{.Names}}' | grep -q '^${env.CONTAINER_NAME}\$'; then
+                            echo "기존 컨테이너 중지 중..."
+                            docker container stop ${env.CONTAINER_NAME} || true
+                            echo "기존 컨테이너 제거 중..."
+                            docker container rm ${env.CONTAINER_NAME} || true
+                        else
+                            echo "기존 컨테이너가 없습니다."
+                        fi
+                    """
+
+                    echo "새 컨테이너 시작 중... (${env.DOCKER_IMAGE_NAME}:latest)"
+                    sh """
+                        docker run -d --name ${env.CONTAINER_NAME} \\
+                                      -e TZ=Asia/Seoul \\
+                                      -v ${env.HOST_DATA_DIR}:/data \\
+                                      -p ${env.SERVICE_PORT}:18080 \\
+                                      --add-host=${env.NOTIFY_SERVER_HOST_MAP} \\
+                                      --restart="always" \\
+                                      ${env.DOCKER_IMAGE_NAME}:latest
+                    """
+
+                    sh """
+                        echo "컨테이너 상태 및 헬스체크 확인 중..."
+                        sleep 3
+                        docker ps --filter name=^/${env.CONTAINER_NAME}\$ --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'
+                        curl -fsS http://127.0.0.1:${env.SERVICE_PORT}/health || true
+                    """
+                }
+            }
+        }
+
+        stage('도커 이미지 정리') {
+            steps {
+                script {
+                    echo "이전 버전 이미지 정리 중..."
+                    sh 'docker images -qf dangling=true | xargs -r docker rmi || echo "정리할 dangling 이미지가 없습니다."'
+
+                    sh """
+                        docker images ${env.DOCKER_IMAGE_NAME} --format '{{.Tag}}' | \\
+                        grep -v '^latest\$' | \\
+                        tail -n +6 | \\
+                        xargs -r -I {} docker rmi ${env.DOCKER_IMAGE_NAME}:{} || echo "정리할 오래된 이미지가 없습니다."
+                    """
+                }
+            }
+        }
+
+    }
+
+    post {
+
+        success {
+            script {
+                def message = """【 알림 > Jenkins > ${env.PROJECT_NAME} 】
+
+✅ 빌드 작업이 성공하였습니다.
+
+커밋: ${env.GIT_COMMIT_HASH_SHORT}
+빌드: #${env.BUILD_NUMBER}
+버전: ${env.VERSION_TAG}
+시간: ${env.BUILD_TIMESTAMP}
+
+${env.BUILD_URL}"""
+
+                sh """
+                    curl -s -X POST "https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage" \\
+                        -d "chat_id=${env.TELEGRAM_CHAT_ID}" \\
+                        --data-urlencode "text=${message}"
+                """
+            }
+        }
+
+        failure {
+            script {
+                def message = """【 알림 > Jenkins > ${env.PROJECT_NAME} 】
+
+❌ 빌드 작업이 실패하였습니다.
+
+커밋: ${env.GIT_COMMIT_HASH_SHORT}
+빌드: #${env.BUILD_NUMBER}
+시간: ${env.BUILD_TIMESTAMP}
+
+${env.BUILD_URL}"""
+
+                sh """
+                    curl -s -X POST "https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage" \\
+                        -d "chat_id=${env.TELEGRAM_CHAT_ID}" \\
+                        --data-urlencode "text=${message}"
+                """
+            }
+        }
+
+        always {
+            cleanWs()
+        }
+
+    }
+
+}

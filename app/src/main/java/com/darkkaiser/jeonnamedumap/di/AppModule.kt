@@ -1,0 +1,110 @@
+package com.darkkaiser.jeonnamedumap.di
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.room.Room
+import com.darkkaiser.jeonnamedumap.BuildConfig
+import com.darkkaiser.jeonnamedumap.data.local.AppDatabase
+import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
+import com.darkkaiser.jeonnamedumap.data.local.dao.UserActivityDao
+import com.darkkaiser.jeonnamedumap.data.repository.StoreRepositoryImpl
+import com.darkkaiser.jeonnamedumap.data.sync.AssetSeedJsonProvider
+import com.darkkaiser.jeonnamedumap.data.sync.DataStoreSyncMetadataStore
+import com.darkkaiser.jeonnamedumap.data.sync.LocalStoreWriter
+import com.darkkaiser.jeonnamedumap.data.sync.RoomLocalStoreWriter
+import com.darkkaiser.jeonnamedumap.data.sync.SeedJsonProvider
+import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
+import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadataStore
+import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import javax.inject.Singleton
+
+private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "jeonnam_edumap_sync_prefs",
+)
+
+@Module
+@InstallIn(SingletonComponent::class)
+object AppModule {
+
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): AppDatabase {
+        return Room.databaseBuilder(
+            context,
+            AppDatabase::class.java,
+            "jeonnam_edumap.db",
+        ).fallbackToDestructiveMigration().build()
+    }
+
+    @Provides
+    fun provideStoreDao(db: AppDatabase): StoreDao = db.storeDao()
+
+    @Provides
+    fun provideUserActivityDao(db: AppDatabase): UserActivityDao = db.userActivityDao()
+
+    @Provides
+    @Singleton
+    fun provideDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
+        context.syncDataStore
+
+    @Provides
+    @Singleton
+    fun provideJson(): Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    @Provides
+    @Singleton
+    fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    @Provides
+    @Singleton
+    fun provideLocalStoreWriter(dao: StoreDao): LocalStoreWriter = RoomLocalStoreWriter(dao)
+
+    @Provides
+    @Singleton
+    fun provideSyncMetadataStore(dataStore: DataStore<Preferences>): SyncMetadataStore =
+        DataStoreSyncMetadataStore(dataStore)
+
+    @Provides
+    @Singleton
+    fun provideSeedJsonProvider(@ApplicationContext context: Context): SeedJsonProvider =
+        AssetSeedJsonProvider(context)
+
+    @Provides
+    @Singleton
+    fun provideStoreSyncManager(
+        localWriter: LocalStoreWriter,
+        metadataStore: SyncMetadataStore,
+        seedProvider: SeedJsonProvider,
+        okHttpClient: OkHttpClient,
+        json: Json,
+    ): StoreSyncManager = StoreSyncManager(
+        localWriter = localWriter,
+        metadataStore = metadataStore,
+        seedProvider = seedProvider,
+        okHttpClient = okHttpClient,
+        json = json,
+        manifestUrl = BuildConfig.DATA_MANIFEST_URL,
+    )
+
+    @Provides
+    @Singleton
+    fun provideStoreRepository(impl: StoreRepositoryImpl): StoreRepository = impl
+}

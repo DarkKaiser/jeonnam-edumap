@@ -1,0 +1,488 @@
+package com.darkkaiser.jeonnamedumap.ui.main
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
+import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import com.darkkaiser.jeonnamedumap.data.sync.SyncResult
+import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
+import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
+import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
+import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
+import com.darkkaiser.jeonnamedumap.domain.model.SortOption
+import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
+import com.darkkaiser.jeonnamedumap.domain.util.ZoomDisplayPolicy
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class CameraState(
+    val bounds: GeoBounds = GeoBounds.JEONNAM_DEFAULT,
+    val zoom: Double = JeonnamSigungu.DEFAULT_ZOOM,
+)
+
+data class CameraMoveCommand(
+    val id: Long = System.nanoTime(),
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double,
+)
+
+data class FilterState(
+    val query: String = "",
+    val selectedCategory: StoreCategory? = null,
+    val selectedSigungu: String? = null,
+    val onlyBookmarked: Boolean = false,
+    val sortOption: SortOption = SortOption.DISTANCE,
+)
+
+data class OverlayUiState(
+    val isSearchActive: Boolean = false,
+    val selectedStoreId: String? = null,
+    val selectedStoreSnapshot: Store? = null,
+    val selectedBuildingStores: List<Store> = emptyList(),
+    val showCategoryPicker: Boolean = false,
+    val showSigunguPicker: Boolean = false,
+    val showGuideSheet: Boolean = false,
+    val isSyncing: Boolean = false,
+    val syncStatusMessage: String? = null,
+    val pendingCameraCommand: CameraMoveCommand? = null,
+)
+
+data class MainUiState(
+    val filter: FilterState = FilterState(),
+    val cameraZoom: Double = JeonnamSigungu.DEFAULT_ZOOM,
+    val displayMode: MapDisplayMode = MapDisplayMode.CLUSTER,
+    val userLocation: LatLngPoint? = null,
+    val storesInBounds: List<Store> = emptyList(),
+    val coordinateGroups: List<SameLocationGroup> = emptyList(),
+    val sigunguCounts: List<SigunguAggregate> = emptyList(),
+    val searchResults: List<Store> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
+    val datasetStats: DatasetStats = DatasetStats(),
+    val syncMetadata: SyncMetadata = SyncMetadata(),
+    val isSearchActive: Boolean = false,
+    val selectedStore: Store? = null,
+    val selectedBuildingStores: List<Store> = emptyList(),
+    val showCategoryPicker: Boolean = false,
+    val showSigunguPicker: Boolean = false,
+    val showGuideSheet: Boolean = false,
+    val isSyncing: Boolean = false,
+    val syncStatusMessage: String? = null,
+    val pendingCameraCommand: CameraMoveCommand? = null,
+) {
+    val totalCountInBounds: Int
+        get() = storesInBounds.size
+}
+
+@OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class MainMapViewModel @Inject constructor(
+    private val repository: StoreRepository,
+    private val syncManager: StoreSyncManager,
+) : ViewModel() {
+
+    private val filterState = MutableStateFlow(FilterState())
+    private val cameraState = MutableStateFlow(CameraState())
+    private val userLocation = MutableStateFlow<LatLngPoint?>(null)
+    private val overlayState = MutableStateFlow(OverlayUiState())
+
+    private val debouncedCamera = cameraState.debounce(CAMERA_DEBOUNCE_MS)
+
+    private val boundsQueryParams = combine(debouncedCamera, filterState) { cam, filter ->
+        cam to filter
+    }
+
+    private val rawStoresInBounds = boundsQueryParams.flatMapLatest { (cam, filter) ->
+        repository.observeStoresInBounds(
+            bounds = cam.bounds,
+            query = filter.query,
+            category = filter.selectedCategory,
+            sigungu = filter.selectedSigungu,
+            onlyBookmarked = filter.onlyBookmarked,
+        )
+    }
+
+    private val rawSigunguCounts = boundsQueryParams.flatMapLatest { (cam, filter) ->
+        repository.observeSigunguCounts(
+            bounds = cam.bounds,
+            query = filter.query,
+            category = filter.selectedCategory,
+            sigungu = filter.selectedSigungu,
+            onlyBookmarked = filter.onlyBookmarked,
+        )
+    }
+
+    private val rawSearchResults = filterState.flatMapLatest { filter ->
+        repository.searchAllStores(
+            query = filter.query,
+            category = filter.selectedCategory,
+            sigungu = filter.selectedSigungu,
+            onlyBookmarked = filter.onlyBookmarked,
+            limit = 200,
+        )
+    }
+
+    private val mapDataFlow = combine(
+        rawStoresInBounds,
+        rawSigunguCounts,
+        cameraState,
+        filterState,
+        userLocation,
+    ) { stores, sigungus, cam, filter, location ->
+        val enriched = enrichAndSort(stores, location, filter.sortOption)
+        val groups = ZoomDisplayPolicy.groupByCoordinate(enriched)
+        val displayMode = ZoomDisplayPolicy.resolveDisplayMode(
+            zoom = cam.zoom,
+            visibleGroupCount = groups.size,
+        )
+        MapDataBundle(
+            filter = filter,
+            cameraZoom = cam.zoom,
+            displayMode = displayMode,
+            userLocation = location,
+            storesInBounds = enriched,
+            coordinateGroups = groups,
+            sigunguCounts = sigungus,
+        )
+    }
+
+    private val auxDataFlow = combine(
+        rawSearchResults,
+        repository.observeRecentSearches(),
+        repository.observeDatasetStats(),
+        syncManager.syncMetadata,
+        repository.observeBookmarkedIds(),
+    ) { searchResults, recents, stats, syncMeta, bookmarkedIds ->
+        AuxDataBundle(
+            searchResults = searchResults,
+            recentSearches = recents,
+            datasetStats = stats,
+            syncMetadata = syncMeta,
+            bookmarkedIds = bookmarkedIds,
+        )
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        mapDataFlow,
+        auxDataFlow,
+        overlayState,
+    ) { mapData, aux, overlay ->
+        val enrichedSearch = enrichAndSort(
+            stores = aux.searchResults,
+            userLocation = mapData.userLocation,
+            sortOption = mapData.filter.sortOption,
+            keepUngeocodedLast = true,
+        )
+        val selectedStore = overlay.selectedStoreSnapshot?.let { snap ->
+            val refreshed = mapData.storesInBounds.firstOrNull { it.id == snap.id }
+                ?: enrichedSearch.firstOrNull { it.id == snap.id }
+                ?: snap
+            refreshed.copy(
+                isBookmarked = refreshed.id in aux.bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = mapData.userLocation?.latitude,
+                    fromLng = mapData.userLocation?.longitude,
+                    toLat = refreshed.latitude,
+                    toLng = refreshed.longitude,
+                ),
+            )
+        }
+        val buildingStores = overlay.selectedBuildingStores.map { item ->
+            item.copy(
+                isBookmarked = item.id in aux.bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = mapData.userLocation?.latitude,
+                    fromLng = mapData.userLocation?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
+
+        MainUiState(
+            filter = mapData.filter,
+            cameraZoom = mapData.cameraZoom,
+            displayMode = mapData.displayMode,
+            userLocation = mapData.userLocation,
+            storesInBounds = mapData.storesInBounds,
+            coordinateGroups = mapData.coordinateGroups,
+            sigunguCounts = mapData.sigunguCounts,
+            searchResults = enrichedSearch,
+            recentSearches = aux.recentSearches,
+            datasetStats = aux.datasetStats,
+            syncMetadata = aux.syncMetadata,
+            isSearchActive = overlay.isSearchActive,
+            selectedStore = selectedStore,
+            selectedBuildingStores = buildingStores,
+            showCategoryPicker = overlay.showCategoryPicker,
+            showSigunguPicker = overlay.showSigunguPicker,
+            showGuideSheet = overlay.showGuideSheet,
+            isSyncing = overlay.isSyncing,
+            syncStatusMessage = overlay.syncStatusMessage,
+            pendingCameraCommand = overlay.pendingCameraCommand,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = MainUiState(),
+    )
+
+    init {
+        initializeData()
+    }
+
+    private fun initializeData() {
+        viewModelScope.launch {
+            syncManager.ensureSeedLoaded()
+            triggerRemoteSync(force = false)
+        }
+    }
+
+    fun triggerRemoteSync(force: Boolean = true) {
+        if (overlayState.value.isSyncing) return
+        viewModelScope.launch {
+            overlayState.update { it.copy(isSyncing = true, syncStatusMessage = null) }
+            val result = syncManager.syncFromRemote(force = force)
+            val message = when (result) {
+                is SyncResult.Updated ->
+                    "최신 사용처 ${result.totalCount}곳 동기화 완료"
+                is SyncResult.UpToDate ->
+                    if (force) "이미 최신 데이터입니다 (${result.version})" else null
+                is SyncResult.SkippedNotConfigured ->
+                    if (force) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
+                is SyncResult.SeedLoaded ->
+                    "초기 데이터 ${result.count}곳 로드 완료"
+                is SyncResult.Failed ->
+                    if (force) result.message else null
+            }
+            overlayState.update { it.copy(isSyncing = false, syncStatusMessage = message) }
+        }
+    }
+
+    fun onCameraIdle(bounds: GeoBounds, zoom: Double) {
+        cameraState.value = CameraState(bounds = bounds, zoom = zoom)
+    }
+
+    fun onUserLocationUpdated(latitude: Double, longitude: Double) {
+        userLocation.value = LatLngPoint(latitude, longitude)
+    }
+
+    fun onQueryChanged(query: String) {
+        filterState.update { it.copy(query = query) }
+    }
+
+    fun onSearchSubmit(query: String) {
+        val trimmed = query.trim()
+        filterState.update { it.copy(query = trimmed) }
+        if (trimmed.isNotEmpty()) {
+            viewModelScope.launch { repository.saveRecentSearch(trimmed) }
+        }
+    }
+
+    fun setSearchActive(active: Boolean) {
+        overlayState.update { it.copy(isSearchActive = active) }
+    }
+
+    fun onCategorySelected(category: StoreCategory?) {
+        filterState.update { current ->
+            val next = if (current.selectedCategory == category) null else category
+            current.copy(selectedCategory = next)
+        }
+        overlayState.update { it.copy(showCategoryPicker = false) }
+    }
+
+    fun onSigunguSelected(sigungu: String?) {
+        filterState.update { it.copy(selectedSigungu = sigungu) }
+        overlayState.update { it.copy(showSigunguPicker = false) }
+
+        if (sigungu != null) {
+            val region = JeonnamSigungu.findByName(sigungu)
+            if (region?.centerLat != null && region.centerLng != null) {
+                requestCameraMove(region.centerLat, region.centerLng, region.defaultZoom)
+            } else if (sigungu == JeonnamSigungu.OUTSIDE_JEONNAM) {
+                // '전남 외'는 지도 범위 밖/위치 미확인 매장이 많으므로 검색 목록으로 바로 안내
+                overlayState.update { it.copy(isSearchActive = true) }
+            }
+        }
+    }
+
+    fun onSigunguBadgeClicked(aggregate: SigunguAggregate) {
+        requestCameraMove(aggregate.centerLat, aggregate.centerLng, 12.5)
+    }
+
+    fun toggleOnlyBookmarked() {
+        filterState.update { it.copy(onlyBookmarked = !it.onlyBookmarked) }
+    }
+
+    fun toggleSortOption() {
+        filterState.update {
+            val next = if (it.sortOption == SortOption.DISTANCE) SortOption.NAME else SortOption.DISTANCE
+            it.copy(sortOption = next)
+        }
+    }
+
+    fun onStoreSelected(store: Store, moveCamera: Boolean = true) {
+        val trimmedQuery = filterState.value.query.trim()
+        if (trimmedQuery.isNotEmpty() && overlayState.value.isSearchActive) {
+            viewModelScope.launch { repository.saveRecentSearch(trimmedQuery) }
+        }
+        overlayState.update {
+            it.copy(
+                isSearchActive = false,
+                selectedBuildingStores = emptyList(),
+                selectedStoreId = store.id,
+                selectedStoreSnapshot = store,
+                pendingCameraCommand = if (moveCamera && store.latitude != null && store.longitude != null) {
+                    CameraMoveCommand(
+                        latitude = store.latitude,
+                        longitude = store.longitude,
+                        zoom = 16.0,
+                    )
+                } else {
+                    it.pendingCameraCommand
+                },
+            )
+        }
+    }
+
+    fun onBuildingGroupSelected(group: SameLocationGroup) {
+        if (group.stores.size == 1) {
+            onStoreSelected(group.primaryStore, moveCamera = false)
+        } else {
+            overlayState.update {
+                it.copy(
+                    selectedStoreId = null,
+                    selectedStoreSnapshot = null,
+                    selectedBuildingStores = group.stores,
+                )
+            }
+        }
+    }
+
+    fun dismissBuildingSheet() {
+        overlayState.update { it.copy(selectedBuildingStores = emptyList()) }
+    }
+
+    fun dismissStoreDetail() {
+        overlayState.update { it.copy(selectedStoreId = null, selectedStoreSnapshot = null) }
+    }
+
+    fun setShowCategoryPicker(show: Boolean) {
+        overlayState.update { it.copy(showCategoryPicker = show) }
+    }
+
+    fun setShowSigunguPicker(show: Boolean) {
+        overlayState.update { it.copy(showSigunguPicker = show) }
+    }
+
+    fun setShowGuideSheet(show: Boolean) {
+        overlayState.update { it.copy(showGuideSheet = show) }
+    }
+
+    fun consumeCameraCommand(commandId: Long) {
+        overlayState.update { current ->
+            if (current.pendingCameraCommand?.id == commandId) {
+                current.copy(pendingCameraCommand = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun clearSyncStatusMessage() {
+        overlayState.update { it.copy(syncStatusMessage = null) }
+    }
+
+    fun toggleBookmark(storeId: String) {
+        viewModelScope.launch { repository.toggleBookmark(storeId) }
+    }
+
+    fun deleteRecentSearch(query: String) {
+        viewModelScope.launch { repository.deleteRecentSearch(query) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { repository.clearRecentSearches() }
+    }
+
+    fun requestCameraMove(latitude: Double, longitude: Double, zoom: Double) {
+        overlayState.update {
+            it.copy(
+                pendingCameraCommand = CameraMoveCommand(
+                    latitude = latitude,
+                    longitude = longitude,
+                    zoom = zoom,
+                ),
+            )
+        }
+    }
+
+    private fun enrichAndSort(
+        stores: List<Store>,
+        userLocation: LatLngPoint?,
+        sortOption: SortOption,
+        keepUngeocodedLast: Boolean = false,
+    ): List<Store> {
+        val withDistance = stores.map { store ->
+            store.copy(
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = userLocation?.latitude,
+                    fromLng = userLocation?.longitude,
+                    toLat = store.latitude,
+                    toLng = store.longitude,
+                ),
+            )
+        }
+
+        val comparator = when (sortOption) {
+            SortOption.DISTANCE -> compareBy<Store>(
+                { if (keepUngeocodedLast && !it.hasLocation) 1 else 0 },
+                { it.distanceMeters ?: Double.MAX_VALUE },
+                { it.name },
+            )
+            SortOption.NAME -> compareBy<Store>(
+                { if (keepUngeocodedLast && !it.hasLocation) 1 else 0 },
+                { it.name },
+            )
+        }
+        return withDistance.sortedWith(comparator)
+    }
+
+    private data class MapDataBundle(
+        val filter: FilterState,
+        val cameraZoom: Double,
+        val displayMode: MapDisplayMode,
+        val userLocation: LatLngPoint?,
+        val storesInBounds: List<Store>,
+        val coordinateGroups: List<SameLocationGroup>,
+        val sigunguCounts: List<SigunguAggregate>,
+    )
+
+    private data class AuxDataBundle(
+        val searchResults: List<Store>,
+        val recentSearches: List<String>,
+        val datasetStats: DatasetStats,
+        val syncMetadata: SyncMetadata,
+        val bookmarkedIds: Set<String>,
+    )
+
+    companion object {
+        const val CAMERA_DEBOUNCE_MS = 250L
+    }
+}

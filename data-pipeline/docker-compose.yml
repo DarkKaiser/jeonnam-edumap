@@ -1,0 +1,16 @@
+# 로컬 PC 개발·테스트용 보조 Docker Compose 파일입니다.
+# (라즈베리파이 운영 배포는 data-pipeline/Jenkinsfile 의 단일 컨테이너 실행 방식을 사용합니다.)
+services:
+  jeonnam-edumap-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jeonnam-edumap-server
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Seoul
+      DEBUG: "true"
+    ports:
+      - "${SERVER_PORT:-18080}:18080"
+    volumes:
+      - ./data:/data

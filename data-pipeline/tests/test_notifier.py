@@ -1,0 +1,85 @@
+"""notifier.py 단위 테스트."""
+
+from __future__ import annotations
+
+import requests
+
+from pipeline.notifier import (
+    NoOpNotifier,
+    NotifyClient,
+    NotifyConfig,
+    create_notifier_from_env,
+)
+
+
+def test_notify_client_sends_exact_headers_and_payload():
+    captured: list[dict] = []
+
+    class FakeResp:
+        status_code = 200
+        text = '{"status":"ok"}'
+
+    class FakeSession:
+        def post(self, url, json=None, headers=None, timeout=None):
+            captured.append(
+                {"url": url, "json": json, "headers": headers, "timeout": timeout}
+            )
+            return FakeResp()
+
+    client = NotifyClient(
+        NotifyConfig(
+            url="https://api.darkkaiser.com:2443/api/v1/notifications",
+            app_key="secret-key",
+            application_id="jeonnam-edumap-server",
+            timeout_seconds=10.0,
+        ),
+        session=FakeSession(),  # type: ignore[arg-type]
+    )
+
+    assert client.notify("신규 +5건 갱신 완료") is True
+    assert client.notify_error("DOM 구조 변경 감지") is True
+
+    assert len(captured) == 2
+    first = captured[0]
+    assert first["headers"]["X-App-Key"] == "secret-key"
+    assert first["headers"]["X-Application-Id"] == "jeonnam-edumap-server"
+    assert first["headers"]["Content-Type"] == "application/json"
+    assert first["json"] == {
+        "application_id": "jeonnam-edumap-server",
+        "message": "신규 +5건 갱신 완료",
+        "error_occurred": False,
+    }
+    assert captured[1]["json"]["error_occurred"] is True
+
+
+def test_notify_client_handles_non_2xx_and_network_errors_safely():
+    class ErrorResp:
+        status_code = 500
+        text = "오류" * 200
+
+    class FailingSession:
+        def __init__(self, raise_exc: bool) -> None:
+            self.raise_exc = raise_exc
+
+        def post(self, *args, **kwargs):
+            if self.raise_exc:
+                raise requests.ConnectionError("connection refused")
+            return ErrorResp()
+
+    cfg = NotifyConfig(
+        url="https://api.darkkaiser.com:2443/api/v1/notifications",
+        app_key="k",
+        application_id="jeonnam-edumap-server",
+    )
+
+    c1 = NotifyClient(cfg, session=FailingSession(False))  # type: ignore[arg-type]
+    assert c1.notify_error("fail test") is False
+
+    c2 = NotifyClient(cfg, session=FailingSession(True))  # type: ignore[arg-type]
+    assert c2.notify("network fail test") is False
+
+
+def test_create_notifier_from_env_falls_back_to_noop():
+    notifier = create_notifier_from_env(url="", app_key="", debug=True)
+    assert isinstance(notifier, NoOpNotifier)
+    assert notifier.notify("hello") is False

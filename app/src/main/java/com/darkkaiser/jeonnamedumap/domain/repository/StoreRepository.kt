@@ -1,0 +1,48 @@
+package com.darkkaiser.jeonnamedumap.domain.repository
+
+import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
+import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
+import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import kotlinx.coroutines.flow.Flow
+
+interface StoreRepository {
+    fun observeStoresInBounds(
+        bounds: GeoBounds,
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<List<Store>>
+
+    fun observeSigunguCounts(
+        bounds: GeoBounds,
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<List<SigunguAggregate>>
+
+    fun searchAllStores(
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+        limit: Int = 200,
+    ): Flow<List<Store>>
+
+    fun observeDatasetStats(): Flow<DatasetStats>
+
+    fun observeBookmarkedIds(): Flow<Set<String>>
+
+    suspend fun toggleBookmark(storeId: String)
+
+    fun observeRecentSearches(): Flow<List<String>>
+
+    suspend fun saveRecentSearch(query: String)
+
+    suspend fun deleteRecentSearch(query: String)
+
+    suspend fun clearRecentSearches()
+}

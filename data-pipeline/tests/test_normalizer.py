@@ -1,0 +1,120 @@
+"""normalizer.py 단위 테스트."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pipeline.jge_fetcher import RawStoreRecord
+from pipeline.normalizer import (
+    generate_stable_id,
+    load_records_from_file,
+    normalize_address,
+    normalize_records,
+    normalize_sigungu,
+)
+
+
+def test_normalize_sigungu_maps_aliases_and_outside():
+    assert normalize_sigungu("여수") == "여수시"
+    assert normalize_sigungu("목포시") == "목포시"
+    assert normalize_sigungu("고흥") == "고흥군"
+    assert normalize_sigungu("전남 외") == "전남 외"
+    assert normalize_sigungu("", "전남광주통합특별시 순천시 중앙로 10") == "순천시"
+
+
+def test_normalize_address_handles_typos_and_missing_sigungu():
+    # 오타 접두사 정규화
+    assert (
+        normalize_address("광주통합특별시 여수시 망마로61", "여수시")
+        == "전남광주통합특별시 여수시 망마로61"
+    )
+    assert (
+        normalize_address("전남광주특별통합시 광양시 중마중앙로54 3층", "광양시")
+        == "전남광주통합특별시 광양시 중마중앙로54 3층"
+    )
+    assert (
+        normalize_address("전남 광주 통합 특별시 나주시 교육길 13", "나주시")
+        == "전남광주통합특별시 나주시 교육길 13"
+    )
+    assert (
+        normalize_address("전라남도 순천시 팔마로 100", "순천시")
+        == "전남광주통합특별시 순천시 팔마로 100"
+    )
+    # 시·군명 누락 자동 보완
+    assert (
+        normalize_address("전남광주통합특별시 원산로69번길 28", "목포시")
+        == "전남광주통합특별시 목포시 원산로69번길 28"
+    )
+    # 광역·시군 둘 다 누락된 읍면 주소 보완
+    assert (
+        normalize_address("광양읍 서천2길25 1층", "광양시")
+        == "전남광주통합특별시 광양시 광양읍 서천2길25 1층"
+    )
+    # 전남 외 주소는 원문 유지
+    assert normalize_address("서울특별시 중구 세종대로 110", "전남 외") == "서울특별시 중구 세종대로 110"
+
+
+def test_normalize_records_official_categories_and_deduplication():
+    records = [
+        RawStoreRecord(
+            source_seq_no=100,
+            region="여수",
+            name="비티알골프",
+            raw_category="기타",
+            address="광주통합특별시 여수시 망마로61",
+            official_category_label=None,
+        ),
+        RawStoreRecord(
+            source_seq_no=101,
+            region="여수",
+            name="비티알골프",
+            raw_category="스포츠용품점",
+            address="전남광주통합특별시 여수시 망마로61",
+            official_category_label="체육용품",
+        ),
+        RawStoreRecord(
+            source_seq_no=102,
+            region="순천",
+            name="밝은안경원",
+            raw_category="안경점",
+            address="순천시 연향번영길 10",
+            official_category_label=None,
+        ),
+        RawStoreRecord(
+            source_seq_no=103,
+            region="전남 외",
+            name="예스24 티켓",
+            raw_category="공연예매",
+            address="온라인 예매처",
+            official_category_label="예술 체험활동",
+        ),
+    ]
+    normalized = normalize_records(records)
+    assert len(normalized) == 3
+
+    by_name = {s.name: s for s in normalized}
+    assert by_name["비티알골프"].category == "SPORTS_GOODS"
+    assert by_name["비티알골프"].source_seq_no == 101
+    assert by_name["밝은안경원"].category == "OPTICAL"
+    assert by_name["예스24 티켓"].category == "ARTS_EXPERIENCE"
+    assert by_name["예스24 티켓"].sigungu == "전남 외"
+
+
+def test_generate_stable_id_ignores_spacing():
+    id1 = generate_stable_id("여수시", "비티알 골프", "전남광주통합특별시 여수시 망마로 61")
+    id2 = generate_stable_id("여수시", "비티알골프", "전남광주통합특별시 여수시 망마로61")
+    assert id1 == id2
+    assert len(id1) == 12
+
+
+def test_load_records_from_csv(tmp_path: Path):
+    csv_file = tmp_path / "stores.csv"
+    csv_file.write_text(
+        "번호,지역,상호명,업종,주소\n"
+        "500,목포,알파문구,문방구,전남광주통합특별시 원산로 10\n",
+        encoding="utf-8",
+    )
+    loaded = load_records_from_file(csv_file)
+    assert len(loaded) == 1
+    assert loaded[0].source_seq_no == 500
+    assert loaded[0].name == "알파문구"

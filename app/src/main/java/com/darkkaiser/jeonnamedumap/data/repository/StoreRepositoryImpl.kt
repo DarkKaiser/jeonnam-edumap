@@ -1,0 +1,137 @@
+package com.darkkaiser.jeonnamedumap.data.repository
+
+import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
+import com.darkkaiser.jeonnamedumap.data.local.dao.UserActivityDao
+import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
+import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
+import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
+import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class StoreRepositoryImpl @Inject constructor(
+    private val storeDao: StoreDao,
+    private val userActivityDao: UserActivityDao,
+) : StoreRepository {
+
+    override fun observeStoresInBounds(
+        bounds: GeoBounds,
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<List<Store>> {
+        val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        return combine(
+            storeDao.observeStoresInBounds(
+                minLat = bounds.minLat,
+                maxLat = bounds.maxLat,
+                minLng = bounds.minLng,
+                maxLng = bounds.maxLng,
+                normalizedQuery = normalizedQuery,
+                category = category?.code,
+                sigungu = sigungu,
+                onlyBookmarked = if (onlyBookmarked) 1 else 0,
+            ),
+            observeBookmarkedIds(),
+        ) { entities, bookmarkedIds ->
+            entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
+        }
+    }
+
+    override fun observeSigunguCounts(
+        bounds: GeoBounds,
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<List<SigunguAggregate>> {
+        val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        return storeDao.observeSigunguCounts(
+            minLat = bounds.minLat,
+            maxLat = bounds.maxLat,
+            minLng = bounds.minLng,
+            maxLng = bounds.maxLng,
+            normalizedQuery = normalizedQuery,
+            category = category?.code,
+            sigungu = sigungu,
+            onlyBookmarked = if (onlyBookmarked) 1 else 0,
+        ).map { rows ->
+            rows.mapNotNull { row ->
+                val region = JeonnamSigungu.findByName(row.sigungu)
+                val lat = region?.centerLat ?: return@mapNotNull null
+                val lng = region.centerLng ?: return@mapNotNull null
+                SigunguAggregate(
+                    sigungu = row.sigungu,
+                    count = row.count,
+                    centerLat = lat,
+                    centerLng = lng,
+                )
+            }
+        }
+    }
+
+    override fun searchAllStores(
+        query: String,
+        category: StoreCategory?,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+        limit: Int,
+    ): Flow<List<Store>> {
+        val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        return combine(
+            storeDao.searchAllStores(
+                normalizedQuery = normalizedQuery,
+                category = category?.code,
+                sigungu = sigungu,
+                onlyBookmarked = if (onlyBookmarked) 1 else 0,
+                limit = limit,
+            ),
+            observeBookmarkedIds(),
+        ) { entities, bookmarkedIds ->
+            entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
+        }
+    }
+
+    override fun observeDatasetStats(): Flow<DatasetStats> {
+        return storeDao.observeStoreStats().map { row ->
+            DatasetStats(
+                totalCount = row.totalCount,
+                geocodedCount = row.geocodedCount,
+                ungeocodedCount = (row.totalCount - row.geocodedCount).coerceAtLeast(0),
+            )
+        }
+    }
+
+    override fun observeBookmarkedIds(): Flow<Set<String>> {
+        return userActivityDao.observeBookmarkedIds().map { it.toSet() }
+    }
+
+    override suspend fun toggleBookmark(storeId: String) {
+        userActivityDao.toggleBookmark(storeId)
+    }
+
+    override fun observeRecentSearches(): Flow<List<String>> {
+        return userActivityDao.observeRecentSearches()
+    }
+
+    override suspend fun saveRecentSearch(query: String) {
+        userActivityDao.saveRecentSearch(query)
+    }
+
+    override suspend fun deleteRecentSearch(query: String) {
+        userActivityDao.deleteRecentSearch(query)
+    }
+
+    override suspend fun clearRecentSearches() {
+        userActivityDao.clearRecentSearches()
+    }
+}

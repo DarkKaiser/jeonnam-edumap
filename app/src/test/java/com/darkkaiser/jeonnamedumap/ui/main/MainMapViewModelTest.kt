@@ -1,0 +1,252 @@
+package com.darkkaiser.jeonnamedumap.ui.main
+
+import com.darkkaiser.jeonnamedumap.data.sync.LocalStoreWriter
+import com.darkkaiser.jeonnamedumap.data.sync.SeedJsonProvider
+import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
+import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadataStore
+import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
+import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
+import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
+import com.darkkaiser.jeonnamedumap.domain.model.SortOption
+import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainMapViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var fakeRepo: FakeStoreRepository
+    private lateinit var viewModel: MainMapViewModel
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        fakeRepo = FakeStoreRepository(
+            listOf(
+                Store("s1", 10, "남악서점", StoreCategory.EDUCATION, "서점", "무안군", "전남광주통합특별시 무안군 남악3로 82", null, 34.8165, 126.4634),
+                Store("s2", 9, "남악피아노", StoreCategory.CAREER_APTITUDE, "학원", "무안군", "전남광주통합특별시 무안군 남악3로 82", null, 34.8165, 126.4634),
+                Store("s3", 8, "여수스포츠", StoreCategory.SPORTS_GOODS, "스포츠용품점", "여수시", "전남광주통합특별시 여수시 망마로 61", null, 34.7568, 127.6612),
+                Store("s4", 7, "예스24티켓", StoreCategory.ARTS_EXPERIENCE, "온라인예매", JeonnamSigungu.OUTSIDE_JEONNAM, "온라인 예매처", null, null, null),
+            ),
+        )
+        val syncManager = StoreSyncManager(
+            localWriter = object : LocalStoreWriter {
+                override suspend fun countAll(): Int = 4
+                override suspend fun replaceAllStores(stores: List<StoreEntity>) = Unit
+            },
+            metadataStore = object : SyncMetadataStore {
+                private val flow = MutableStateFlow(SyncMetadata(version = "test"))
+                override val metadataFlow: Flow<SyncMetadata> = flow
+                override suspend fun readMetadata(): SyncMetadata = flow.value
+                override suspend fun updateMetadata(metadata: SyncMetadata) {
+                    flow.value = metadata
+                }
+            },
+            seedProvider = object : SeedJsonProvider {
+                override suspend fun readSeedJson(): String = "[]"
+            },
+            okHttpClient = OkHttpClient(),
+            json = Json,
+            manifestUrl = "",
+            ioDispatcher = testDispatcher,
+        )
+        viewModel = MainMapViewModel(fakeRepo, syncManager)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `카메라 축소 시 debounce 후 시군 배지 모드로 전환되고 동일 좌표 묶음이 정상 생성된다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+
+        // 1. 확대 상태(15.5) -> 동일 건물 2곳 묶음 검증
+        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 15.5)
+        advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
+        advanceUntilIdle()
+
+        val zoomedState = viewModel.uiState.value
+        assertEquals(MapDisplayMode.INDIVIDUAL_PIN, zoomedState.displayMode)
+        assertEquals(3, zoomedState.storesInBounds.size) // 좌표 보유 3건만 지도 내 노출
+        assertEquals(2, zoomedState.coordinateGroups.size) // 동일 좌표 2곳 묶음 + 여수 1곳
+
+        val multiGroup = zoomedState.coordinateGroups.first { it.isMultiStore }
+        viewModel.onBuildingGroupSelected(multiGroup)
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.selectedBuildingStores.size)
+
+        // 2. 축소 상태(9.5) -> 시·군 배지 모드 자동 전환
+        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 9.5)
+        advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
+        advanceUntilIdle()
+        assertEquals(MapDisplayMode.SIGUNGU_BADGE, viewModel.uiState.value.displayMode)
+        assertEquals(2, viewModel.uiState.value.sigunguCounts.size)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `공식 12개 업종과 전남 외 필터 및 좌표 미정 매장 전체 검색이 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(300)
+        advanceUntilIdle()
+
+        // 전체 검색 결과에는 좌표 미정 매장(예스24티켓)도 포함된다
+        assertEquals(4, viewModel.uiState.value.searchResults.size)
+
+        // '전남 외' 지역 필터 적용 시 검색 모드가 열리고 해당 매장만 필터링된다
+        viewModel.onSigunguSelected(JeonnamSigungu.OUTSIDE_JEONNAM)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchActive)
+        assertEquals(listOf("예스24티켓"), viewModel.uiState.value.searchResults.map { it.name })
+
+        // 공식 업종 필터(체육용품) + 지역 해제
+        viewModel.onSigunguSelected(null)
+        viewModel.onCategorySelected(StoreCategory.SPORTS_GOODS)
+        advanceUntilIdle()
+        assertEquals(listOf("여수스포츠"), viewModel.uiState.value.searchResults.map { it.name })
+
+        // 거리순 정렬 vs 이름순 정렬 토글
+        viewModel.onCategorySelected(null)
+        viewModel.onUserLocationUpdated(34.7568, 127.6612) // 여수 위치
+        advanceUntilIdle()
+        assertEquals(SortOption.DISTANCE, viewModel.uiState.value.filter.sortOption)
+        assertEquals("여수스포츠", viewModel.uiState.value.storesInBounds.first().name)
+
+        viewModel.toggleSortOption()
+        advanceUntilIdle()
+        assertEquals(SortOption.NAME, viewModel.uiState.value.filter.sortOption)
+        assertEquals("남악서점", viewModel.uiState.value.storesInBounds.first().name)
+
+        collector.cancel()
+    }
+
+    private class FakeStoreRepository(private val allStores: List<Store>) : StoreRepository {
+        private val bookmarks = MutableStateFlow<Set<String>>(emptySet())
+        private val recents = MutableStateFlow<List<String>>(emptyList())
+
+        override fun observeStoresInBounds(
+            bounds: GeoBounds,
+            query: String,
+            category: StoreCategory?,
+            sigungu: String?,
+            onlyBookmarked: Boolean,
+        ): Flow<List<Store>> = bookmarks.map { bm ->
+            allStores.filter { s ->
+                val lat = s.latitude ?: return@filter false
+                val lng = s.longitude ?: return@filter false
+                lat in bounds.minLat..bounds.maxLat &&
+                    lng in bounds.minLng..bounds.maxLng &&
+                    matches(s, query, category, sigungu, onlyBookmarked, bm)
+            }.map { it.copy(isBookmarked = it.id in bm) }
+        }
+
+        override fun observeSigunguCounts(
+            bounds: GeoBounds,
+            query: String,
+            category: StoreCategory?,
+            sigungu: String?,
+            onlyBookmarked: Boolean,
+        ): Flow<List<SigunguAggregate>> = observeStoresInBounds(
+            bounds,
+            query,
+            category,
+            sigungu,
+            onlyBookmarked,
+        ).map { list ->
+            list.groupBy { it.sigungu }.mapNotNull { (sg, items) ->
+                val region = JeonnamSigungu.findByName(sg) ?: return@mapNotNull null
+                val lat = region.centerLat ?: return@mapNotNull null
+                val lng = region.centerLng ?: return@mapNotNull null
+                SigunguAggregate(sg, items.size, lat, lng)
+            }
+        }
+
+        override fun searchAllStores(
+            query: String,
+            category: StoreCategory?,
+            sigungu: String?,
+            onlyBookmarked: Boolean,
+            limit: Int,
+        ): Flow<List<Store>> = bookmarks.map { bm ->
+            allStores.filter { matches(it, query, category, sigungu, onlyBookmarked, bm) }
+                .map { it.copy(isBookmarked = it.id in bm) }
+                .take(limit)
+        }
+
+        override fun observeDatasetStats(): Flow<DatasetStats> = MutableStateFlow(
+            DatasetStats(
+                totalCount = allStores.size,
+                geocodedCount = allStores.count { it.hasLocation },
+                ungeocodedCount = allStores.count { !it.hasLocation },
+            ),
+        )
+
+        override fun observeBookmarkedIds(): Flow<Set<String>> = bookmarks
+
+        override suspend fun toggleBookmark(storeId: String) {
+            bookmarks.value = if (storeId in bookmarks.value) {
+                bookmarks.value - storeId
+            } else {
+                bookmarks.value + storeId
+            }
+        }
+
+        override fun observeRecentSearches(): Flow<List<String>> = recents
+        override suspend fun saveRecentSearch(query: String) {
+            recents.value = (listOf(query) + recents.value).distinct().take(15)
+        }
+
+        override suspend fun deleteRecentSearch(query: String) {
+            recents.value = recents.value - query
+        }
+
+        override suspend fun clearRecentSearches() {
+            recents.value = emptyList()
+        }
+
+        private fun matches(
+            store: Store,
+            query: String,
+            category: StoreCategory?,
+            sigungu: String?,
+            onlyBookmarked: Boolean,
+            bm: Set<String>,
+        ): Boolean {
+            if (query.isNotBlank() && !store.name.contains(query, true) && !store.address.contains(query, true)) {
+                return false
+            }
+            if (category != null && store.category != category) return false
+            if (sigungu != null && store.sigungu != sigungu) return false
+            if (onlyBookmarked && store.id !in bm) return false
+            return true
+        }
+    }
+}

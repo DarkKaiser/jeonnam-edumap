@@ -1,0 +1,112 @@
+"""server.py 단위 테스트."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import threading
+from pathlib import Path
+
+import requests
+
+from pipeline.builder import build_atomic_bundle
+from pipeline.normalizer import NormalizedStore
+from pipeline.notifier import BaseNotifier
+from pipeline.scheduler import SyncState
+from pipeline.server import EduMapHTTPServer
+
+
+class SpyNotifier(BaseNotifier):
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+
+    def notify(self, message: str) -> bool:
+        return True
+
+    def notify_error(self, message: str) -> bool:
+        self.errors.append(message)
+        return True
+
+
+def test_http_server_endpoints_etag_and_security(tmp_path: Path):
+    public_dir = tmp_path / "public"
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore(
+                id="s001",
+                source_seq_no=1000,
+                name="여수문구",
+                category="EDUCATION",
+                raw_category="문방구",
+                sigungu="여수시",
+                address="전남광주통합특별시 여수시 중앙로 1",
+                latitude=34.7604,
+                longitude=127.6622,
+            )
+        ],
+        output_dir=public_dir,
+    )
+
+    state = SyncState(public_dir)
+    notifier = SpyNotifier()
+    server = EduMapHTTPServer(
+        server_address=("127.0.0.1", 0),
+        public_dir=public_dir,
+        sync_state=state,
+        build_meta={
+            "appName": "jeonnam-edumap-server",
+            "version": "v1.0.0",
+            "gitCommit": "abc1234",
+            "buildNumber": "7",
+        },
+        notifier=notifier,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        # 1. /health 확인
+        r_health = http.get(f"{base}/health", timeout=5)
+        assert r_health.status_code == 200
+        health_json = r_health.json()
+        assert health_json["status"] == "ok"
+        assert health_json["version"] == "v1.0.0"
+        assert health_json["totalCount"] == 1
+
+        # 2. /manifest.json + ETag 304 확인
+        r_manifest = http.get(f"{base}/manifest.json", timeout=5)
+        assert r_manifest.status_code == 200
+        assert r_manifest.headers["Cache-Control"] == "no-cache"
+        etag = r_manifest.headers["ETag"]
+        assert r_manifest.json()["totalCount"] == 1
+
+        r_not_mod = http.get(
+            f"{base}/manifest.json",
+            headers={"If-None-Match": etag},
+            timeout=5,
+        )
+        assert r_not_mod.status_code == 304
+
+        # 3. /stores.json.gz HEAD & GET 확인
+        r_head = http.head(f"{base}/stores.json.gz", timeout=5)
+        assert r_head.status_code == 200
+        assert r_head.headers["Content-Type"] == "application/gzip"
+        assert "max-age=3600" in r_head.headers["Cache-Control"]
+
+        r_gz = http.get(f"{base}/stores.json.gz", timeout=5)
+        assert r_gz.status_code == 200
+        stores = json.loads(gzip.decompress(r_gz.content).decode("utf-8"))
+        assert stores[0]["name"] == "여수문구"
+
+        # 4. 미허용 경로 및 경로 순회 차단
+        assert http.get(f"{base}/", timeout=5).status_code == 404
+        assert http.get(f"{base}/../config.env", timeout=5).status_code == 404
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
