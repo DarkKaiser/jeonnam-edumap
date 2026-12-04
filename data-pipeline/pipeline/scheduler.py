@@ -19,7 +19,7 @@ from pipeline.builder import (
     load_existing_stores,
 )
 from pipeline.geocoder import GeocodeStats, StoreGeocoder
-from pipeline.jge_fetcher import JgeFetcher
+from pipeline.jge_fetcher import JgeFetcher, JgeFetchError
 from pipeline.normalizer import NormalizedStore, normalize_records
 from pipeline.notifier import BaseNotifier, NoOpNotifier
 
@@ -146,6 +146,7 @@ def execute_sync(
     notify_on_success: bool = True,
     geocode_fail_rate_threshold: float = 0.10,
     max_pages: Optional[int] = None,
+    min_retention_ratio: float = 0.50,
 ) -> SyncRunOutcome:
     """공식 12개 카테고리 전체 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
     started_at = time.monotonic()
@@ -161,6 +162,22 @@ def execute_sync(
             max_pages_per_category=max_pages
         )
         normalized = normalize_records(raw_records)
+
+        # 비정상 빈 수집 또는 기존 정상 데이터 대비 급감 시 기존 번들 덮어쓰기 차단
+        if not normalized:
+            raise JgeFetchError(
+                "수집된 유효 가맹점이 0건이어서 기존 번들 보호를 위해 동기화를 중단합니다."
+            )
+        if (
+            max_pages is None
+            and len(existing_stores) >= 100
+            and len(normalized) < int(len(existing_stores) * min_retention_ratio)
+        ):
+            raise JgeFetchError(
+                f"수집 건수가 비정상 급감했습니다 "
+                f"(기존={len(existing_stores):,}건 -> 신규={len(normalized):,}건). "
+                f"기존 번들을 보호합니다."
+            )
 
         # 기존 좌표를 동일 ID·동일 주소 기준으로 재활용해 불필요한 API 재호출 방지
         prev_by_id = {s.id: s for s in existing_stores}
@@ -190,6 +207,7 @@ def execute_sync(
         if (
             not is_initial
             and existing_manifest is not None
+            and existing_stores
             and _stores_fingerprint(merged_stores) == _stores_fingerprint(existing_stores)
         ):
             elapsed = time.monotonic() - started_at
@@ -245,22 +263,24 @@ def execute_sync(
             )
             active_notifier.notify_error(warn_msg)
 
-        # 신규·삭제·좌표개선·건수 변동 또는 최초 수집 완료 시 갱신 요약 알림 발송
-        should_notify_summary = notify_on_success and (
-            is_initial
-            or added_count > 0
-            or removed_count > 0
-            or outcome.total_count != prev_total
-            or outcome.geocoded_count != prev_geocoded
-        )
-        if should_notify_summary:
+        # 실제 번들이 갱신(changed=True)되었으면 갱신 요약 알림 발송
+        if notify_on_success:
             delta = outcome.total_count - prev_total
             delta_str = f"+{delta}" if delta >= 0 else str(delta)
-            change_detail = (
-                f"신규 +{added_count}건 / 삭제 -{removed_count}건 / 증감 {delta_str}건"
-                if removed_count > 0
-                else f"신규 +{added_count}건 / 증감 {delta_str}건"
+            updated_count = sum(
+                1
+                for s in merged_stores
+                if s.id in prev_by_id
+                and _stores_fingerprint([s]) != _stores_fingerprint([prev_by_id[s.id]])
             )
+            if removed_count > 0:
+                change_detail = (
+                    f"신규 +{added_count}건 / 삭제 -{removed_count}건 / 증감 {delta_str}건"
+                )
+            elif added_count == 0 and updated_count > 0 and not is_initial:
+                change_detail = f"정보수정 {updated_count}건 / 증감 {delta_str}건"
+            else:
+                change_detail = f"신규 +{added_count}건 / 증감 {delta_str}건"
             summary_msg = (
                 f"[전남학생교육수당 데이터 갱신 완료]\n"
                 f"모드: {_mode_label(mode)} ({change_detail})\n"

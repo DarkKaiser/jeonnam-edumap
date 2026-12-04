@@ -10,7 +10,7 @@ import pytest
 
 from pipeline.builder import build_atomic_bundle, load_existing_stores
 from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, StoreGeocoder
-from pipeline.jge_fetcher import DomStructureError, JgeFetcher, RawStoreRecord
+from pipeline.jge_fetcher import DomStructureError, JgeFetcher, JgeFetchError, RawStoreRecord
 from pipeline.normalizer import NormalizedStore
 from pipeline.notifier import BaseNotifier
 from pipeline.scheduler import BackgroundSyncScheduler, SyncState, execute_sync
@@ -222,3 +222,75 @@ def test_sync_state_refreshes_when_manifest_updated_externally(tmp_path: Path):
     assert snap["totalCount"] == 1
     assert snap["geocodedCount"] == 1
     assert snap["datasetVersion"] == artifact.manifest["version"]
+
+
+def test_execute_sync_blocks_empty_and_sudden_drop_protecting_bundle(tmp_path: Path):
+    """수집 결과가 0건이거나 기존 대비 50% 미만 급감 시 기존 정상 번들을 덮어쓰지 않고 오류를 알린다."""
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    notifier = SpyNotifier()
+
+    initial_120 = [
+        RawStoreRecord(i, "여수", f"여수매장{i}", "서점", f"여수시 중앙로 {i}", "교육활동")
+        for i in range(1, 121)
+    ]
+    sudden_drop_10 = initial_120[:10]
+
+    fetcher = FakeFetcher([initial_120, [], sudden_drop_10])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+
+    out1 = execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert out1.total_count == 120
+
+    # 1. 빈 수집(0건) 차단
+    with pytest.raises(JgeFetchError):
+        execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert len(load_existing_stores(public_dir)) == 120
+
+    # 2. 급감(120 -> 10건) 차단
+    with pytest.raises(JgeFetchError):
+        execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert len(load_existing_stores(public_dir)) == 120
+    assert len(notifier.error_messages) == 2
+
+
+def test_execute_sync_recovers_corrupted_bundle_and_notifies_category_update(tmp_path: Path):
+    """stores.json.gz 손상 시 자가 복구하고, 카테고리 수정만 발생해도 요약 알림을 발송한다."""
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    notifier = SpyNotifier()
+
+    batch1 = [
+        RawStoreRecord(1, "여수", "여수매장", "기타업종", "여수시 중앙로 1", None),
+    ]
+    batch2_category_updated = [
+        RawStoreRecord(1, "여수", "여수매장", "서점", "여수시 중앙로 1", "교육활동"),
+    ]
+
+    fetcher = FakeFetcher([batch1, batch2_category_updated, batch2_category_updated])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+
+    execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert len(notifier.info_messages) == 1
+
+    # 1. 카테고리만 변경(OTHER -> EDUCATION)돼도 번들 갱신 + 정보수정 요약 알림 발송
+    out2 = execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert out2.changed is True
+    assert out2.added_count == 0
+    assert out2.removed_count == 0
+    assert len(notifier.info_messages) == 2
+    assert "정보수정 1건" in notifier.info_messages[1]
+
+    # 2. stores.json.gz 가 손상되어도 다음 전체 재동기화에서 예외 없이 자가 복구
+    (public_dir / "stores.json.gz").write_bytes(b"corrupted-gzip")
+    out3 = execute_sync(fetcher, geocoder, public_dir, notifier=notifier)
+    assert out3.changed is True
+    assert len(load_existing_stores(public_dir)) == 1

@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import os
 from collections import Counter
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Optional
 
 from pipeline.normalizer import NormalizedStore
+
+logger = logging.getLogger(__name__)
 
 KST = timezone(timedelta(hours=9))
 SCHEMA_VERSION = 1
@@ -49,9 +52,16 @@ def load_existing_stores(output_dir: Path) -> list[NormalizedStore]:
     data_path = output_dir / DATA_FILE_NAME
     if not data_path.exists():
         return []
-    with gzip.open(data_path, "rt", encoding="utf-8") as gz:
-        raw_list = json.load(gz)
-    return [NormalizedStore.from_dict(item) for item in raw_list]
+    try:
+        with gzip.open(data_path, "rt", encoding="utf-8") as gz:
+            raw_list = json.load(gz)
+        if not isinstance(raw_list, list):
+            logger.warning("기존 번들 형식이 리스트가 아닙니다(%s): 빈 목록으로 복구합니다.", data_path)
+            return []
+        return [NormalizedStore.from_dict(item) for item in raw_list]
+    except (OSError, gzip.BadGzipFile, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("기존 번들(%s) 로드 실패, 전체 재동기화로 복구합니다: %s", data_path, exc)
+        return []
 
 
 def build_atomic_bundle(

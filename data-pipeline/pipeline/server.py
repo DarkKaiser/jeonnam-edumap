@@ -91,6 +91,9 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                     {"error": "not_found"},
                     head_only=head_only,
                 )
+        except (BrokenPipeError, ConnectionResetError, TimeoutError) as exc:
+            # 모바일 클라이언트의 정상 네트워크 끊김은 서버 500 오류 알림 대상에서 제외
+            logger.debug("클라이언트 연결 종료 (path=%s): %s", self.path, exc)
         except Exception as exc:
             logger.exception("HTTP 요청 처리 중 5xx 오류 발생 (path=%s): %s", self.path, exc)
             self.server.notifier.notify_error_async(
@@ -98,11 +101,14 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                 f"경로: {self.path}\n"
                 f"오류: {type(exc).__name__}: {exc}"
             )
-            self._send_json(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": "internal_server_error"},
-                head_only=head_only,
-            )
+            try:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "internal_server_error"},
+                    head_only=head_only,
+                )
+            except OSError:
+                pass
 
     def _serve_health(self, head_only: bool) -> None:
         body = {
@@ -239,22 +245,29 @@ def main() -> None:
 
     def _run_sync():
         fetcher = JgeFetcher(delay_seconds=fetch_delay)
+        geo_client = build_geocoder_client_from_env()
         cache = GeocodeCache(cache_dir / "geocode_cache.json")
         geocoder = StoreGeocoder(
-            client=build_geocoder_client_from_env(),
+            client=geo_client,
             cache=cache,
             failed_csv_path=cache_dir / "failed_geocodes.csv",
             checkpoint_every=checkpoint_every,
             retry_failed_cache=True,
         )
-        return execute_sync(
-            fetcher=fetcher,
-            geocoder=geocoder,
-            public_dir=public_dir,
-            notifier=notifier,
-            notify_on_success=notify_on_success,
-            geocode_fail_rate_threshold=fail_rate_threshold,
-        )
+        try:
+            return execute_sync(
+                fetcher=fetcher,
+                geocoder=geocoder,
+                public_dir=public_dir,
+                notifier=notifier,
+                notify_on_success=notify_on_success,
+                geocode_fail_rate_threshold=fail_rate_threshold,
+            )
+        finally:
+            fetcher.session.close()
+            geo_session = getattr(geo_client, "session", None)
+            if geo_session is not None:
+                geo_session.close()
 
     scheduler = BackgroundSyncScheduler(
         sync_fn=_run_sync,

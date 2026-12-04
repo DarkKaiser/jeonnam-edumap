@@ -410,7 +410,7 @@ class StoreGeocoder:
 
         try:
             for store in stores:
-                # 이미 유효한 좌표를 가진 레코드는 유지 (예: 증분 병합 시 기존 레코드)
+                # 이미 유효한 좌표를 가진 레코드는 유지 (예: 전체 재동기화 시 기존 유효 좌표 재활용)
                 if (
                     store.latitude is not None
                     and store.longitude is not None

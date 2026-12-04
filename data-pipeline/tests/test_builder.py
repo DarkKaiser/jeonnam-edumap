@@ -81,3 +81,9 @@ def test_build_atomic_bundle_and_roundtrip(tmp_path: Path):
     write_seed_json(stores, seed_path)
     seed_data = json.loads(seed_path.read_text(encoding="utf-8"))
     assert len(seed_data) == 2
+
+
+def test_load_existing_stores_recovers_from_corrupted_gzip(tmp_path: Path):
+    corrupted = tmp_path / "stores.json.gz"
+    corrupted.write_bytes(b"not-a-valid-gzip-stream")
+    assert load_existing_stores(tmp_path) == []
