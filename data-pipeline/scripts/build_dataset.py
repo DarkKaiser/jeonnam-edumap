@@ -128,6 +128,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="manifest.json 및 stores.json.gz 출력 디렉토리",
     )
     parser.add_argument(
+        "--history-db",
+        type=Path,
+        default=None,
+        help="수집 이력 SQLite DB 경로 (미지정 시 <output-dir 부모>/history/edumap_history.db)",
+    )
+    parser.add_argument(
         "--seed-output",
         type=Path,
         default=None,
@@ -205,7 +211,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        history_store = HistoryStore(data_dir / "history" / "edumap_history.db")
+        history_db_path = args.history_db or (
+            args.output_dir.parent / "history" / "edumap_history.db"
+        )
+        history_store = HistoryStore(history_db_path)
         fetcher = JgeFetcher(delay_seconds=args.delay)
         try:
             logged_in_execute_sync = True

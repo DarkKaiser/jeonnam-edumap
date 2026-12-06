@@ -298,6 +298,7 @@ def main() -> None:
         public_dir=public_dir,
         interval_hours=interval_hours,
         run_on_startup_if_empty=run_on_startup,
+        history_store=history_store,
     )
 
     httpd = EduMapHTTPServer(

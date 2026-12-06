@@ -11,7 +11,7 @@ from typing import Optional
 import pytest
 
 from pipeline.builder import KST, build_atomic_bundle, load_existing_stores
-from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, StoreGeocoder
+from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, GeocodeStats, StoreGeocoder
 from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import DomStructureError, JgeFetcher, JgeFetchError, RawStoreRecord
 from pipeline.normalizer import NormalizedStore
@@ -342,6 +342,39 @@ def test_background_scheduler_preserves_remaining_wait_across_restarts(tmp_path:
     # 8일(192시간) 경과 -> 즉시 실행(0초)
     now_after_8d = generated_at + timedelta(hours=192)
     assert scheduler._compute_initial_wait_seconds(now=now_after_8d) == 0.0
+
+    # 단, 7일째에 변동 없음(no_change) 완료 회차가 HistoryStore에 있으면 남은 시간은 6일(144시간)
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    no_change_at = generated_at + timedelta(hours=168)
+    run_id = history.start_run(mode="full", trigger_source="scheduler", started_at=no_change_at)
+    history.complete_run(
+        run_id,
+        changed=False,
+        version="v1",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+        merged_stores=[],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=no_change_at,
+    )
+    scheduler_with_history = BackgroundSyncScheduler(
+        sync_fn=lambda: None,  # type: ignore[arg-type, return-value]
+        state=state,
+        public_dir=public_dir,
+        interval_hours=168.0,
+        history_store=history,
+    )
+    assert scheduler_with_history._compute_initial_wait_seconds(now=now_after_8d) == pytest.approx(
+        144.0 * 3600.0
+    )
 
 
 def test_execute_sync_emits_start_finish_change_counts_and_error_logs(

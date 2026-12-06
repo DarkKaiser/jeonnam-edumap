@@ -337,8 +337,10 @@
     state.runsItems = data.items || [];
     document.getElementById("runs-total-count").textContent = `${fmtNum(data.total)}회`;
 
-    // 화면 3 회차 드롭다운 동기화
-    syncFailureRunOptions(state.runsItems);
+    // 화면 3 회차 드롭다운은 최신(1페이지) 기준 유지
+    if (state.runsPage === 1) {
+      syncFailureRunOptions(state.runsItems);
+    }
 
     const listEl = document.getElementById("runs-list");
     if (!state.runsItems.length) {

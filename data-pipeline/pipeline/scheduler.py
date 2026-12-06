@@ -520,12 +520,14 @@ class BackgroundSyncScheduler:
         public_dir: Path,
         interval_hours: float = 168.0,
         run_on_startup_if_empty: bool = True,
+        history_store: Optional["HistoryStore"] = None,
     ) -> None:
         self.sync_fn = sync_fn
         self.state = state
         self.public_dir = public_dir
         self.interval_seconds = max(60.0, interval_hours * 3600.0)
         self.run_on_startup_if_empty = run_on_startup_if_empty
+        self.history_store = history_store
         self._stop_event = threading.Event()
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
@@ -598,19 +600,48 @@ class BackgroundSyncScheduler:
         if self._thread is not None:
             self._thread.join(timeout=timeout)
 
-    def _compute_initial_wait_seconds(self, now: Optional[datetime] = None) -> float:
-        """마지막 manifest.json 생성 시각 기준으로 다음 주기까지 남은 대기 시간(초)을 계산한다."""
-        manifest = load_existing_manifest(self.public_dir)
-        if not manifest or not manifest.get("generatedAt"):
-            return self.interval_seconds
+    @staticmethod
+    def _parse_kst_datetime(raw: Optional[str]) -> Optional[datetime]:
+        if not raw:
+            return None
         try:
-            generated_at = datetime.fromisoformat(str(manifest["generatedAt"]))
+            dt = datetime.fromisoformat(str(raw))
         except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=KST)
+        return dt.astimezone(KST)
+
+    def _compute_initial_wait_seconds(self, now: Optional[datetime] = None) -> float:
+        """manifest.json 생성 시각과 최근 완료 회차(no_change 포함) 중 최신 시각 기준으로 남은 대기 시간(초)을 계산한다."""
+        candidates: list[datetime] = []
+
+        manifest = load_existing_manifest(self.public_dir)
+        if manifest and manifest.get("generatedAt"):
+            parsed_manifest = self._parse_kst_datetime(str(manifest["generatedAt"]))
+            if parsed_manifest is not None:
+                candidates.append(parsed_manifest)
+
+        if self.history_store is not None:
+            try:
+                latest_completed = self.history_store.get_overview_stats().get(
+                    "latestCompletedRun"
+                )
+            except Exception:
+                latest_completed = None
+            if latest_completed:
+                parsed_run = self._parse_kst_datetime(
+                    latest_completed.get("finishedAt") or latest_completed.get("startedAt")
+                )
+                if parsed_run is not None:
+                    candidates.append(parsed_run)
+
+        if not candidates:
             return self.interval_seconds
-        if generated_at.tzinfo is None:
-            generated_at = generated_at.replace(tzinfo=KST)
+
+        last_completed_at = max(candidates)
         current = (now or datetime.now(KST)).astimezone(KST)
-        elapsed = (current - generated_at.astimezone(KST)).total_seconds()
+        elapsed = (current - last_completed_at).total_seconds()
         if elapsed < 0:
             return self.interval_seconds
         return max(0.0, self.interval_seconds - elapsed)
