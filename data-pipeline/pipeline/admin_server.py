@@ -38,6 +38,7 @@ _MAX_SQLITE_INT = (1 << 63) - 1
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/logo.svg": ("logo.svg", "image/svg+xml; charset=utf-8"),
 }
 MAX_REQUEST_BODY_BYTES = 64 * 1024  # 64KB
 
@@ -83,7 +84,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
-        if path in ("/api/overview", "/static/styles.css", "/static/app.js", "/favicon.ico"):
+        if path in ("/api/overview", "/static/styles.css", "/static/app.js", "/static/logo.svg", "/favicon.ico"):
             logger.debug("[admin] %s - %s", self.address_string(), format % args)
             return
         logger.info("[admin] %s - %s", self.address_string(), format % args)
@@ -255,10 +256,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
             # 1. 인증 불필요 경로 (파비콘, 정적 리소스 & 로그인)
             if method == "GET" and path == "/favicon.ico":
-                self.send_response(HTTPStatus.NO_CONTENT)
-                self.send_header("Content-Length", "0")
-                self._send_common_security_headers()
-                self.end_headers()
+                self._serve_ui_file("logo.svg", "image/svg+xml; charset=utf-8")
                 return
 
             if method == "GET" and path in _STATIC_ASSETS:

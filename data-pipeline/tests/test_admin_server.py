@@ -175,7 +175,12 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert http.get(f"{base}/api/overview", timeout=5).status_code == 401
         assert http.get(f"{base}/login", timeout=5).status_code == 200
         assert http.get(f"{base}/static/styles.css", timeout=5).status_code == 200
-        assert http.get(f"{base}/favicon.ico", timeout=5).status_code == 204
+        r_logo = http.get(f"{base}/static/logo.svg", timeout=5)
+        assert r_logo.status_code == 200
+        assert "image/svg+xml" in r_logo.headers["Content-Type"]
+        r_fav = http.get(f"{base}/favicon.ico", timeout=5)
+        assert r_fav.status_code == 200
+        assert "image/svg+xml" in r_fav.headers["Content-Type"]
 
         # 2. 로그인 Content-Type 검증(415) 및 실패 -> 성공
         r_ct = http.post(

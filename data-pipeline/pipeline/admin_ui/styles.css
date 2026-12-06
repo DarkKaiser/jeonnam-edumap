@@ -201,6 +201,21 @@ a {
   font-size: 13px;
 }
 
+.login-brand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.login-brand-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
+}
+
 .brand-badge {
   display: inline-block;
   font-size: 11px;
@@ -333,6 +348,15 @@ a {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.22);
 }
 
 .logo-dot {
