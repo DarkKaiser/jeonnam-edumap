@@ -486,7 +486,7 @@
   function syncFailureRunOptions(runs) {
     const sel = document.getElementById("failures-filter-run");
     const prevVal = state.failuresRunId;
-    sel.innerHTML = `<option value="">수집 회차: 최신 완료 회차</option>`;
+    sel.innerHTML = `<option value="">수집 회차: 최신 회차 (최종 목록)</option>`;
     runs
       .filter((r) => r.status === "success" || r.status === "no_change")
       .forEach((r) => {
@@ -566,7 +566,7 @@
               <div class="cell-sub">${esc(item.address || "-")}</div>
             </td>
             <td>${renderGeocodeBadge(item)}</td>
-            <td>${buildMapLinks(item)}</td>
+            <td class="map-cell">${buildMapLinks(item)}</td>
           </tr>
         `
         )
@@ -647,7 +647,7 @@
               </td>
               <td>${renderGeocodeBadge(s)}</td>
               <td class="cell-mono">${historyLines}</td>
-              <td>${buildMapLinks(s)}</td>
+              <td class="map-cell">${buildMapLinks(s)}</td>
             </tr>
           `;
         })
@@ -696,8 +696,16 @@
     const data = await resp.json();
 
     const sub = document.getElementById("failures-subtitle");
+    const latestBtn = document.getElementById("btn-failures-latest");
+    const latestCompletedId = state.overview?.history?.latestCompletedRun?.id;
+    const viewingPastRun =
+      Boolean(state.failuresRunId) &&
+      (!latestCompletedId || Number(state.failuresRunId) !== Number(latestCompletedId));
+    latestBtn?.classList.toggle("hidden", !viewingPastRun);
+
     if (data.run) {
-      sub.textContent = `회차 #${data.run.id} (${fmtDateTime(data.run.startedAt)}) · 검색 결과 ${fmtNum(data.total)}건`;
+      const tag = viewingPastRun ? "과거 회차" : "최신 회차";
+      sub.textContent = `[${tag}] 회차 #${data.run.id} (${fmtDateTime(data.run.startedAt)}) · 검색 결과 ${fmtNum(data.total)}건`;
     } else {
       sub.textContent = "기록된 수집 회차가 없습니다.";
     }
@@ -759,7 +767,7 @@
                 <div>${esc(item.reasonDetail || "-")}</div>
                 ${qSummary}
               </td>
-              <td>${buildMapLinks(item)}</td>
+              <td class="map-cell">${buildMapLinks(item)}</td>
             </tr>
           `;
         })
@@ -1038,7 +1046,16 @@
 
   function bindEvents() {
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+      btn.addEventListener("click", () => {
+        const targetTab = btn.getAttribute("data-tab");
+        // 상단 '3. 지오코딩 실패' 탭을 직접 클릭하면 최신(최종) 회차 기준으로 자동 초기화
+        if (targetTab === "failures") {
+          state.failuresRunId = "";
+          state.failuresPage = 1;
+          document.getElementById("failures-filter-run").value = "";
+        }
+        switchTab(targetTab);
+      });
     });
 
     document.getElementById("kpi-geo-card").addEventListener("click", () => {
@@ -1149,6 +1166,12 @@
       document.getElementById("failures-filter-sigungu").value = "";
       document.getElementById("failures-search").value = "";
       reloadFailures();
+    });
+    document.getElementById("btn-failures-latest").addEventListener("click", () => {
+      state.failuresRunId = "";
+      state.failuresPage = 1;
+      document.getElementById("failures-filter-run").value = "";
+      loadFailures();
     });
     document.getElementById("btn-export-failures-csv").addEventListener("click", () => {
       const qs = buildFailureQueryParams(false);

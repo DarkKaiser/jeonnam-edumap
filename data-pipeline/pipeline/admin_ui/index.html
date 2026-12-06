@@ -227,9 +227,14 @@
             <h2>지오코딩 실패 추적</h2>
             <div class="panel-subtitle" id="failures-subtitle">최신 수집 회차 기준</div>
           </div>
-          <button id="btn-export-failures-csv" class="btn btn-secondary" type="button">
-            CSV 다운로드
-          </button>
+          <div class="panel-header-actions">
+            <button id="btn-failures-latest" class="btn btn-primary btn-sm hidden" type="button">
+              최신 회차 보기
+            </button>
+            <button id="btn-export-failures-csv" class="btn btn-secondary btn-sm" type="button">
+              CSV 다운로드
+            </button>
+          </div>
         </div>
 
         <!-- 실패 사유별 요약 카드 -->
@@ -237,7 +242,7 @@
 
         <div class="toolbar wrap">
           <select id="failures-filter-run" class="select">
-            <option value="">수집 회차: 최신 완료 회차</option>
+            <option value="">수집 회차: 최신 회차 (최종 목록)</option>
           </select>
           <select id="failures-filter-reason" class="select">
             <option value="">실패 사유: 전체</option>

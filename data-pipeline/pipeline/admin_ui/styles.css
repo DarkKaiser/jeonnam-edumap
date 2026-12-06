@@ -604,6 +604,13 @@ a {
   font-size: 16px;
 }
 
+.panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .panel-subtitle {
   margin-top: 3px;
   font-size: 12.5px;
@@ -792,6 +799,10 @@ a {
   padding: 10px 12px;
   border-bottom: 1px solid var(--row-border);
   vertical-align: top;
+}
+
+.data-table td.map-cell {
+  vertical-align: middle;
 }
 
 .data-table tbody tr.clickable-row {

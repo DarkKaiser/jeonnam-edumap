@@ -23,6 +23,7 @@ from pipeline.geocoder import (
     NoOpGeocoderClient,
     StoreGeocoder,
     build_fallback_address_queries,
+    clean_store_name_for_keyword,
     extract_building_keyword,
     is_valid_coordinate,
 )
@@ -379,3 +380,35 @@ def test_road_core_beongil_typos_and_building_keyword_fallback(tmp_path: Path):
     assert stats.succeeded == 1
     assert stats.store_results["apt1"].stage == "stage3_building_keyword"
     assert apt_store.latitude == pytest.approx(34.9407)
+
+    # 4. 도로명 + 지번 병기 보조 추출, 도로명 뒤 건물명, 정제 상호 키워드 검증
+    q_emb = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 여수시 시청로 249-10 여천동887-8", "여수시"
+        )
+    )
+    assert q_emb["stage3_embedded_lot"] == "여수시 여천동 887-8"
+
+    q_emb2 = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 고흥군 도화면 천마로 2234-4 당오리 1147-12", "고흥군"
+        )
+    )
+    assert q_emb2["stage3_embedded_lot"] == "고흥군 도화면 당오리 1147-12"
+
+    assert (
+        extract_building_keyword(
+            "전남광주통합특별시 목포시 청호로219번길 노을N플레이스 2층", "목포시"
+        )
+        == "목포시 노을N플레이스"
+    )
+    assert (
+        extract_building_keyword(
+            "전남광주통합특별시 광양시 광양읍 덕례리 수시아이파트 106동 1001호", "광양시"
+        )
+        == "광양시 광양읍 덕례리 수시아파트"
+    )
+    assert clean_store_name_for_keyword("주원디앤씨주식회사-이든호스텔") == "이든호스텔"
+    assert clean_store_name_for_keyword("간식대장석현초점(문방구)") == "간식대장석현초점"
+    assert clean_store_name_for_keyword("목포피아노조율센타, 삼성에어커튼") == "목포피아노조율센타"
+    assert clean_store_name_for_keyword("(사)여수진남거북선축제보존회") == "여수진남거북선축제보존회"
