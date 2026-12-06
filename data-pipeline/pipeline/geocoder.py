@@ -3,18 +3,30 @@
 from __future__ import annotations
 
 import csv
+import inspect
 import json
 import logging
 import os
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 import requests
 
 from pipeline.normalizer import OFFICIAL_METRO_PREFIX, NormalizedStore
+
+_KST = timezone(timedelta(hours=9))
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(value: object) -> object:
+    """Excel/스프레드시트 수식 인젝션 방지를 위해 위험 접두사 문자열 앞에 ' 를 붙인다."""
+    if isinstance(value, str) and value and value[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + value
+    return value
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +271,11 @@ class BaseGeocoderClient:
     def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
         raise NotImplementedError
 
-    def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
+    def geocode_keyword(
+        self,
+        keyword: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
         return None
 
 
@@ -281,57 +297,129 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         rest_api_key: str,
         timeout_seconds: float = 10.0,
         session: Optional[requests.Session] = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
     ) -> None:
         if not rest_api_key.strip():
             raise GeocoderAuthError("KAKAO_REST_API_KEY가 설정되지 않았습니다.")
         self.rest_api_key = rest_api_key.strip()
         self.timeout_seconds = timeout_seconds
         self.session = session or requests.Session()
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"KakaoAK {self.rest_api_key}"}
 
-    def _request(self, url: str, query: str) -> Optional[tuple[float, float]]:
+    @staticmethod
+    def _doc_matches_sigungu(doc: dict, expected_sigungu: Optional[str]) -> bool:
+        if not expected_sigungu or expected_sigungu == "전남 외":
+            return True
+        addr_text = " ".join(
+            filter(
+                None,
+                [
+                    str(doc.get("address_name") or ""),
+                    str(doc.get("road_address_name") or ""),
+                ],
+            )
+        )
+        if not addr_text.strip():
+            # 주소 메타가 없는 모의 응답 등은 기존 동작 호환을 위해 허용
+            return True
+        short_name = expected_sigungu[:-1] if len(expected_sigungu) >= 2 else expected_sigungu
+        return expected_sigungu in addr_text or (
+            f"전남 {short_name}" in addr_text or f"전라남도 {short_name}" in addr_text
+        )
+
+    def _request(
+        self,
+        url: str,
+        query: str,
+        *,
+        size: int = 1,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
+        resp = None
+        last_transient: Optional[str] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp = self.session.get(
+                    url,
+                    headers=self._headers(),
+                    params={"query": query, "size": size},
+                    timeout=self.timeout_seconds,
+                )
+            except requests.RequestException as exc:
+                last_transient = f"카카오 API 네트워크 오류: {exc}"
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                logger.warning("카카오 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
+                raise GeocoderTransientError(last_transient) from exc
+
+            if resp.status_code in (401, 403):
+                raise GeocoderAuthError(
+                    f"카카오 로컬 API 인증 실패 (HTTP {resp.status_code}): API 키를 확인하세요."
+                )
+            if resp.status_code == 429:
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
+            if resp.status_code >= 500:
+                last_transient = f"카카오 API 서버 오류 (HTTP {resp.status_code})"
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                logger.warning("카카오 API 일시 서버 오류 (%d): %s", resp.status_code, query)
+                raise GeocoderTransientError(last_transient)
+            if resp.status_code != 200:
+                logger.warning("카카오 API 비정상 응답 (%d): %s", resp.status_code, query)
+                return None
+            break
+
+        assert resp is not None
         try:
-            resp = self.session.get(
-                url,
-                headers=self._headers(),
-                params={"query": query, "size": 1},
-                timeout=self.timeout_seconds,
-            )
-        except requests.RequestException as exc:
-            logger.warning("카카오 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
-            raise GeocoderTransientError(f"카카오 API 네트워크 오류: {exc}") from exc
+            payload = resp.json()
+            docs = payload.get("documents") if isinstance(payload, dict) else None
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.warning("카카오 API JSON 파싱 오류 (query=%s): %s", query, exc)
+            raise GeocoderTransientError(f"카카오 API 비정상 JSON 응답: {exc}") from exc
 
-        if resp.status_code in (401, 403):
-            raise GeocoderAuthError(
-                f"카카오 로컬 API 인증 실패 (HTTP {resp.status_code}): API 키를 확인하세요."
-            )
-        if resp.status_code == 429:
-            raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
-        if resp.status_code >= 500:
-            logger.warning("카카오 API 일시 서버 오류 (%d): %s", resp.status_code, query)
-            raise GeocoderTransientError(f"카카오 API 서버 오류 (HTTP {resp.status_code})")
-        if resp.status_code != 200:
-            logger.warning("카카오 API 비정상 응답 (%d): %s", resp.status_code, query)
-            return None
-
-        docs = resp.json().get("documents") or []
         if not docs:
             return None
-        first = docs[0]
-        try:
-            lat = float(first["y"])
-            lng = float(first["x"])
-            return lat, lng
-        except (KeyError, TypeError, ValueError):
-            return None
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            if expected_sigungu and not self._doc_matches_sigungu(doc, expected_sigungu):
+                continue
+            try:
+                lat = float(doc["y"])
+                lng = float(doc["x"])
+                return lat, lng
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
 
     def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
-        return self._request(self.ADDRESS_URL, query)
+        return self._request(self.ADDRESS_URL, query, size=1)
 
-    def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
-        return self._request(self.KEYWORD_URL, keyword)
+    def geocode_keyword(
+        self,
+        keyword: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
+        size = 5 if expected_sigungu and expected_sigungu != "전남 외" else 1
+        return self._request(
+            self.KEYWORD_URL,
+            keyword,
+            size=size,
+            expected_sigungu=expected_sigungu,
+        )
 
 
 class NaverGeocoderClient(BaseGeocoderClient):
@@ -345,6 +433,8 @@ class NaverGeocoderClient(BaseGeocoderClient):
         client_secret: str,
         timeout_seconds: float = 10.0,
         session: Optional[requests.Session] = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
     ) -> None:
         if not client_id.strip() or not client_secret.strip():
             raise GeocoderAuthError("NAVER_NCP_CLIENT_ID / SECRET이 설정되지 않았습니다.")
@@ -352,32 +442,56 @@ class NaverGeocoderClient(BaseGeocoderClient):
         self.client_secret = client_secret.strip()
         self.timeout_seconds = timeout_seconds
         self.session = session or requests.Session()
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
 
     def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+        resp = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp = self.session.get(
+                    self.URL,
+                    headers={
+                        "x-ncp-apigw-api-key-id": self.client_id,
+                        "x-ncp-apigw-api-key": self.client_secret,
+                    },
+                    params={"query": query},
+                    timeout=self.timeout_seconds,
+                )
+            except requests.RequestException as exc:
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                logger.warning("네이버 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
+                raise GeocoderTransientError(f"네이버 API 네트워크 오류: {exc}") from exc
+
+            if resp.status_code in (401, 403):
+                raise GeocoderAuthError(f"네이버 Geocoding API 인증 실패 (HTTP {resp.status_code})")
+            if resp.status_code == 429:
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
+            if resp.status_code >= 500:
+                if attempt < self.max_retries:
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise GeocoderTransientError(f"네이버 API 서버 오류 (HTTP {resp.status_code})")
+            if resp.status_code != 200:
+                return None
+            break
+
+        assert resp is not None
         try:
-            resp = self.session.get(
-                self.URL,
-                headers={
-                    "x-ncp-apigw-api-key-id": self.client_id,
-                    "x-ncp-apigw-api-key": self.client_secret,
-                },
-                params={"query": query},
-                timeout=self.timeout_seconds,
-            )
-        except requests.RequestException as exc:
-            logger.warning("네이버 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
-            raise GeocoderTransientError(f"네이버 API 네트워크 오류: {exc}") from exc
+            payload = resp.json()
+            addresses = payload.get("addresses") if isinstance(payload, dict) else None
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.warning("네이버 API JSON 파싱 오류 (query=%s): %s", query, exc)
+            raise GeocoderTransientError(f"네이버 API 비정상 JSON 응답: {exc}") from exc
 
-        if resp.status_code in (401, 403):
-            raise GeocoderAuthError(f"네이버 Geocoding API 인증 실패 (HTTP {resp.status_code})")
-        if resp.status_code == 429:
-            raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
-        if resp.status_code >= 500:
-            raise GeocoderTransientError(f"네이버 API 서버 오류 (HTTP {resp.status_code})")
-        if resp.status_code != 200:
-            return None
-
-        addresses = resp.json().get("addresses") or []
         if not addresses:
             return None
         first = addresses[0]
@@ -404,13 +518,26 @@ class GeocodeCache:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self._data = raw
+            else:
+                raise json.JSONDecodeError("캐시 루트가 JSON 객체가 아닙니다.", "", 0)
         except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("지오코딩 캐시 로드 실패(%s), 새 캐시로 초기화: %s", self.path, exc)
+            # 손상된 캐시는 백업 후 새 캐시로 초기화해 기존 누적분 영구 유실 방지
+            ts = datetime.now(_KST).strftime("%Y%m%d%H%M%S")
+            backup_path = self.path.with_name(f"{self.path.name}.corrupt.{ts}")
+            try:
+                os.replace(self.path, backup_path)
+                logger.warning(
+                    "지오코딩 캐시 손상 감지 - %s 로 백업 후 새 캐시 초기화: %s",
+                    backup_path.name,
+                    exc,
+                )
+            except OSError:
+                logger.warning("지오코딩 캐시 로드 실패(%s), 새 캐시로 초기화: %s", self.path, exc)
             self._data = {}
 
     def get(self, key: str) -> Optional[GeocodeResult]:
         entry = self._data.get(key)
-        if entry is None:
+        if not isinstance(entry, dict):
             return None
         raw_attempted = entry.get("attempted_queries")
         attempted = (
@@ -428,12 +555,26 @@ class GeocodeCache:
             attempted_queries=attempted,
         )
 
+    def get_updated_at(self, key: str) -> Optional[datetime]:
+        entry = self._data.get(key)
+        if not isinstance(entry, dict):
+            return None
+        raw_ts = entry.get("updated_at")
+        if not raw_ts:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(raw_ts))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=_KST)
+        except ValueError:
+            return None
+
     def put(self, key: str, result: GeocodeResult) -> None:
         entry: dict = {
             "lat": result.latitude,
             "lng": result.longitude,
             "matched_query": result.matched_query,
             "stage": result.stage,
+            "updated_at": datetime.now(_KST).isoformat(timespec="seconds"),
         }
         if result.fail_reason_code:
             entry["fail_reason_code"] = result.fail_reason_code
@@ -448,11 +589,15 @@ class GeocodeCache:
         if not self._dirty and self.path.exists():
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp_path.write_text(
-            json.dumps(self._data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        payload = json.dumps(self._data, ensure_ascii=False, indent=2)
+        with tmp_path.open("w", encoding="utf-8") as fp:
+            fp.write(payload)
+            fp.flush()
+            try:
+                os.fsync(fp.fileno())
+            except OSError:
+                pass
         os.replace(tmp_path, self.path)
         self._dirty = False
 
@@ -468,6 +613,7 @@ class StoreGeocoder:
         checkpoint_every: int = 100,
         request_delay_seconds: float = 0.05,
         retry_failed_cache: bool = False,
+        failed_cache_retry_days: int = 0,
     ) -> None:
         self.client = client
         self.cache = cache
@@ -475,6 +621,28 @@ class StoreGeocoder:
         self.checkpoint_every = max(1, checkpoint_every)
         self.request_delay_seconds = max(0.0, request_delay_seconds)
         self.retry_failed_cache = retry_failed_cache
+        self.failed_cache_retry_days = max(0, int(failed_cache_retry_days))
+        try:
+            sig = inspect.signature(client.geocode_keyword)
+            self._keyword_accepts_sigungu = "expected_sigungu" in sig.parameters
+        except (TypeError, ValueError):
+            self._keyword_accepts_sigungu = False
+
+    def _should_use_cached_entry(self, key: str, cached: GeocodeResult, sigungu: str) -> bool:
+        """캐시 엔트리를 재사용할지 여부를 판별한다(성공 좌표 재검증 + 실패 캐시 쿨다운 지원)."""
+        if cached.latitude is not None and cached.longitude is not None:
+            return is_valid_coordinate(cached.latitude, cached.longitude, sigungu)
+        if cached.stage == "online_url":
+            return True
+        if not self.retry_failed_cache:
+            return True
+        if self.failed_cache_retry_days > 0:
+            updated_at = self.cache.get_updated_at(key)
+            if updated_at is not None:
+                age = datetime.now(_KST) - updated_at.astimezone(_KST)
+                if age < timedelta(days=self.failed_cache_retry_days):
+                    return True
+        return False
 
     def _cache_key(self, store: NormalizedStore) -> str:
         return f"{store.sigungu}|{store.address}|{store.name}"
@@ -582,7 +750,10 @@ class StoreGeocoder:
             attempted_queries.append(f"{kw_stage}:{kw}")
             api_calls += 1
             try:
-                coords = self.client.geocode_keyword(kw)
+                if self._keyword_accepts_sigungu:
+                    coords = self.client.geocode_keyword(kw, expected_sigungu=store.sigungu)
+                else:
+                    coords = self.client.geocode_keyword(kw)
             except GeocoderTransientError as exc:
                 transient_error_message = str(exc)
                 coords = None
@@ -719,11 +890,7 @@ class StoreGeocoder:
                     continue
 
                 cached = self.cache.get(key)
-                if cached is not None and (
-                    cached.latitude is not None
-                    or cached.stage == "online_url"
-                    or not self.retry_failed_cache
-                ):
+                if cached is not None and self._should_use_cached_entry(key, cached, store.sigungu):
                     cache_hits += 1
                     store.latitude = cached.latitude
                     store.longitude = cached.longitude
@@ -787,7 +954,7 @@ class StoreGeocoder:
     def _write_failed_csv(self, failed_records: list[GeocodeFailureRecord]) -> None:
         assert self.failed_csv_path is not None
         self.failed_csv_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.failed_csv_path.with_suffix(".csv.tmp")
+        tmp_path = self.failed_csv_path.with_name(f"{self.failed_csv_path.name}.{os.getpid()}.tmp")
         with tmp_path.open("w", encoding="utf-8-sig", newline="") as fp:
             writer = csv.writer(fp)
             writer.writerow(
@@ -806,15 +973,20 @@ class StoreGeocoder:
             for rec in failed_records:
                 writer.writerow(
                     [
-                        rec.store_id,
+                        _sanitize_csv_cell(rec.store_id),
                         rec.source_seq_no,
-                        rec.sigungu,
-                        rec.name,
-                        rec.category,
-                        rec.address,
-                        rec.reason_code,
-                        rec.reason_detail,
-                        " | ".join(rec.attempted_queries),
+                        _sanitize_csv_cell(rec.sigungu),
+                        _sanitize_csv_cell(rec.name),
+                        _sanitize_csv_cell(rec.category),
+                        _sanitize_csv_cell(rec.address),
+                        _sanitize_csv_cell(rec.reason_code),
+                        _sanitize_csv_cell(rec.reason_detail),
+                        _sanitize_csv_cell(" | ".join(rec.attempted_queries)),
                     ]
                 )
+            fp.flush()
+            try:
+                os.fsync(fp.fileno())
+            except OSError:
+                pass
         os.replace(tmp_path, self.failed_csv_path)

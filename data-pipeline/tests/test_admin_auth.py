@@ -70,3 +70,33 @@ def test_authenticator_blocks_when_unconfigured():
     res = auth.authenticate("admin", "", "127.0.0.1")
     assert res.ok is False
     assert "비밀번호가 설정되지 않아" in res.error_message
+
+
+def test_password_length_cap_and_rate_limiter_window_and_inflight():
+    now = [1000.0]
+    encoded = hash_password("ok-pw", iterations=20_000)
+    # 1024바이트 초과 비밀번호는 즉시 거부
+    assert verify_password_hash("a" * 2048, encoded) is False
+
+    auth = AdminAuthenticator(
+        AdminAuthConfig(
+            username="admin",
+            password_hash=encoded,
+            max_failed_attempts=2,
+            lockout_seconds=60,
+        ),
+        time_provider=lambda: now[0],
+    )
+    # 1회 실패 후 윈도우 TTL(900초) 경과하면 카운트가 초기화되어 재실패해도 즉시 잠기지 않음
+    r1 = auth.authenticate("admin", "wrong1", "10.0.0.1")
+    assert r1.ok is False and r1.locked is False
+    now[0] += 901.0
+    r2 = auth.authenticate("admin", "wrong2", "10.0.0.1")
+    assert r2.ok is False and r2.locked is False
+
+    # 동시 시도 슬롯(in-flight)이 max_attempts에 도달하면 추가 동시 요청 차단
+    assert auth.rate_limiter.try_begin_attempt("10.0.0.2") == 0
+    assert auth.rate_limiter.try_begin_attempt("10.0.0.2") == 0
+    assert auth.rate_limiter.try_begin_attempt("10.0.0.2") > 0
+    auth.rate_limiter.end_attempt("10.0.0.2")
+    auth.rate_limiter.end_attempt("10.0.0.2")

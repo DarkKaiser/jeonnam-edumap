@@ -69,15 +69,18 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
     http = requests.Session()
     http.trust_env = False
     try:
-        # 1. /health 확인
+        # 1. /health 확인 (내부 lastError 원문은 비노출, hasError 플래그만 노출)
+        state.mark_failed("RuntimeError: internal secret detail")
         r_health = http.get(f"{base}/health", timeout=5)
         assert r_health.status_code == 200
         health_json = r_health.json()
         assert health_json["status"] == "ok"
         assert health_json["version"] == "v1.0.0"
         assert health_json["totalCount"] == 1
+        assert "lastError" not in health_json
+        assert health_json["hasError"] is True
 
-        # 2. /manifest.json + ETag 304 확인
+        # 2. /manifest.json + ETag 304 확인 (Weak ETag 및 304 Content-Length 미전송 포함)
         r_manifest = http.get(f"{base}/manifest.json", timeout=5)
         assert r_manifest.status_code == 200
         assert r_manifest.headers["Cache-Control"] == "no-cache"
@@ -86,10 +89,11 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
 
         r_not_mod = http.get(
             f"{base}/manifest.json",
-            headers={"If-None-Match": etag},
+            headers={"If-None-Match": f"W/{etag}"},
             timeout=5,
         )
         assert r_not_mod.status_code == 304
+        assert "Content-Length" not in r_not_mod.headers
 
         # 3. /stores.json.gz HEAD & GET 확인
         r_head = http.head(f"{base}/stores.json.gz", timeout=5)

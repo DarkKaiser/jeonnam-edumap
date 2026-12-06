@@ -112,6 +112,7 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         "2026-12-06 09:00:05 [ERROR] pipeline.scheduler: 테스트 에러\n",
         encoding="utf-8",
     )
+    (log_dir / "jeonnam-edumap-server.env").write_text("SECRET=1", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("do-not-expose", encoding="utf-8")
 
     history = HistoryStore(tmp_path / "history" / "edumap_history.db")
@@ -176,7 +177,15 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert http.get(f"{base}/static/styles.css", timeout=5).status_code == 200
         assert http.get(f"{base}/favicon.ico", timeout=5).status_code == 204
 
-        # 2. 로그인 실패 -> 성공
+        # 2. 로그인 Content-Type 검증(415) 및 실패 -> 성공
+        r_ct = http.post(
+            f"{base}/api/auth/login",
+            data='{"username":"admin","password":"wrong"}',
+            headers={"Content-Type": "text/plain"},
+            timeout=5,
+        )
+        assert r_ct.status_code == 415
+
         r_bad = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "wrong"}, timeout=5)
         assert r_bad.status_code == 401
 
@@ -215,10 +224,11 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert csv_resp.status_code == 200
         assert "목포미확인학원" in csv_resp.content.decode("utf-8-sig")
 
-        # 4. 서버 로그 뷰어 (jeonnam-edumap-server.log가 1번째, error.log가 2번째) + 경로 순회 차단
+        # 4. 서버 로그 뷰어 (jeonnam-edumap-server.log가 1번째, error.log가 2번째) + 경로 순회/비로그(.env) 차단 + 초대형 run_id 방어
         logs_list = http.get(f"{base}/api/logs", timeout=5).json()
+        assert "logDir" not in logs_list
         log_names = [f["name"] for f in logs_list["files"]]
-        assert log_names[:2] == [
+        assert log_names == [
             "jeonnam-edumap-server.log",
             "jeonnam-edumap-server.error.log",
         ]
@@ -228,7 +238,9 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert "테스트 에러" in log_content["lines"][0]
 
         assert http.get(f"{base}/api/logs/content?file=../secret.txt", timeout=5).status_code == 404
+        assert http.get(f"{base}/api/logs/content?file=jeonnam-edumap-server.env", timeout=5).status_code == 404
         assert http.get(f"{base}/api/logs/download?file=jeonnam-edumap-server.log", timeout=5).status_code == 200
+        assert http.get(f"{base}/api/runs/999999999999999999999/changes", timeout=5).status_code == 404
 
         # 5. 수동 즉시 수집 실행 (CSRF 검사 + 중복 실행 409)
         assert http.post(f"{base}/api/sync/trigger", timeout=5).status_code == 403

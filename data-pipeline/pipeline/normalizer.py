@@ -31,7 +31,7 @@ _PREFIX_PATTERN = re.compile(
     r"광주\s*통합|"
     r"전라남도|"
     r"잔라남도|"
-    r"전남|"
+    r"전남(?=\s*(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안))|"
     r"광주시(?=\s*(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안))|"
     r"광주(?=\s+(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안))"
     r")(?:\s+|(?=[가-힣]))"
@@ -133,12 +133,18 @@ def normalize_address(raw_address: str, sigungu: str) -> str:
             detected_sigungu = _SIGUNGU_SHORT_TO_FULL[short_name]
             body = f"{short_name}읍{body[dot_eup_match.end():]}".strip()
 
-    # 본문 앞부분에 이미 표준 시·군명이 있는지 확인 ('순천시옥천길'처럼 공백 누락도 분리)
+    # 본문 앞부분에 이미 표준 시·군명이 있는지 확인 ('순천시옥천길'처럼 공백 누락도 분리하되 '광양시청로'·'나주시청길' 등 행정기관 도로명 보호)
     if detected_sigungu is None:
         for full_name in JEONNAM_22_SIGUNGU:
             if body.startswith(full_name):
                 rest = body[len(full_name) :]
-                if not rest or rest[0].isspace() or re.match(r"^[가-힣0-9]", rest):
+                if not rest or rest[0].isspace():
+                    detected_sigungu = full_name
+                    body = rest.strip()
+                    break
+                if re.match(r"^[가-힣0-9]", rest) and not re.match(
+                    r"^청(?:로|길|앞|별관|광장|서|사|\d)", rest
+                ):
                     detected_sigungu = full_name
                     body = rest.strip()
                     break

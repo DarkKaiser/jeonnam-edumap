@@ -23,6 +23,9 @@ DEFAULT_PBKDF2_ITERATIONS = 260_000
 DEFAULT_SESSION_TTL_HOURS = 24.0
 DEFAULT_MAX_FAILED_ATTEMPTS = 5
 DEFAULT_LOCKOUT_SECONDS = 300
+DEFAULT_FAILURE_WINDOW_SECONDS = 900
+DEFAULT_MAX_SESSIONS = 100
+MAX_PASSWORD_BYTES = 1024
 
 
 def hash_password(password: str, iterations: int = DEFAULT_PBKDF2_ITERATIONS) -> str:
@@ -39,6 +42,9 @@ def hash_password(password: str, iterations: int = DEFAULT_PBKDF2_ITERATIONS) ->
 def verify_password_hash(password: str, encoded: str) -> bool:
     """PBKDF2-SHA256 해시 문자열과 입력 비밀번호를 상수시간으로 검증한다."""
     try:
+        pw_bytes = password.encode("utf-8")
+        if len(pw_bytes) > MAX_PASSWORD_BYTES:
+            return False
         parts = encoded.strip().split("$")
         if len(parts) != 4 or parts[0] != PBKDF2_PREFIX:
             return False
@@ -47,7 +53,7 @@ def verify_password_hash(password: str, encoded: str) -> bool:
             return False
         salt = base64.b64decode(parts[2].encode("ascii"), validate=True)
         expected = base64.b64decode(parts[3].encode("ascii"), validate=True)
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        actual = hashlib.pbkdf2_hmac("sha256", pw_bytes, salt, iterations)
         return hmac.compare_digest(actual, expected)
     except Exception:
         return False
@@ -93,8 +99,10 @@ class SessionManager:
         self,
         ttl_seconds: int = int(DEFAULT_SESSION_TTL_HOURS * 3600),
         time_provider: Optional[Callable[[], float]] = None,
+        max_sessions: int = DEFAULT_MAX_SESSIONS,
     ) -> None:
         self.ttl_seconds = max(60, int(ttl_seconds))
+        self.max_sessions = max(1, int(max_sessions))
         self._now = time_provider or time.time
         self._lock = threading.Lock()
         self._sessions: dict[str, AdminSession] = {}
@@ -115,6 +123,9 @@ class SessionManager:
         )
         with self._lock:
             self._purge_expired_locked(now)
+            while len(self._sessions) >= self.max_sessions:
+                oldest_tok = next(iter(self._sessions))
+                del self._sessions[oldest_tok]
             self._sessions[session.token] = session
         return session
 
@@ -145,20 +156,41 @@ class SessionManager:
 
 
 class LoginRateLimiter:
-    """IP별 연속 로그인 실패 횟수를 추적해 브루트포스 공격을 방어한다."""
+    """IP별 연속 로그인 실패 횟수, 실패 윈도우 TTL 및 동시 시도 슬롯을 관리해 브루트포스를 방어한다."""
 
     def __init__(
         self,
         max_attempts: int = DEFAULT_MAX_FAILED_ATTEMPTS,
         lockout_seconds: int = DEFAULT_LOCKOUT_SECONDS,
         time_provider: Optional[Callable[[], float]] = None,
+        window_seconds: int = DEFAULT_FAILURE_WINDOW_SECONDS,
+        max_entries: int = 10_000,
     ) -> None:
         self.max_attempts = max(1, int(max_attempts))
         self.lockout_seconds = max(10, int(lockout_seconds))
+        self.window_seconds = max(self.lockout_seconds, int(window_seconds))
+        self.max_entries = max(100, int(max_entries))
         self._now = time_provider or time.time
         self._lock = threading.Lock()
-        # key -> (fail_count, locked_until)
-        self._state: dict[str, tuple[int, float]] = {}
+        # key -> (fail_count, locked_until, last_failed_at)
+        self._state: dict[str, tuple[int, float, float]] = {}
+        # key -> 현재 PBKDF2 검증 진행 중인 요청 수 (TOCTOU 우회 차단)
+        self._in_flight: dict[str, int] = {}
+
+    def _purge_expired_locked(self, now: float) -> None:
+        stale: list[str] = []
+        for k, (_count, locked_until, last_failed_at) in self._state.items():
+            if self._in_flight.get(k, 0) > 0:
+                continue
+            if locked_until > 0 and locked_until <= now:
+                stale.append(k)
+            elif locked_until == 0.0 and (now - last_failed_at) > self.window_seconds:
+                stale.append(k)
+        for k in stale:
+            del self._state[k]
+        while len(self._state) > self.max_entries:
+            oldest = next(iter(self._state))
+            del self._state[oldest]
 
     def check_locked(self, client_key: str) -> int:
         now = self._now()
@@ -166,27 +198,57 @@ class LoginRateLimiter:
             entry = self._state.get(client_key)
             if entry is None:
                 return 0
-            _, locked_until = entry
+            _, locked_until, last_failed_at = entry
             if locked_until > now:
                 return max(1, int(locked_until - now))
-            if locked_until > 0:
+            if locked_until > 0 or (now - last_failed_at) > self.window_seconds:
                 del self._state[client_key]
             return 0
+
+    def try_begin_attempt(self, client_key: str) -> int:
+        """잠금 여부와 동시 시도 상한을 원자적으로 확인하고 시도 슬롯을 예약한다. 0이면 허용, >0이면 대기 초."""
+        now = self._now()
+        with self._lock:
+            self._purge_expired_locked(now)
+            entry = self._state.get(client_key)
+            count = 0
+            if entry is not None:
+                c, locked_until, last_failed_at = entry
+                if locked_until > now:
+                    return max(1, int(locked_until - now))
+                if locked_until > 0 or (now - last_failed_at) > self.window_seconds:
+                    del self._state[client_key]
+                else:
+                    count = c
+            in_flight = self._in_flight.get(client_key, 0)
+            if count + in_flight >= self.max_attempts:
+                return self.lockout_seconds
+            self._in_flight[client_key] = in_flight + 1
+            return 0
+
+    def end_attempt(self, client_key: str) -> None:
+        with self._lock:
+            cur = self._in_flight.get(client_key, 0)
+            if cur <= 1:
+                self._in_flight.pop(client_key, None)
+            else:
+                self._in_flight[client_key] = cur - 1
 
     def record_failure(self, client_key: str) -> tuple[bool, int]:
         now = self._now()
         with self._lock:
-            count, locked_until = self._state.get(client_key, (0, 0.0))
+            self._purge_expired_locked(now)
+            count, locked_until, last_failed_at = self._state.get(client_key, (0, 0.0, now))
             if locked_until > now:
                 return True, max(1, int(locked_until - now))
-            if locked_until > 0:
+            if locked_until > 0 or (now - last_failed_at) > self.window_seconds:
                 count = 0
             count += 1
             if count >= self.max_attempts:
                 new_until = now + self.lockout_seconds
-                self._state[client_key] = (count, new_until)
+                self._state[client_key] = (count, new_until, now)
                 return True, self.lockout_seconds
-            self._state[client_key] = (count, 0.0)
+            self._state[client_key] = (count, 0.0, now)
             return False, 0
 
     def reset(self, client_key: str) -> None:
@@ -216,14 +278,17 @@ class AdminAuthenticator:
     def _verify_credentials(self, username: str, password: str) -> bool:
         if not self.config.is_configured:
             return False
+        raw_pw = password or ""
+        if len(raw_pw.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return False
         user_ok = hmac.compare_digest(
             (username or "").strip(),
             self.config.username.strip(),
         )
         if self.config.password_hash.strip():
-            pw_ok = verify_password_hash(password or "", self.config.password_hash)
+            pw_ok = verify_password_hash(raw_pw, self.config.password_hash)
         else:
-            pw_ok = hmac.compare_digest(password or "", self.config.password)
+            pw_ok = hmac.compare_digest(raw_pw, self.config.password)
         return user_ok and pw_ok
 
     def authenticate(
@@ -238,7 +303,7 @@ class AdminAuthenticator:
                 error_message="관리자 비밀번호가 설정되지 않아 로그인할 수 없습니다.",
             )
 
-        remaining = self.rate_limiter.check_locked(client_key)
+        remaining = self.rate_limiter.try_begin_attempt(client_key)
         if remaining > 0:
             return AuthAttemptResult(
                 ok=False,
@@ -247,7 +312,12 @@ class AdminAuthenticator:
                 error_message=f"로그인 시도 횟수를 초과했습니다. {remaining}초 후 다시 시도하세요.",
             )
 
-        if self._verify_credentials(username, password):
+        try:
+            verified = self._verify_credentials(username, password)
+        finally:
+            self.rate_limiter.end_attempt(client_key)
+
+        if verified:
             self.rate_limiter.reset(client_key)
             session = self.sessions.create_session(self.config.username.strip())
             logger.info("관리자 대시보드 로그인 성공 (user=%s, ip=%s)", session.username, client_key)
@@ -282,8 +352,28 @@ def _env_bool(name: str, default: bool) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_int(name: str, default: int) -> int:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return int(val.strip())
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val.strip())
+    except ValueError:
+        return default
+
+
 def load_admin_auth_config_from_env() -> AdminAuthConfig:
-    ttl_hours = float(os.getenv("ADMIN_SESSION_TTL_HOURS", str(DEFAULT_SESSION_TTL_HOURS)))
+    ttl_hours = _env_float("ADMIN_SESSION_TTL_HOURS", DEFAULT_SESSION_TTL_HOURS)
     return AdminAuthConfig(
         username=(os.getenv("ADMIN_USERNAME", "admin") or "admin").strip() or "admin",
         password=os.getenv("ADMIN_PASSWORD", ""),
@@ -291,10 +381,10 @@ def load_admin_auth_config_from_env() -> AdminAuthConfig:
         session_ttl_seconds=max(60, int(ttl_hours * 3600)),
         cookie_secure=_env_bool("ADMIN_COOKIE_SECURE", False),
         max_failed_attempts=max(
-            1, int(os.getenv("ADMIN_MAX_FAILED_ATTEMPTS", str(DEFAULT_MAX_FAILED_ATTEMPTS)))
+            1, _env_int("ADMIN_MAX_FAILED_ATTEMPTS", DEFAULT_MAX_FAILED_ATTEMPTS)
         ),
         lockout_seconds=max(
-            10, int(os.getenv("ADMIN_LOCKOUT_SECONDS", str(DEFAULT_LOCKOUT_SECONDS)))
+            10, _env_int("ADMIN_LOCKOUT_SECONDS", DEFAULT_LOCKOUT_SECONDS)
         ),
     )
 

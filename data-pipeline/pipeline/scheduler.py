@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import IO, TYPE_CHECKING, Callable, Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 from pipeline.builder import (
     KST,
@@ -28,6 +40,64 @@ if TYPE_CHECKING:
     from pipeline.history_store import HistoryStore
 
 logger = logging.getLogger(__name__)
+
+
+class SyncAlreadyRunningError(RuntimeError):
+    """다른 프로세스(예: 서버 스케줄러 또는 수동 CLI)에서 이미 데이터 수집이 진행 중일 때 발생한다."""
+
+
+class SyncProcessLock:
+    """서버 스케줄러와 수동 CLI(docker exec) 간 동시 실행 충돌을 막는 파일 기반 비블로킹 프로세스 락."""
+
+    def __init__(self, lock_path: Path) -> None:
+        self.lock_path = lock_path
+        self._fp: Optional[IO[bytes]] = None
+
+    def acquire(self) -> None:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fp = self.lock_path.open("a+b")
+        try:
+            if fcntl is not None:
+                fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                fp.seek(0)
+                if fp.tell() == 0:
+                    fp.write(b"0")
+                    fp.flush()
+                    fp.seek(0)
+                msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            fp.close()
+            raise SyncAlreadyRunningError(
+                f"다른 프로세스에서 이미 데이터 수집이 진행 중입니다 (lock={self.lock_path})."
+            ) from exc
+        self._fp = fp
+
+    def release(self) -> None:
+        if self._fp is None:
+            return
+        fp = self._fp
+        self._fp = None
+        try:
+            if fcntl is not None:
+                fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                fp.seek(0)
+                msvcrt.locking(fp.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            try:
+                fp.close()
+            except OSError:
+                pass
+
+    def __enter__(self) -> "SyncProcessLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.release()
 
 
 @dataclass(frozen=True)
@@ -237,14 +307,48 @@ def execute_sync(
     min_retention_ratio: float = 0.50,
     history_store: Optional["HistoryStore"] = None,
     trigger_source: str = "scheduler",
+    use_process_lock: bool = True,
 ) -> SyncRunOutcome:
     """공식 12개 카테고리 전체 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
+    lock_ctx = (
+        SyncProcessLock(public_dir.parent / ".sync.lock")
+        if use_process_lock
+        else nullcontext()
+    )
+    with lock_ctx:
+        return _execute_sync_locked(
+            fetcher=fetcher,
+            geocoder=geocoder,
+            public_dir=public_dir,
+            notifier=notifier,
+            notify_on_success=notify_on_success,
+            geocode_fail_rate_threshold=geocode_fail_rate_threshold,
+            max_pages=max_pages,
+            min_retention_ratio=min_retention_ratio,
+            history_store=history_store,
+            trigger_source=trigger_source,
+        )
+
+
+def _execute_sync_locked(
+    *,
+    fetcher: JgeFetcher,
+    geocoder: StoreGeocoder,
+    public_dir: Path,
+    notifier: Optional[BaseNotifier],
+    notify_on_success: bool,
+    geocode_fail_rate_threshold: float,
+    max_pages: Optional[int],
+    min_retention_ratio: float,
+    history_store: Optional["HistoryStore"],
+    trigger_source: str,
+) -> SyncRunOutcome:
     started_at = time.monotonic()
     active_notifier = notifier or NoOpNotifier()
 
     existing_manifest = load_existing_manifest(public_dir)
     existing_stores = load_existing_stores(public_dir) if existing_manifest else []
-    is_initial = existing_manifest is None
+    is_initial = existing_manifest is None or not existing_stores
     mode = "initial" if is_initial else "full"
     existing_version = (
         str(existing_manifest.get("version", "")) if existing_manifest else "none"
@@ -431,7 +535,7 @@ def execute_sync(
             elapsed,
         )
 
-        # 지오코딩 실패율 임계치 초과 시 경고(오류) 로그 및 알림
+        # 지오코딩 실패율 임계치 초과 시 경고(오류) 로그 및 알림 (알림 실패가 이미 배포된 회차를 실패로 덮어쓰지 않도록 격리)
         if (
             geocode_stats.total > 0
             and geocode_stats.fail_rate > geocode_fail_rate_threshold
@@ -452,18 +556,22 @@ def execute_sync(
                 f"(실패 {geocode_stats.failed} / 전체 {geocode_stats.total})\n"
                 f"버전: {outcome.version}"
             )
-            active_notifier.notify_error(warn_msg)
+            try:
+                active_notifier.notify_error(warn_msg)
+            except Exception:
+                logger.exception("지오코딩 실패율 경고 알림 발송 중 오류가 발생했습니다.")
 
         # 실제 번들이 갱신(changed=True)되었으면 갱신 요약 알림 발송
         if notify_on_success:
+            change_parts: list[str] = []
+            if added_count > 0 or (removed_count == 0 and updated_count == 0):
+                change_parts.append(f"신규 +{added_count}건")
+            if updated_count > 0 and not is_initial:
+                change_parts.append(f"정보수정 {updated_count}건")
             if removed_count > 0:
-                change_detail = (
-                    f"신규 +{added_count}건 / 삭제 -{removed_count}건 / 증감 {delta_str}건"
-                )
-            elif added_count == 0 and updated_count > 0 and not is_initial:
-                change_detail = f"정보수정 {updated_count}건 / 증감 {delta_str}건"
-            else:
-                change_detail = f"신규 +{added_count}건 / 증감 {delta_str}건"
+                change_parts.append(f"삭제 -{removed_count}건")
+            change_parts.append(f"증감 {delta_str}건")
+            change_detail = " / ".join(change_parts)
             summary_msg = (
                 f"[전남학생교육수당 데이터 갱신 완료]\n"
                 f"모드: {_mode_label(mode)} ({change_detail})\n"
@@ -471,7 +579,10 @@ def execute_sync(
                 f"(위치확인 {outcome.geocoded_count:,} / 미확인 {outcome.ungeocoded_count:,})\n"
                 f"버전: {outcome.version} (소요 {elapsed:.1f}초)"
             )
-            active_notifier.notify(summary_msg)
+            try:
+                active_notifier.notify(summary_msg)
+            except Exception:
+                logger.exception("데이터 갱신 완료 알림 발송 중 오류가 발생했습니다.")
 
         return outcome
     except Exception as exc:
@@ -499,7 +610,10 @@ def execute_sync(
             type(exc).__name__,
             exc,
         )
-        active_notifier.notify_error(err_msg)
+        try:
+            active_notifier.notify_error(err_msg)
+        except Exception:
+            logger.exception("수집 오류 알림 발송 중 추가 오류가 발생했습니다.")
         raise
 
 
@@ -531,8 +645,25 @@ class BackgroundSyncScheduler:
         self._stop_event = threading.Event()
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+        self._manual_thread: Optional[threading.Thread] = None
         self._run_count = 0
+        self._consecutive_failures = 0
         self.state.set_schedule_meta(interval_hours=self.interval_seconds / 3600.0)
+
+    def _compute_next_wait_seconds(self, outcome: Optional[SyncRunOutcome]) -> float:
+        """수집 성공 시 정규 주기, 실패 시 번들 유무에 따른 지수 백오프 대기 시간(초)을 반환한다."""
+        if outcome is not None:
+            self._consecutive_failures = 0
+            return self.interval_seconds
+        self._consecutive_failures += 1
+        has_bundle = load_existing_manifest(self.public_dir) is not None
+        if not has_bundle:
+            # 최초 번들이 없는 상태에서 실패하면 10분 -> 20분 -> 40분 -> 최대 80분 간격으로 재시도
+            backoff = 600.0 * (2 ** min(self._consecutive_failures - 1, 3))
+        else:
+            # 기존 번들이 있으면 1시간 -> 2시간 -> 최대 4시간 간격으로 재시도
+            backoff = 3600.0 * (2 ** min(self._consecutive_failures - 1, 2))
+        return min(self.interval_seconds, backoff)
 
     def _invoke_sync_fn(self, trigger_source: str) -> SyncRunOutcome:
         sig = inspect.signature(self.sync_fn)
@@ -541,8 +672,8 @@ class BackgroundSyncScheduler:
         return self.sync_fn()
 
     def _run_with_lock_held(self, trigger_source: str) -> Optional[SyncRunOutcome]:
-        self.state.mark_started()
         try:
+            self.state.mark_started()
             outcome = self._invoke_sync_fn(trigger_source)
             manifest = load_existing_manifest(self.public_dir) or {
                 "version": outcome.version,
@@ -573,11 +704,17 @@ class BackgroundSyncScheduler:
         def _worker() -> None:
             self._run_with_lock_held(trigger_source)
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_worker,
             name=f"edumap-sync-{trigger_source}",
             daemon=True,
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception:
+            self._run_lock.release()
+            raise
+        self._manual_thread = worker
         return True
 
     def start(self) -> None:
@@ -599,6 +736,8 @@ class BackgroundSyncScheduler:
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
+        if self._manual_thread is not None and self._manual_thread.is_alive():
+            self._manual_thread.join(timeout=timeout)
 
     @staticmethod
     def _parse_kst_datetime(raw: Optional[str]) -> Optional[datetime]:
@@ -650,11 +789,13 @@ class BackgroundSyncScheduler:
         if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
             logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
             self.state.set_next_sync_at(None)
-            self.trigger_once(trigger_source="scheduler")
-            wait_seconds = self.interval_seconds
+            outcome = self.trigger_once(trigger_source="scheduler")
+            wait_seconds = self._compute_next_wait_seconds(outcome)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
-                "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                "다음 %s까지 대기: %.1f분 (%.2f시간)",
+                "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                wait_seconds / 60.0,
                 wait_seconds / 3600.0,
             )
         else:
@@ -666,11 +807,13 @@ class BackgroundSyncScheduler:
                 )
                 self._run_count += 1
                 self.state.set_next_sync_at(None)
-                self.trigger_once(trigger_source="scheduler")
-                wait_seconds = self.interval_seconds
+                outcome = self.trigger_once(trigger_source="scheduler")
+                wait_seconds = self._compute_next_wait_seconds(outcome)
                 self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
-                    "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                    "다음 %s까지 대기: %.1f분 (%.2f시간)",
+                    "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                    wait_seconds / 60.0,
                     wait_seconds / 3600.0,
                 )
             else:
@@ -684,10 +827,12 @@ class BackgroundSyncScheduler:
             self._run_count += 1
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
             self.state.set_next_sync_at(None)
-            self.trigger_once(trigger_source="scheduler")
-            wait_seconds = self.interval_seconds
+            outcome = self.trigger_once(trigger_source="scheduler")
+            wait_seconds = self._compute_next_wait_seconds(outcome)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
-                "다음 정기 전체 재동기화까지 대기: %.1f시간",
+                "다음 %s까지 대기: %.1f분 (%.2f시간)",
+                "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                wait_seconds / 60.0,
                 wait_seconds / 3600.0,
             )

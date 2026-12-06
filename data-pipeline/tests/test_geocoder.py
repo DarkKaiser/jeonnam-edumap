@@ -412,3 +412,82 @@ def test_road_core_beongil_typos_and_building_keyword_fallback(tmp_path: Path):
     assert clean_store_name_for_keyword("간식대장석현초점(문방구)") == "간식대장석현초점"
     assert clean_store_name_for_keyword("목포피아노조율센타, 삼성에어커튼") == "목포피아노조율센타"
     assert clean_store_name_for_keyword("(사)여수진남거북선축제보존회") == "여수진남거북선축제보존회"
+
+
+def test_kakao_keyword_filters_by_sigungu_and_handles_corrupt_json_and_cache_cooldown(tmp_path: Path):
+    """카카오 키워드 검색 시·군 검증, 비정상 JSON 일시오류 변환, 손상 캐시 백업, 실패 캐시 쿨다운을 검증한다."""
+
+    class SigunguResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "documents": [
+                    {
+                        "x": "127.6622",
+                        "y": "34.7604",
+                        "address_name": "전남 여수시 중앙동 1",
+                        "road_address_name": "전남 여수시 중앙로 1",
+                    },
+                    {
+                        "x": "126.3922",
+                        "y": "34.8118",
+                        "address_name": "전남 목포시 상동 1",
+                        "road_address_name": "전남 목포시 영산로 1",
+                    },
+                ]
+            }
+
+    class BadJsonResp:
+        status_code = 200
+
+        def json(self):
+            raise ValueError("not json")
+
+    class FakeSession:
+        def __init__(self, resp) -> None:
+            self.resp = resp
+
+        def get(self, *args, **kwargs):
+            return self.resp
+
+    # 1. 목포시 기대 시 여수시 첫 번째 결과를 건너뛰고 목포시 결과를 채택
+    kakao = KakaoGeocoderClient("key", session=FakeSession(SigunguResp()), max_retries=0)  # type: ignore[arg-type]
+    coords = kakao.geocode_keyword("목포시 동명상호", expected_sigungu="목포시")
+    assert coords == pytest.approx((34.8118, 126.3922))
+
+    # 2. 비정상 JSON 본문은 GeocoderTransientError로 변환
+    bad_kakao = KakaoGeocoderClient("key", session=FakeSession(BadJsonResp()), max_retries=0)  # type: ignore[arg-type]
+    with pytest.raises(GeocoderTransientError):
+        bad_kakao.geocode_address("전라남도 여수시 중앙로 1")
+
+    # 3. 손상된 캐시 파일 로드 시 .corrupt.<ts> 백업 후 초기화
+    cache_path = tmp_path / "geocode_cache.json"
+    cache_path.write_text("{corrupted-json", encoding="utf-8")
+    cache = GeocodeCache(cache_path)
+    assert list(tmp_path.glob("geocode_cache.json.corrupt.*"))
+
+    # 4. 실패 캐시 쿨다운(14일) 내에는 retry_failed_cache=True여도 API 재호출을 건너뜀
+    class CountingFailClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+            self.calls += 1
+            return None
+
+    client = CountingFailClient()
+    s = NormalizedStore("cd1", 1, "미확인매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 없는길 1")
+    StoreGeocoder(client=client, cache=cache, request_delay_seconds=0.0).geocode_all([s])
+    assert client.calls > 0
+
+    client.calls = 0
+    stats_cd = StoreGeocoder(
+        client=client,
+        cache=cache,
+        request_delay_seconds=0.0,
+        retry_failed_cache=True,
+        failed_cache_retry_days=14,
+    ).geocode_all([s])
+    assert client.calls == 0
+    assert stats_cd.cache_hits == 1

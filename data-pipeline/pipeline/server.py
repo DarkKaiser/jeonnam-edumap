@@ -38,6 +38,8 @@ class EduMapHTTPServer(ThreadingHTTPServer):
     """정적 파일 디렉토리·동기화 상태·빌드 메타데이터·알림 클라이언트를 보유한 HTTP 서버."""
 
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
 
     def __init__(
         self,
@@ -51,7 +53,26 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self.sync_state = sync_state
         self.build_meta = build_meta
         self.notifier = notifier or NoOpNotifier()
+        self._etag_lock = threading.Lock()
+        # key(path str) -> (st_mtime_ns, st_size, etag)
+        self._etag_cache: dict[str, tuple[int, int, str]] = {}
         super().__init__(server_address, EduMapRequestHandler)
+
+    def get_file_etag(self, file_path: Path, st_mtime_ns: int, st_size: int) -> str:
+        """파일의 (mtime_ns, size) 기준으로 ETag를 캐싱해 304 요청 시 불필요한 디스크 읽기/해싱을 제거한다."""
+        key = str(file_path)
+        with self._etag_lock:
+            cached = self._etag_cache.get(key)
+            if cached is not None and cached[0] == st_mtime_ns and cached[1] == st_size:
+                return cached[2]
+        digest = hashlib.sha256()
+        with file_path.open("rb") as fp:
+            for chunk in iter(lambda: fp.read(65536), b""):
+                digest.update(chunk)
+        etag = f'"{digest.hexdigest()[:16]}"'
+        with self._etag_lock:
+            self._etag_cache[key] = (st_mtime_ns, st_size, etag)
+        return etag
 
 
 class EduMapRequestHandler(BaseHTTPRequestHandler):
@@ -59,6 +80,10 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
 
     server: EduMapHTTPServer  # type: ignore[assignment]
     protocol_version = "HTTP/1.1"
+    timeout = 15.0
+
+    def version_string(self) -> str:
+        return "jeonnam-edumap"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
@@ -118,11 +143,32 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    @staticmethod
+    def _etag_matches(if_none_match: Optional[str], current_etag: str) -> bool:
+        """RFC 9110 If-None-Match 헤더(단일, 쉼표 다중 목록, Weak ETag, '*')를 판별한다."""
+        if not if_none_match:
+            return False
+        raw = if_none_match.strip()
+        if raw == "*":
+            return True
+        norm_current = current_etag[2:] if current_etag.startswith("W/") else current_etag
+        for token in raw.split(","):
+            cand = token.strip()
+            if cand.startswith("W/"):
+                cand = cand[2:].strip()
+            if cand == norm_current:
+                return True
+        return False
+
     def _serve_health(self, head_only: bool) -> None:
+        snap = self.server.sync_state.snapshot()
+        # 공개 엔드포인트에는 내부 예외 원문(lastError) 대신 오류 유무(hasError)만 노출
+        has_error = bool(snap.pop("lastError", None))
         body = {
             "status": "ok",
             **self.server.build_meta,
-            **self.server.sync_state.snapshot(),
+            **snap,
+            "hasError": has_error,
         }
         self._send_json(
             HTTPStatus.OK,
@@ -138,7 +184,12 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
         cache_control: str,
         head_only: bool,
     ) -> None:
-        if not file_path.is_file():
+        try:
+            st = file_path.stat()
+            if not file_path.is_file():
+                raise FileNotFoundError
+            etag = self.server.get_file_etag(file_path, st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"error": "dataset_not_ready"},
@@ -147,17 +198,23 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        raw_bytes = file_path.read_bytes()
-        etag = f'"{hashlib.sha256(raw_bytes).hexdigest()[:16]}"'
-
-        if_none_match = self.headers.get("If-None-Match")
-        if if_none_match and if_none_match.strip() == etag:
+        if self._etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(HTTPStatus.NOT_MODIFIED)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache_control)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+
+        try:
+            raw_bytes = file_path.read_bytes()
+        except FileNotFoundError:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "dataset_not_ready"},
+                cache_control="no-cache",
+                head_only=head_only,
+            )
             return
 
         self.send_response(HTTPStatus.OK)
@@ -190,9 +247,29 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
 
 def _env_bool(name: str, default: bool) -> bool:
     val = os.getenv(name)
-    if val is None:
+    if val is None or not val.strip():
         return default
     return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return int(val.strip())
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val.strip())
+    except ValueError:
+        return default
 
 
 def build_geocoder_client_from_env() -> BaseGeocoderClient:
@@ -215,9 +292,9 @@ def build_geocoder_client_from_env() -> BaseGeocoderClient:
 
 def main() -> None:
     debug = _env_bool("DEBUG", False)
-    host = os.getenv("SERVER_HOST", "0.0.0.0")
-    port = int(os.getenv("SERVER_PORT", "18080"))
-    data_dir = Path(os.getenv("DATA_DIR", "/data"))
+    host = (os.getenv("SERVER_HOST", "0.0.0.0") or "0.0.0.0").strip()
+    port = _env_int("SERVER_PORT", 18080)
+    data_dir = Path((os.getenv("DATA_DIR", "/data") or "/data").strip())
     cache_dir = data_dir / "cache"
     public_dir = data_dir / "public"
     history_dir = data_dir / "history"
@@ -232,13 +309,14 @@ def main() -> None:
     )
     effective_log_dir = log_setup.log_dir or (data_dir / "logs")
 
-    interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "168"))
+    interval_hours = _env_float("SYNC_INTERVAL_HOURS", 168.0)
     run_on_startup = _env_bool("RUN_ON_STARTUP_IF_EMPTY", True)
-    fetch_delay = float(os.getenv("FETCH_DELAY_SECONDS", "0.4"))
-    checkpoint_every = int(os.getenv("CHECKPOINT_EVERY", "100"))
+    fetch_delay = _env_float("FETCH_DELAY_SECONDS", 0.4)
+    checkpoint_every = _env_int("CHECKPOINT_EVERY", 100)
+    failed_retry_days = max(0, _env_int("GEOCODE_FAILED_RETRY_DAYS", 14))
     notify_on_success = _env_bool("NOTIFY_ON_SUCCESS", True)
-    fail_rate_threshold = float(os.getenv("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", "0.10"))
-    geocoder_provider = os.getenv("GEOCODER_PROVIDER", "kakao").strip().lower()
+    fail_rate_threshold = _env_float("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", 0.10)
+    geocoder_provider = (os.getenv("GEOCODER_PROVIDER", "kakao") or "kakao").strip().lower()
 
     notifier = create_notifier_from_env(
         url=os.getenv("NOTIFY_API_URL", ""),
@@ -274,6 +352,7 @@ def main() -> None:
             failed_csv_path=cache_dir / "failed_geocodes.csv",
             checkpoint_every=checkpoint_every,
             retry_failed_cache=True,
+            failed_cache_retry_days=failed_retry_days,
         )
         try:
             return execute_sync(
@@ -311,8 +390,8 @@ def main() -> None:
 
     # 전용 내부 포트 관리자 대시보드 서버 설정
     admin_enabled = _env_bool("ADMIN_ENABLED", True)
-    admin_host = os.getenv("ADMIN_HOST", "0.0.0.0")
-    admin_port = int(os.getenv("ADMIN_PORT", "18081"))
+    admin_host = (os.getenv("ADMIN_HOST", "0.0.0.0") or "0.0.0.0").strip()
+    admin_port = _env_int("ADMIN_PORT", 18081)
     admin_httpd: Optional[AdminHTTPServer] = None
     admin_thread: Optional[threading.Thread] = None
 
@@ -341,13 +420,14 @@ def main() -> None:
         admin_thread.start()
 
     shutting_down = threading.Event()
+    received_signal: list[int] = []
 
     def _shutdown_handler(signum, _frame) -> None:
         if shutting_down.is_set():
             return
         shutting_down.set()
-        logger.info("종료 시그널 수신 (%s): 서버와 스케줄러를 안전하게 종료합니다.", signum)
-        # serve_forever()와 동일 스레드에서 shutdown() 직접 호출 시 데드락 방지
+        received_signal.append(signum)
+        # 시그널 컨텍스트에서는 로깅 락 데드락 방지를 위해 shutdown 스레드만 기동
         threading.Thread(
             target=httpd.shutdown,
             name="httpd-shutdown",
@@ -371,6 +451,8 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        if received_signal:
+            logger.info("종료 시그널 수신 (%s): 서버와 스케줄러를 안전하게 종료합니다.", received_signal[0])
         if admin_httpd is not None:
             admin_httpd.shutdown()
             admin_httpd.server_close()

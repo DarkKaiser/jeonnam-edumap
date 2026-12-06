@@ -294,9 +294,10 @@ class JgeFetcher:
                 seen_keys.add(key)
                 collected.append(rec)
 
-            if total_pages is not None and curr_page >= total_pages:
-                break
-            if len(parsed.records) < self.list_co:
+            if total_pages is not None:
+                if curr_page >= total_pages:
+                    break
+            elif len(parsed.records) < self.list_co:
                 break
 
             curr_page += 1
@@ -346,9 +347,10 @@ class JgeFetcher:
                     if key not in records_by_key:
                         records_by_key[key] = rec
                         cat_count += 1
-                if total_pages is not None and curr_page >= total_pages:
-                    break
-                if len(parsed.records) < self.list_co:
+                if total_pages is not None:
+                    if curr_page >= total_pages:
+                        break
+                elif len(parsed.records) < self.list_co:
                     break
                 curr_page += 1
                 if self.delay_seconds > 0:

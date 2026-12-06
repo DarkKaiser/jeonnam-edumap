@@ -9,7 +9,7 @@ import re
 import time
 from pathlib import Path
 
-from pipeline.builder import build_atomic_bundle, load_existing_stores, write_seed_json
+from pipeline.builder import load_existing_stores, write_seed_json
 from pipeline.geocoder import (
     BaseGeocoderClient,
     GeocodeCache,
@@ -21,9 +21,22 @@ from pipeline.geocoder import (
 from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import JgeFetcher
 from pipeline.logging_config import configure_logging
-from pipeline.normalizer import load_records_from_file, normalize_records
+from pipeline.normalizer import load_records_from_file
 from pipeline.notifier import create_notifier_from_env
 from pipeline.scheduler import execute_sync
+
+
+class _FileRecordFetcher:
+    """--source file 모드에서도 execute_sync의 보호 가드·이력·알림·프로세스 락을 재사용하기 위한 어댑터."""
+
+    def __init__(self, input_file: Path) -> None:
+        self.input_file = input_file
+        self.last_source_total_count: int | None = None
+
+    def fetch_full_with_categories(self, max_pages_per_category: int | None = None):
+        records = load_records_from_file(self.input_file)
+        self.last_source_total_count = len(records)
+        return records
 
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -90,6 +103,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-retry-failed",
         action="store_true",
         help="지오코딩 캐시의 기존 실패(lat=null) 항목 재시도를 건너뜀",
+    )
+    parser.add_argument(
+        "--retry-failed-days",
+        type=int,
+        default=int(os.getenv("GEOCODE_FAILED_RETRY_DAYS", "14") or "14"),
+        help="실패 캐시 재시도 쿨다운 일수 (기본: 14일, 0이면 즉시 재시도)",
     )
     parser.add_argument(
         "--max-pages",
@@ -165,79 +184,78 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger(__name__)
     args = parse_args(argv)
     logged_in_execute_sync = False
+    notifier = None
+    geocoder_client: BaseGeocoderClient | None = None
 
     try:
-        cache = GeocodeCache(args.cache)
-        failed_csv = args.cache.parent / "failed_geocodes.csv"
-        geocoder = StoreGeocoder(
-            client=_build_geocoder_client(args.geocoder),
-            cache=cache,
-            failed_csv_path=failed_csv,
-            checkpoint_every=args.checkpoint_every,
-            retry_failed_cache=not args.no_retry_failed,
-        )
-
         notifier = (
             create_notifier_from_env(
                 url=os.getenv("NOTIFY_API_URL", ""),
                 app_key=os.getenv("NOTIFY_APP_KEY", ""),
                 application_id=os.getenv("NOTIFY_APPLICATION_ID", "jeonnam-edumap-server"),
-                debug=True,
+                debug=_env_bool("DEBUG", False),
             )
             if args.notify
             else None
         )
 
-        if args.source == "file":
-            if args.input_file is None:
-                raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
-            started_at = time.monotonic()
-            logger.info("파일 기반 데이터 수집 시작 (input=%s)", args.input_file)
-            raw_records = load_records_from_file(args.input_file)
-            stores = normalize_records(raw_records)
-            stats = geocoder.geocode_all(stores)
-            artifact = build_atomic_bundle(stores, args.output_dir)
-            if args.seed_output:
-                write_seed_json(stores, args.seed_output)
-            elapsed = time.monotonic() - started_at
-            logger.info(
-                "파일 기반 데이터 수집 종료 (version=%s, total=%d, geocoded=%d, failed=%d, api_calls=%d, 소요=%.1f초)",
-                artifact.manifest["version"],
-                artifact.manifest["totalCount"],
-                stats.succeeded,
-                stats.failed,
-                stats.api_calls,
-                elapsed,
-            )
-            return 0
+        cache = GeocodeCache(args.cache)
+        failed_csv = args.cache.parent / "failed_geocodes.csv"
+        geocoder_client = _build_geocoder_client(args.geocoder)
+        geocoder = StoreGeocoder(
+            client=geocoder_client,
+            cache=cache,
+            failed_csv_path=failed_csv,
+            checkpoint_every=args.checkpoint_every,
+            retry_failed_cache=not args.no_retry_failed,
+            failed_cache_retry_days=max(0, args.retry_failed_days),
+        )
 
         history_db_path = args.history_db or (
             args.output_dir.parent / "history" / "edumap_history.db"
         )
         history_store = HistoryStore(history_db_path)
-        fetcher = JgeFetcher(delay_seconds=args.delay)
-        try:
+
+        if args.source == "file":
+            if args.input_file is None:
+                raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
+            fetcher = _FileRecordFetcher(args.input_file)
             logged_in_execute_sync = True
             outcome = execute_sync(
-                fetcher=fetcher,
+                fetcher=fetcher,  # type: ignore[arg-type]
                 geocoder=geocoder,
                 public_dir=args.output_dir,
                 notifier=notifier,
                 notify_on_success=bool(args.notify),
-                max_pages=args.max_pages,
                 history_store=history_store,
                 trigger_source="cli",
             )
             logged_in_execute_sync = False
-        finally:
-            fetcher.session.close()
+        else:
+            fetcher = JgeFetcher(delay_seconds=args.delay)
+            try:
+                logged_in_execute_sync = True
+                outcome = execute_sync(
+                    fetcher=fetcher,
+                    geocoder=geocoder,
+                    public_dir=args.output_dir,
+                    notifier=notifier,
+                    notify_on_success=bool(args.notify),
+                    max_pages=args.max_pages,
+                    history_store=history_store,
+                    trigger_source="cli",
+                )
+                logged_in_execute_sync = False
+            finally:
+                fetcher.session.close()
 
         if args.seed_output:
             stores = load_existing_stores(args.output_dir)
             if stores:
                 write_seed_json(stores, args.seed_output)
         logger.info(
-            "수동 CLI 수집 완료: mode=%s, changed=%s, added=%d, removed=%d, updated=%d, total=%d, geocoded=%d, version=%s",
+            "수동 CLI 수집 완료: source=%s, mode=%s, changed=%s, added=%d, removed=%d, updated=%d, total=%d, geocoded=%d, version=%s",
+            args.source,
             outcome.mode,
             outcome.changed,
             outcome.added_count,
@@ -251,8 +269,22 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         if not logged_in_execute_sync:
             logger.exception("수동 CLI 수집 실패: %s: %s", type(exc).__name__, exc)
+            if notifier is not None:
+                try:
+                    notifier.notify_error(
+                        f"[전남학생교육수당 수동 CLI 수집 오류]\n"
+                        f"오류: {type(exc).__name__}: {exc}"
+                    )
+                except Exception:
+                    logger.exception("CLI 오류 알림 발송 중 추가 오류가 발생했습니다.")
         raise
     finally:
+        session = getattr(geocoder_client, "session", None)
+        if session is not None and hasattr(session, "close"):
+            try:
+                session.close()
+            except Exception:
+                pass
         logging.shutdown()
 
 

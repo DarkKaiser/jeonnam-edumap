@@ -85,6 +85,23 @@ def test_normalize_address_handles_typos_and_missing_sigungu():
         normalize_address("여수시 공화동 1050의 1번지", "여수시")
         == "전남광주통합특별시 여수시 공화동 1050-1번지"
     )
+    # 도로명에 시·군명('광양시청로') 또는 '전남'('전남도청로', '전남대로')이 포함된 경우 훼손되지 않아야 함
+    assert (
+        normalize_address("광양시청로 1", "광양시")
+        == "전남광주통합특별시 광양시 광양시청로 1"
+    )
+    assert (
+        normalize_address("나주시청길 10", "나주시")
+        == "전남광주통합특별시 나주시 나주시청길 10"
+    )
+    assert (
+        normalize_address("전남도청로 1", "무안군")
+        == "전남광주통합특별시 무안군 전남도청로 1"
+    )
+    assert (
+        normalize_address("전남대로 100", "여수시")
+        == "전남광주통합특별시 여수시 전남대로 100"
+    )
 
 
 def test_normalize_records_official_categories_and_deduplication():

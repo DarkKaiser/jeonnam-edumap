@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
-import shutil
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
@@ -28,9 +28,13 @@ from pipeline.scheduler import BackgroundSyncScheduler, SyncState
 
 logger = logging.getLogger(__name__)
 
-_RUN_CHANGES_PATH_RE = re.compile(r"^/api/runs/(\d+)/changes$")
+_RUN_CHANGES_PATH_RE = re.compile(r"^/api/runs/(\d{1,12})/changes$")
 _STORE_DETAIL_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})$")
-_SAFE_LOG_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# 로그 파일 화이트리스트: *.log 및 일자/용량 로테이션 파일(*.log.YYYY-MM-DD, *.log.YYYY-MM-DD.N, *.log.N)만 허용
+_SAFE_LOG_FILENAME_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.log(?:\.\d{4}-\d{2}-\d{2}(?:\.\d{1,4})?|\.\d{1,4})?$"
+)
+_MAX_SQLITE_INT = (1 << 63) - 1
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -42,6 +46,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
     """내부 전용 포트에서 대시보드 UI 및 관리 API를 제공하는 스레드 안전 HTTP 서버."""
 
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
 
     def __init__(
         self,
@@ -70,6 +76,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     server: AdminHTTPServer  # type: ignore[assignment]
     protocol_version = "HTTP/1.1"
+    timeout = 15.0
+
+    def version_string(self) -> str:
+        return "jeonnam-edumap-admin"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
@@ -134,6 +144,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self._send_common_security_headers()
         if extra_headers:
             for k, v in extra_headers:
@@ -201,14 +213,20 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
     def _query_opt_int(
         params: dict[str, list[str]],
         name: str,
+        *,
+        minimum: int = 1,
+        maximum: int = _MAX_SQLITE_INT,
     ) -> Optional[int]:
         vals = params.get(name)
         if not vals or not vals[0].strip():
             return None
         try:
-            return int(vals[0].strip())
+            val = int(vals[0].strip())
         except ValueError:
             return None
+        if val < minimum or val > maximum:
+            return None
+        return val
 
     @staticmethod
     def _query_str(params: dict[str, list[str]], name: str) -> Optional[str]:
@@ -262,6 +280,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             # 2. 이하 모든 경로는 세션 인증 필수
             session = self._current_session()
             if session is None:
+                if method == "POST":
+                    self.close_connection = True
                 if path.startswith("/api/"):
                     self._send_json(
                         HTTPStatus.UNAUTHORIZED,
@@ -275,6 +295,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             if method == "POST":
                 csrf_header = self.headers.get("X-CSRF-Token")
                 if not self.server.authenticator.sessions.verify_csrf(session, csrf_header):
+                    self.close_connection = True
                     self._send_json(
                         HTTPStatus.FORBIDDEN,
                         {"error": "invalid_csrf", "message": "보안 토큰(CSRF)이 유효하지 않습니다."},
@@ -426,6 +447,17 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
 
     def _handle_login(self) -> None:
+        # 크로스-사이트 simple form POST(enctype="text/plain")로 인한 IP 잠금(Self-DoS) 차단
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            # 요청 바디를 소비하지 않고 조기 응답하므로 HTTP/1.1 Keep-Alive 스트림 오염 방지
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"error": "unsupported_media_type", "message": "Content-Type은 application/json이어야 합니다."},
+            )
+            return
+
         body = self._read_json_body()
         if body is None:
             self._send_json(
@@ -567,12 +599,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         files: list[dict] = []
         if log_dir.is_dir():
             for entry in log_dir.iterdir():
-                if not entry.is_file():
-                    continue
-                if not _SAFE_LOG_FILENAME_RE.match(entry.name):
+                resolved = self._resolve_safe_log_file(entry.name)
+                if resolved is None:
                     continue
                 try:
-                    st = entry.stat()
+                    st = resolved.stat()
                 except OSError:
                     continue
                 is_active = entry.name.endswith(".log")
@@ -609,7 +640,6 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self._send_json(
             HTTPStatus.OK,
             {
-                "logDir": str(log_dir),
                 "files": [*active_files, *rotated_files],
             },
         )
@@ -629,6 +659,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         matched_total = 0
         try:
             with target.open("r", encoding="utf-8", errors="replace") as fp:
+                st = os.fstat(fp.fileno())
                 for raw_line in fp:
                     total_lines += 1
                     line = raw_line.rstrip("\r\n")
@@ -636,11 +667,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         continue
                     matched_total += 1
                     matched.append(line)
-            st = target.stat()
         except OSError as exc:
+            logger.warning("[admin] 로그 파일 읽기 실패 (%s): %s", target.name, exc)
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": "log_read_failed", "message": str(exc)},
+                {"error": "log_read_failed", "message": "로그 파일을 읽는 중 오류가 발생했습니다."},
             )
             return
 
@@ -665,9 +696,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if target is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "log_file_not_found"})
             return
+        headers_sent = False
         try:
-            file_size = target.stat().st_size
             with target.open("rb") as fp:
+                file_size = os.fstat(fp.fileno()).st_size
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(file_size))
@@ -677,6 +709,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     f'attachment; filename="{target.name}"',
                 )
                 self.end_headers()
-                shutil.copyfileobj(fp, self.wfile, length=65536)
+                headers_sent = True
+
+                # 활성 로그에 추가 쓰기가 발생해도 Content-Length를 초과 전송하지 않도록 정확히 file_size까지만 복사
+                remaining = file_size
+                while remaining > 0:
+                    chunk = fp.read(min(65536, remaining))
+                    if not chunk:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
         except OSError as exc:
+            if headers_sent:
+                self.close_connection = True
             logger.warning("[admin] 로그 다운로드 실패 (%s): %s", target.name, exc)

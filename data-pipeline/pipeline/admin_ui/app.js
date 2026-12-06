@@ -163,19 +163,74 @@
     return resp;
   }
 
+  async function apiJson(url, options = {}) {
+    const resp = await apiFetch(url, options);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.message || `요청 처리에 실패했습니다 (HTTP ${resp.status}).`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  async function downloadWithAuth(url, fallbackFilename) {
+    try {
+      const resp = await apiFetch(url);
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        showToast(errData.message || `다운로드에 실패했습니다 (HTTP ${resp.status}).`, true);
+        return;
+      }
+      const disp = resp.headers.get("Content-Disposition") || "";
+      const match = disp.match(/filename="([^"]+)"/i);
+      const filename = match ? match[1] : fallbackFilename;
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      showToast("파일 다운로드 중 통신 오류가 발생했습니다.", true);
+    }
+  }
+
+  const reqSeq = {
+    runs: 0,
+    runChanges: 0,
+    stores: 0,
+    failures: 0,
+    logFiles: 0,
+    logContent: 0,
+  };
+
   function buildMapLinks(item) {
     const name = item.name || "";
     const sigungu = item.sigungu || "";
     const keyword = sigungu && sigungu !== "전남 외" ? `${sigungu} ${name}` : name;
-    const hasCoords = item.latitude !== null && item.latitude !== undefined && item.longitude !== null && item.longitude !== undefined;
+    const lat = Number(item.latitude);
+    const lng = Number(item.longitude);
+    const hasCoords =
+      item.latitude !== null &&
+      item.latitude !== undefined &&
+      item.longitude !== null &&
+      item.longitude !== undefined &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng);
 
     const kakaoUrl = hasCoords
-      ? `https://map.kakao.com/link/map/${encodeURIComponent(name)},${item.latitude},${item.longitude}`
+      ? `https://map.kakao.com/link/map/${encodeURIComponent(name)},${lat},${lng}`
       : `https://map.kakao.com/link/search/${encodeURIComponent(keyword)}`;
 
     return `
       <div class="map-links" onclick="event.stopPropagation()">
-        <a class="map-btn map-btn-kakao" href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
+        <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
       </div>
     `;
   }
@@ -265,118 +320,130 @@
   let filtersPopulated = false;
 
   async function loadOverview() {
-    const resp = await apiFetch("/api/overview");
-    const data = await resp.json();
-    state.overview = data;
-    state.csrfToken = data.user?.csrfToken || "";
+    let nextPollMs = 30000;
+    try {
+      const data = await apiJson("/api/overview");
+      state.overview = data;
+      state.csrfToken = data.user?.csrfToken || "";
 
-    document.getElementById("user-chip").textContent = data.user?.username || "admin";
-    const bm = data.buildMeta || {};
-    document.getElementById("build-meta-text").textContent =
-      `v${bm.version || "dev"} · commit ${bm.gitCommit || "-"} · build #${bm.buildNumber || "-"}`;
+      document.getElementById("user-chip").textContent = data.user?.username || "admin";
+      const bm = data.buildMeta || {};
+      document.getElementById("build-meta-text").textContent =
+        `v${bm.version || "dev"} · commit ${bm.gitCommit || "-"} · build #${bm.buildNumber || "-"}`;
 
-    // 서버 상태 배지
-    const pill = document.getElementById("server-status-pill");
-    const statusLabel = document.getElementById("server-status-label");
-    pill.className = "status-pill";
-    if (data.serverStatus === "running") {
-      pill.classList.add("status-running");
-      statusLabel.textContent = "수집 중";
-    } else if (data.serverStatus === "error") {
-      pill.classList.add("status-error");
-      statusLabel.textContent = "오류";
-    } else if (data.serverStatus === "ok") {
-      pill.classList.add("status-ok");
-      statusLabel.textContent = "정상";
-    } else {
-      pill.classList.add("status-idle");
-      statusLabel.textContent = "대기";
-    }
-
-    // 즉시 수집 버튼 상태
-    const triggerBtn = document.getElementById("btn-trigger-sync");
-    const inProgress = Boolean(data.sync?.syncInProgress);
-    triggerBtn.disabled = !data.canTriggerSync || inProgress;
-    triggerBtn.textContent = inProgress ? "수집 진행 중..." : "지금 즉시 수집 실행";
-
-    // KPI 1: 이전 수집
-    const latestRun = data.history?.latestRun;
-    const lastSyncAt = latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt;
-    document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
-    if (latestRun) {
-      if (latestRun.status === "failed") {
-        document.getElementById("kpi-last-sync-sub").textContent =
-          `실패 (${latestRun.errorType || "Error"}): ${(latestRun.errorMessage || "").slice(0, 48)}`;
-      } else if (latestRun.status === "running") {
-        document.getElementById("kpi-last-sync-sub").textContent = "현재 백그라운드 수집 진행 중";
+      // 서버 상태 배지
+      const pill = document.getElementById("server-status-pill");
+      const statusLabel = document.getElementById("server-status-label");
+      pill.className = "status-pill";
+      if (data.serverStatus === "running") {
+        pill.classList.add("status-running");
+        statusLabel.textContent = "수집 중";
+      } else if (data.serverStatus === "error") {
+        pill.classList.add("status-error");
+        statusLabel.textContent = "오류";
+      } else if (data.serverStatus === "ok") {
+        pill.classList.add("status-ok");
+        statusLabel.textContent = "정상";
       } else {
-        document.getElementById("kpi-last-sync-sub").textContent =
-          `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;
+        pill.classList.add("status-idle");
+        statusLabel.textContent = "대기";
       }
-    } else {
-      document.getElementById("kpi-last-sync-sub").textContent = "아직 수집 이력이 없습니다.";
-    }
 
-    // KPI 2: 다음 수집 예정
-    const nextAt = data.sync?.nextSyncAt;
-    document.getElementById("kpi-next-sync").textContent = nextAt ? fmtDateTime(nextAt) : (inProgress ? "수집 진행 중" : "-");
-    const rem = fmtRemaining(nextAt);
-    const intervalH = data.sync?.intervalHours || 168;
-    document.getElementById("kpi-next-sync-sub").textContent =
-      rem ? `${rem} (주기 ${intervalH}시간)` : `정기 주기 ${intervalH}시간`;
+      // 즉시 수집 버튼 상태
+      const triggerBtn = document.getElementById("btn-trigger-sync");
+      const inProgress = Boolean(data.sync?.syncInProgress);
+      triggerBtn.disabled = !data.canTriggerSync || inProgress;
+      triggerBtn.textContent = inProgress ? "수집 진행 중..." : "지금 즉시 수집 실행";
 
-    // KPI 3: 누적 사용처
-    const hist = data.history || {};
-    document.getElementById("kpi-stores-total").textContent = `${fmtNum(hist.totalMasterCount)}건`;
-    document.getElementById("kpi-stores-sub").textContent =
-      `등록 ${fmtNum(hist.activeStoreCount)}건 · 삭제 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
-
-    // KPI 4: 지오코딩 현황
-    const rate = Number(hist.geocodeSuccessRate || 0);
-    const failCount = Number(hist.activeUngeocodedCount || 0);
-    document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
-    document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
-    document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
-    document.getElementById("kpi-geo-sub").textContent =
-      `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}`;
-    const latestCompleted = hist.latestCompletedRun;
-    document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
-      ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
-      : "최근 수집 이력 없음";
-
-    const failBadge = document.getElementById("tab-badge-failures");
-    if (failCount > 0) {
-      failBadge.textContent = fmtNum(failCount);
-      failBadge.classList.remove("hidden");
-    } else {
-      failBadge.classList.add("hidden");
-    }
-
-    if (!filtersPopulated) {
-      populateFilterOptions(data);
-      filtersPopulated = true;
-    }
-
-    // 폴링 주기 동적 조정 (수집 중 5초, 평상시 30초)
-    const finishedJustNow = state.wasSyncInProgress && !inProgress;
-    state.wasSyncInProgress = inProgress;
-
-    if (finishedJustNow) {
-      if (data.serverStatus === "error") {
-        showToast("데이터 수집 중 오류가 발생했습니다. 수집 이력 또는 에러 로그를 확인하세요.", true);
+      // KPI 1: 이전 수집
+      const latestRun = data.history?.latestRun;
+      const lastSyncAt = latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt;
+      document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
+      if (latestRun) {
+        if (latestRun.status === "failed") {
+          document.getElementById("kpi-last-sync-sub").textContent =
+            `실패 (${latestRun.errorType || "Error"}): ${(latestRun.errorMessage || "").slice(0, 48)}`;
+        } else if (latestRun.status === "running") {
+          document.getElementById("kpi-last-sync-sub").textContent = "현재 백그라운드 수집 진행 중";
+        } else {
+          document.getElementById("kpi-last-sync-sub").textContent =
+            `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;
+        }
       } else {
-        showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
+        document.getElementById("kpi-last-sync-sub").textContent = "아직 수집 이력이 없습니다.";
       }
-      if (state.activeTab === "runs") loadRuns();
-      else if (state.activeTab === "stores") loadStores();
-      else if (state.activeTab === "failures") loadFailures();
-      else if (state.activeTab === "logs") loadLogFiles(state.selectedLogFile);
-    }
 
-    clearTimeout(state.pollTimer);
-    state.pollTimer = setTimeout(() => {
-      loadOverview().catch(() => {});
-    }, inProgress ? 5000 : 30000);
+      // KPI 2: 다음 수집 예정
+      const nextAt = data.sync?.nextSyncAt;
+      document.getElementById("kpi-next-sync").textContent = nextAt ? fmtDateTime(nextAt) : (inProgress ? "수집 진행 중" : "-");
+      const rem = fmtRemaining(nextAt);
+      const intervalH = data.sync?.intervalHours || 168;
+      document.getElementById("kpi-next-sync-sub").textContent =
+        rem ? `${rem} (주기 ${intervalH}시간)` : `정기 주기 ${intervalH}시간`;
+
+      // KPI 3: 누적 사용처
+      const hist = data.history || {};
+      document.getElementById("kpi-stores-total").textContent = `${fmtNum(hist.totalMasterCount)}건`;
+      document.getElementById("kpi-stores-sub").textContent =
+        `등록 ${fmtNum(hist.activeStoreCount)}건 · 삭제 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
+
+      // KPI 4: 지오코딩 현황
+      const rate = Number(hist.geocodeSuccessRate || 0);
+      const failCount = Number(hist.activeUngeocodedCount || 0);
+      document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
+      document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
+      document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
+      document.getElementById("kpi-geo-sub").textContent =
+        `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}`;
+      const latestCompleted = hist.latestCompletedRun;
+      document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
+        ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
+        : "최근 수집 이력 없음";
+
+      const failBadge = document.getElementById("tab-badge-failures");
+      if (failCount > 0) {
+        failBadge.textContent = fmtNum(failCount);
+        failBadge.classList.remove("hidden");
+      } else {
+        failBadge.classList.add("hidden");
+      }
+
+      if (!filtersPopulated) {
+        populateFilterOptions(data);
+        filtersPopulated = true;
+      }
+
+      // 폴링 주기 동적 조정 (수집 중 5초, 평상시 30초)
+      const finishedJustNow = state.wasSyncInProgress && !inProgress;
+      state.wasSyncInProgress = inProgress;
+      nextPollMs = inProgress ? 5000 : 30000;
+
+      if (finishedJustNow) {
+        if (data.serverStatus === "error") {
+          showToast("데이터 수집 중 오류가 발생했습니다. 수집 이력 또는 에러 로그를 확인하세요.", true);
+        } else {
+          showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
+        }
+        if (state.activeTab === "runs") loadRuns();
+        else if (state.activeTab === "stores") loadStores();
+        else if (state.activeTab === "failures") loadFailures();
+        else if (state.activeTab === "logs") loadLogFiles(state.selectedLogFile);
+      }
+    } catch (err) {
+      if (err && err.message === "unauthorized") {
+        clearTimeout(state.pollTimer);
+        return;
+      }
+      nextPollMs = 30000;
+      if (!state.overview) {
+        showToast(err?.message || "서버 상태를 불러오지 못했습니다. 잠시 후 자동 재시도합니다.", true);
+      }
+    } finally {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = setTimeout(() => {
+        loadOverview().catch(() => {});
+      }, nextPollMs);
+    }
   }
 
   function populateFilterOptions(data) {
@@ -414,8 +481,19 @@
   // 화면 1: 수집 이력
   // ------------------------------------------------------------------
   async function loadRuns() {
-    const resp = await apiFetch(`/api/runs?page=${state.runsPage}&page_size=25`);
-    const data = await resp.json();
+    const mySeq = ++reqSeq.runs;
+    let data;
+    try {
+      data = await apiJson(`/api/runs?page=${state.runsPage}&page_size=25`);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.runs) return;
+      document.getElementById("runs-list").innerHTML =
+        `<div class="empty-state">수집 이력을 불러오지 못했습니다.</div>`;
+      showToast(err?.message || "수집 이력 조회 중 오류가 발생했습니다.", true);
+      return;
+    }
+    if (mySeq !== reqSeq.runs) return;
     state.runsItems = data.items || [];
     document.getElementById("runs-total-count").textContent = `${fmtNum(data.total)}회`;
 
@@ -484,9 +562,24 @@
     await loadSelectedRunChanges();
   }
 
+  function ensureFailureRunOption(run) {
+    const sel = document.getElementById("failures-filter-run");
+    const val = String(run.id);
+    if (!Array.from(sel.options).some((opt) => opt.value === val)) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = `#${run.id} · ${fmtDateTime(run.startedAt)} (실패 ${fmtNum(run.geocodeFailedCount)}건)`;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+  }
+
   function syncFailureRunOptions(runs) {
     const sel = document.getElementById("failures-filter-run");
     const prevVal = state.failuresRunId;
+    const prevOption = prevVal
+      ? Array.from(sel.options).find((opt) => opt.value === prevVal)
+      : null;
     sel.innerHTML = `<option value="">수집 회차: 최신 회차 (최종 목록)</option>`;
     runs
       .filter((r) => r.status === "success" || r.status === "no_change")
@@ -496,11 +589,15 @@
         opt.textContent = `#${r.id} · ${fmtDateTime(r.startedAt)} (실패 ${fmtNum(r.geocodeFailedCount)}건)`;
         sel.appendChild(opt);
       });
+    if (prevVal && !Array.from(sel.options).some((opt) => opt.value === prevVal) && prevOption) {
+      sel.appendChild(prevOption.cloneNode(true));
+    }
     sel.value = prevVal;
   }
 
   async function loadSelectedRunChanges() {
     if (!state.selectedRunId) return;
+    const mySeq = ++reqSeq.runChanges;
     const qs = new URLSearchParams({
       page: String(state.runChangesPage),
       page_size: String(state.pageSize),
@@ -508,8 +605,18 @@
     if (state.runChangeType) qs.set("change_type", state.runChangeType);
     if (state.runChangeSearch) qs.set("q", state.runChangeSearch);
 
-    const resp = await apiFetch(`/api/runs/${state.selectedRunId}/changes?${qs.toString()}`);
-    const data = await resp.json();
+    let data;
+    try {
+      data = await apiJson(`/api/runs/${state.selectedRunId}/changes?${qs.toString()}`);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.runChanges) return;
+      document.getElementById("run-changes-tbody").innerHTML =
+        `<tr><td colspan="5" class="empty-cell">변동 사용처 목록을 불러오지 못했습니다.</td></tr>`;
+      showToast(err?.message || "회차 상세 조회 중 오류가 발생했습니다.", true);
+      return;
+    }
+    if (mySeq !== reqSeq.runChanges) return;
     const run = data.run;
     const counts = data.changeCounts || { added: 0, updated: 0, removed: 0 };
 
@@ -524,7 +631,7 @@
       document.getElementById("btn-jump-run-failures").addEventListener("click", () => {
         state.failuresRunId = String(run.id);
         state.failuresPage = 1;
-        document.getElementById("failures-filter-run").value = String(run.id);
+        ensureFailureRunOption(run);
         switchTab("failures");
       });
     } else {
@@ -594,6 +701,7 @@
   // 화면 2: 누적 전체 사용처 (삭제 포함)
   // ------------------------------------------------------------------
   async function loadStores() {
+    const mySeq = ++reqSeq.stores;
     const qs = new URLSearchParams({
       page: String(state.storesPage),
       page_size: String(state.pageSize),
@@ -610,8 +718,18 @@
     if (category) qs.set("category", category);
     if (geo) qs.set("geocode_status", geo);
 
-    const resp = await apiFetch(`/api/stores?${qs.toString()}`);
-    const data = await resp.json();
+    let data;
+    try {
+      data = await apiJson(`/api/stores?${qs.toString()}`);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.stores) return;
+      document.getElementById("stores-tbody").innerHTML =
+        `<tr><td colspan="6" class="empty-cell">사용처 목록을 불러오지 못했습니다.</td></tr>`;
+      showToast(err?.message || "사용처 목록 조회 중 오류가 발생했습니다.", true);
+      return;
+    }
+    if (mySeq !== reqSeq.stores) return;
 
     document.getElementById("stores-total-label").textContent = `검색 결과 ${fmtNum(data.total)}건`;
     const tbody = document.getElementById("stores-tbody");
@@ -684,9 +802,20 @@
   }
 
   async function loadFailures() {
+    const mySeq = ++reqSeq.failures;
     const qs = buildFailureQueryParams(true);
-    const resp = await apiFetch(`/api/geocode-failures?${qs.toString()}`);
-    const data = await resp.json();
+    let data;
+    try {
+      data = await apiJson(`/api/geocode-failures?${qs.toString()}`);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.failures) return;
+      document.getElementById("failures-tbody").innerHTML =
+        `<tr><td colspan="5" class="empty-cell">지오코딩 실패 목록을 불러오지 못했습니다.</td></tr>`;
+      showToast(err?.message || "지오코딩 실패 조회 중 오류가 발생했습니다.", true);
+      return;
+    }
+    if (mySeq !== reqSeq.failures) return;
 
     const sub = document.getElementById("failures-subtitle");
     const latestBtn = document.getElementById("btn-failures-latest");
@@ -787,8 +916,19 @@
   // 화면 4: 서버 로그 뷰어
   // ------------------------------------------------------------------
   async function loadLogFiles(preferredFile = null) {
-    const resp = await apiFetch("/api/logs");
-    const data = await resp.json();
+    const mySeq = ++reqSeq.logFiles;
+    let data;
+    try {
+      data = await apiJson("/api/logs");
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.logFiles) return;
+      document.getElementById("log-files-list").innerHTML =
+        `<div class="empty-state">로그 파일 목록을 불러오지 못했습니다.</div>`;
+      showToast(err?.message || "로그 목록 조회 중 오류가 발생했습니다.", true);
+      return;
+    }
+    if (mySeq !== reqSeq.logFiles) return;
     state.logFiles = data.files || [];
 
     const listEl = document.getElementById("log-files-list");
@@ -842,17 +982,22 @@
 
   async function loadLogContent() {
     if (!state.selectedLogFile) return;
+    const mySeq = ++reqSeq.logContent;
     const lines = document.getElementById("log-lines-select").value;
     const q = document.getElementById("log-search").value.trim();
     const qs = new URLSearchParams({ file: state.selectedLogFile, lines });
     if (q) qs.set("q", q);
 
-    const resp = await apiFetch(`/api/logs/content?${qs.toString()}`);
-    if (!resp.ok) {
+    let data;
+    try {
+      data = await apiJson(`/api/logs/content?${qs.toString()}`);
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (mySeq !== reqSeq.logContent) return;
       document.getElementById("log-content-box").textContent = "로그 파일을 읽지 못했습니다.";
       return;
     }
-    const data = await resp.json();
+    if (mySeq !== reqSeq.logContent) return;
 
     document.getElementById("selected-log-title").textContent = data.file;
     document.getElementById("selected-log-meta").textContent =
@@ -901,13 +1046,21 @@
     document.getElementById("drawer-subtitle").textContent = storeId;
     body.innerHTML = `<div class="empty-state">상세 정보를 불러오는 중입니다...</div>`;
 
-    const resp = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}`);
-    if (reqSeq !== drawerRequestSeq) return;
-    if (!resp.ok) {
-      body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
+    let data;
+    try {
+      const resp = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}`);
+      if (reqSeq !== drawerRequestSeq) return;
+      if (!resp.ok) {
+        body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
+        return;
+      }
+      data = await resp.json();
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      if (reqSeq !== drawerRequestSeq) return;
+      body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 불러오는 중 오류가 발생했습니다.</div>`;
       return;
     }
-    const data = await resp.json();
     if (reqSeq !== drawerRequestSeq) return;
     const s = data.store;
     const timeline = data.timeline || [];
@@ -1073,7 +1226,8 @@
 
     document.getElementById("server-status-pill").addEventListener("click", () => {
       if (state.overview?.serverStatus === "error") {
-        switchTab("logs", { preferredLogFile: "jeonnam-edumap-server.error.log" });
+        const appName = state.overview?.buildMeta?.appName || "jeonnam-edumap-server";
+        switchTab("logs", { preferredLogFile: `${appName}.error.log` });
       } else {
         switchTab("runs");
       }
@@ -1091,7 +1245,10 @@
     });
 
     document.getElementById("btn-trigger-sync").addEventListener("click", async () => {
+      const btn = document.getElementById("btn-trigger-sync");
+      if (btn.disabled) return;
       if (!window.confirm("지금 즉시 전체 데이터 수집을 백그라운드로 실행하시겠습니까?")) return;
+      btn.disabled = true;
       try {
         const resp = await apiFetch("/api/sync/trigger", { method: "POST" });
         const data = await resp.json().catch(() => ({}));
@@ -1100,17 +1257,28 @@
           await loadOverview();
         } else {
           showToast(data.message || "수집 실행 요청에 실패했습니다.", true);
+          btn.disabled = false;
         }
-      } catch (_err) {
-        showToast("수집 실행 요청 중 통신 오류가 발생했습니다.", true);
+      } catch (err) {
+        if (!err || err.message !== "unauthorized") {
+          showToast("수집 실행 요청 중 통신 오류가 발생했습니다.", true);
+        }
+        btn.disabled = false;
       }
     });
 
     document.getElementById("btn-logout").addEventListener("click", async () => {
       try {
-        await apiFetch("/api/auth/logout", { method: "POST" });
-      } finally {
-        window.location.href = "/login";
+        const resp = await apiFetch("/api/auth/logout", { method: "POST" });
+        if (resp.ok) {
+          window.location.href = "/login";
+        } else {
+          showToast("로그아웃 처리에 실패했습니다. 잠시 후 다시 시도하세요.", true);
+          await loadOverview();
+        }
+      } catch (err) {
+        if (err && err.message === "unauthorized") return;
+        showToast("로그아웃 요청 중 통신 오류가 발생했습니다.", true);
       }
     });
 
@@ -1179,7 +1347,7 @@
     });
     document.getElementById("btn-export-failures-csv").addEventListener("click", () => {
       const qs = buildFailureQueryParams(false);
-      window.location.href = `/api/geocode-failures/export.csv?${qs.toString()}`;
+      downloadWithAuth(`/api/geocode-failures/export.csv?${qs.toString()}`, "geocode_failures.csv");
     });
 
     // 화면 4 로그 뷰어
@@ -1189,10 +1357,13 @@
     document.getElementById("log-search").addEventListener("input", debounce(() => loadLogContent(), 280));
     document.getElementById("btn-download-log").addEventListener("click", () => {
       if (!state.selectedLogFile) return;
-      window.location.href = `/api/logs/download?file=${encodeURIComponent(state.selectedLogFile)}`;
+      downloadWithAuth(
+        `/api/logs/download?file=${encodeURIComponent(state.selectedLogFile)}`,
+        state.selectedLogFile
+      );
     });
 
-    // 페이지당 출력 개수 상단 드롭다운 연동 (3개 목록 공통 동기화)
+    // 페이지당 출력 개수 상단 드롭다운 연동 (3개 목록 공통 동기화 + 모든 탭 페이지 초기화)
     document.querySelectorAll("select[data-page-size-select]").forEach((sel) => {
       sel.addEventListener("change", () => {
         const nextSize = Number(sel.value);
@@ -1202,15 +1373,15 @@
           localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(nextSize));
         } catch (_e) {}
         syncPageSizeSelects();
+        state.runChangesPage = 1;
+        state.storesPage = 1;
+        state.failuresPage = 1;
         const target = sel.getAttribute("data-page-size-select");
         if (target === "runs") {
-          state.runChangesPage = 1;
           loadSelectedRunChanges();
         } else if (target === "stores") {
-          state.storesPage = 1;
           loadStores();
         } else if (target === "failures") {
-          state.failuresPage = 1;
           loadFailures();
         }
       });

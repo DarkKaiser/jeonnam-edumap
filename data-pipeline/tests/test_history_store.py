@@ -360,3 +360,79 @@ def test_store_detail_hides_stale_geocode_failure_after_success(tmp_path: Path):
     assert detail_ok is not None
     assert detail_ok["store"]["geocodeStatus"] == "geocoded"
     assert detail_ok["latestGeocodeFailure"] is None
+
+
+def test_history_store_prunes_old_runs_and_sanitizes_csv_formula_injection(tmp_path: Path):
+    """보존 정책(max_failure_runs/max_history_runs) 정리 및 CSV 수식 인젝션 방어를 검증한다."""
+    store = HistoryStore(
+        tmp_path / "history.db",
+        max_history_runs=3,
+        max_failure_runs=2,
+    )
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    formula_store = _store(
+        "sf1",
+        "=HYPERLINK(\"http://evil\",\"악성상호\")",
+        sigungu="목포시",
+        address="+CMD|' /C calc'!A0",
+        lat=None,
+        lng=None,
+    )
+    for i in range(4):
+        rid = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=i))
+        store.complete_run(
+            rid,
+            changed=(i == 0),
+            version=f"v{i}",
+            total_count=1,
+            added_count=1 if i == 0 else 0,
+            updated_count=0,
+            removed_count=0,
+            geocoded_count=0,
+            ungeocoded_count=1,
+            elapsed_seconds=1.0,
+            geocode_stats=GeocodeStats(
+                total=1,
+                cache_hits=0,
+                api_calls=1,
+                succeeded=0,
+                failed=1,
+                failures=(
+                    GeocodeFailureRecord(
+                        store_id="sf1",
+                        source_seq_no=1,
+                        sigungu="목포시",
+                        name=formula_store.name,
+                        category="EDUCATION",
+                        address=formula_store.address,
+                        reason_code=FAIL_REASON_NO_RESULT,
+                        reason_detail="-검색 결과 없음",
+                        attempted_queries=("@stage1:test",),
+                    ),
+                ),
+                store_results={
+                    "sf1": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT)
+                },
+            ),
+            merged_stores=[formula_store],
+            added_ids={"sf1"} if i == 0 else set(),
+            updated_ids=set(),
+            removed_stores=[],
+            finished_at=t0 + timedelta(days=i, seconds=1),
+        )
+
+    # 최근 3회차만 유지(max_history_runs=3)
+    runs = store.list_runs()["items"]
+    assert len(runs) == 3
+    kept_run_ids = [r["id"] for r in runs]
+    # 실패 상세는 최근 2회차만 유지(max_failure_runs=2)
+    assert store.list_geocode_failures(run_id=kept_run_ids[0])["total"] == 1
+    assert store.list_geocode_failures(run_id=kept_run_ids[1])["total"] == 1
+    assert store.list_geocode_failures(run_id=kept_run_ids[2])["total"] == 0
+
+    # CSV 수식 인젝션 방어(' 접두사 확인)
+    _, csv_text = store.export_geocode_failures_csv()
+    assert "'=HYPERLINK" in csv_text
+    assert "'+CMD" in csv_text
+    assert "'-검색 결과 없음" in csv_text
+    assert "'@stage1:test" in csv_text

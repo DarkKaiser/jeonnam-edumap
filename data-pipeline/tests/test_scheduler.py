@@ -483,3 +483,68 @@ def test_execute_sync_records_to_history_store_for_changed_unchanged_and_failed(
     assert len(runs) == 3
     assert [r["status"] for r in runs] == ["failed", "no_change", "success"]
     assert [r["triggerSource"] for r in runs] == ["cli", "admin", "scheduler"]
+
+
+def test_scheduler_backoff_process_lock_and_notifier_error_isolation(tmp_path: Path):
+    """실패 시 지수 백오프, 프로세스 락 중복 차단, 알림 예외 시 성공 회차 보호를 검증한다."""
+    from pipeline.scheduler import SyncAlreadyRunningError, SyncProcessLock
+
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+
+    # 1. 프로세스 락 중복 획득 차단
+    lock_path = tmp_path / ".sync.lock"
+    lock1 = SyncProcessLock(lock_path)
+    lock2 = SyncProcessLock(lock_path)
+    with lock1:
+        with pytest.raises(SyncAlreadyRunningError):
+            lock2.acquire()
+    # 해제 후 재획득 가능
+    with lock2:
+        pass
+
+    # 2. 알림 발송에서 예외가 발생해도 이미 배포된 회차는 success 유지
+    class BrokenNotifier(BaseNotifier):
+        def notify(self, message: str) -> bool:
+            raise RuntimeError("알림 서버 장애")
+
+        def notify_error(self, message: str) -> bool:
+            raise RuntimeError("알림 서버 장애")
+
+    fetcher = FakeFetcher([[RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동")]])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+    outcome = execute_sync(
+        fetcher,
+        geocoder,
+        public_dir,
+        notifier=BrokenNotifier(),
+        history_store=history,
+    )
+    assert outcome.changed is True
+    assert history.list_runs()["items"][0]["status"] == "success"
+
+    # 3. 스케줄러 실패 시 지수 백오프 계산 (빈 번들 10분->20분, 기존 번들 1시간->2시간)
+    empty_dir = tmp_path / "empty_public"
+    sched_empty = BackgroundSyncScheduler(
+        sync_fn=lambda: outcome,
+        state=SyncState(empty_dir),
+        public_dir=empty_dir,
+        interval_hours=168.0,
+    )
+    assert sched_empty._compute_next_wait_seconds(None) == 600.0
+    assert sched_empty._compute_next_wait_seconds(None) == 1200.0
+    assert sched_empty._compute_next_wait_seconds(outcome) == 168.0 * 3600.0
+
+    sched_existing = BackgroundSyncScheduler(
+        sync_fn=lambda: outcome,
+        state=SyncState(public_dir),
+        public_dir=public_dir,
+        interval_hours=168.0,
+    )
+    assert sched_existing._compute_next_wait_seconds(None) == 3600.0
+    assert sched_existing._compute_next_wait_seconds(None) == 7200.0

@@ -184,3 +184,55 @@ def test_fetch_full_with_categories_does_not_collide_on_row_numbers():
     assert by_name["광양스포츠"].official_category_label == "체육용품"
     # 임의 레코드의 source_seq_no를 125로 강제 변조하지 않아야 함
     assert max(r.source_seq_no for r in records) == 2
+
+
+def test_fetch_all_pages_does_not_stop_early_when_total_pages_remains():
+    """1페이지에서 파싱 건수가 list_co(50)보다 적어도 total_pages가 남아 있으면 2페이지까지 수집한다."""
+    page1_html = """
+    <html><body>
+      <div>총 60건 (1/2 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>공지</td><td>여수</td><td>안내행</td><td>기타</td><td>여수시 중앙로 0</td></tr>
+          <tr><td>1</td><td>여수</td><td>여수서점1</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    page2_html = """
+    <html><body>
+      <div>총 60건 (2/2 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>2</td><td>목포</td><td>목포서점2</td><td>서점</td><td>목포시 중앙로 2</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.status_code = 200
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.pages_called: list[str] = []
+
+        def post(self, url, data=None, timeout=None):
+            curr = str(data.get("currPage", "1"))
+            self.pages_called.append(curr)
+            return FakeResp(page1_html if curr == "1" else page2_html)
+
+    sess = FakeSession()
+    fetcher = JgeFetcher(list_co=50, delay_seconds=0.0, session=sess)  # type: ignore[arg-type]
+    records = fetcher.fetch_all_pages()
+    assert sess.pages_called == ["1", "2"]
+    assert [r.name for r in records] == ["여수서점1", "목포서점2"]
