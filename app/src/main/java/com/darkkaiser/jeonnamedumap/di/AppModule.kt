@@ -43,7 +43,7 @@ object AppModule {
             context,
             AppDatabase::class.java,
             "jeonnam_edumap.db",
-        ).fallbackToDestructiveMigration().build()
+        ).fallbackToDestructiveMigration(dropAllTables = true).build()
     }
 
     @Provides

@@ -35,7 +35,7 @@ interface SeedJsonProvider {
 }
 
 class AssetSeedJsonProvider @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) : SeedJsonProvider {
     override suspend fun readSeedJson(): String = withContext(Dispatchers.IO) {
         context.assets.open("seed_stores.json").bufferedReader(Charsets.UTF_8).use { it.readText() }

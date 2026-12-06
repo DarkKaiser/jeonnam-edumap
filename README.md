@@ -8,7 +8,7 @@
 
 | 디렉토리 | 설명 |
 | --- | --- |
-| `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamedumap`, Kotlin 2.1 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 35`) |
+| `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamedumap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 35`) |
 | `data-pipeline/` | 라즈베리파이 단일 Docker 컨테이너 데이터 서버 (`darkkaiser/jeonnam-edumap-server`, Python 3.12 + 정적 번들 서빙 `:18080` + 내부 전용 관리자 웹 대시보드 `:18081` + SQLite 이력 DB + Jenkins CI/CD + `notify-server` 알림) |
 | `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-edumap-secrets`, 안드로이드 로컬 키 및 데이터 서버 운영/개발 `.env` 관리) |
 
