@@ -7,6 +7,7 @@ __all__ = [
     "geocoder",
     "builder",
     "notifier",
+    "logging_config",
     "scheduler",
     "server",
 ]

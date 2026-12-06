@@ -38,6 +38,7 @@ class SyncRunOutcome:
     elapsed_seconds: float
     geocode_stats: GeocodeStats
     removed_count: int = 0
+    updated_count: int = 0
 
 
 class SyncState:
@@ -156,6 +157,16 @@ def execute_sync(
     existing_stores = load_existing_stores(public_dir) if existing_manifest else []
     is_initial = existing_manifest is None
     mode = "initial" if is_initial else "full"
+    existing_version = (
+        str(existing_manifest.get("version", "")) if existing_manifest else "none"
+    )
+
+    logger.info(
+        "데이터 수집 시작 (모드=%s, 기존건수=%d, 기존버전=%s)",
+        _mode_label(mode),
+        len(existing_stores),
+        existing_version or "none",
+    )
 
     try:
         raw_records = fetcher.fetch_full_with_categories(
@@ -211,22 +222,41 @@ def execute_sync(
             and _stores_fingerprint(merged_stores) == _stores_fingerprint(existing_stores)
         ):
             elapsed = time.monotonic() - started_at
+            kept_version = str(existing_manifest.get("version", ""))
+            kept_total = int(existing_manifest.get("totalCount", prev_total))
+            kept_ungeocoded = int(existing_manifest.get("ungeocodedCount", 0))
             logger.info(
-                "정기 전체 재동기화 결과 데이터 변동이 없어 기존 번들을 유지합니다 (total=%d).",
-                prev_total,
+                "데이터 수집 종료 - 변동 없음 (모드=%s, 신규=+0, 삭제=-0, 수정=0, 증감=0, 전체=%d, 위치확인=%d, 미확인=%d, 캐시적중=%d, API호출=%d, 지오코딩실패=%d, 버전=%s, 소요=%.1f초)",
+                _mode_label(mode),
+                kept_total,
+                prev_geocoded,
+                kept_ungeocoded,
+                geocode_stats.cache_hits,
+                geocode_stats.api_calls,
+                geocode_stats.failed,
+                kept_version,
+                elapsed,
             )
             return SyncRunOutcome(
                 mode=mode,
                 changed=False,
                 added_count=0,
-                total_count=int(existing_manifest.get("totalCount", prev_total)),
+                total_count=kept_total,
                 geocoded_count=prev_geocoded,
-                ungeocoded_count=int(existing_manifest.get("ungeocodedCount", 0)),
-                version=str(existing_manifest.get("version", "")),
+                ungeocoded_count=kept_ungeocoded,
+                version=kept_version,
                 elapsed_seconds=elapsed,
                 geocode_stats=geocode_stats,
                 removed_count=0,
+                updated_count=0,
             )
+
+        updated_count = sum(
+            1
+            for s in merged_stores
+            if s.id in prev_by_id
+            and _stores_fingerprint([s]) != _stores_fingerprint([prev_by_id[s.id]])
+        )
 
         artifact: BuildArtifact = build_atomic_bundle(
             merged_stores,
@@ -247,25 +277,41 @@ def execute_sync(
             elapsed_seconds=elapsed,
             geocode_stats=geocode_stats,
             removed_count=removed_count,
+            updated_count=updated_count,
         )
+        delta = outcome.total_count - prev_total
+        delta_str = f"+{delta}" if delta >= 0 else str(delta)
         logger.info(
-            "데이터 동기화 완료 (모드=%s, 신규=+%d, 삭제=-%d, 전체=%d, 위치확인=%d, 미확인=%d, API호출=%d, 버전=%s, 소요=%.1f초)",
+            "데이터 수집 종료 - 번들 갱신 완료 (모드=%s, 신규=+%d, 삭제=-%d, 수정=%d, 증감=%s, 전체=%d, 위치확인=%d, 미확인=%d, 캐시적중=%d, API호출=%d, 지오코딩실패=%d, 버전=%s, 소요=%.1f초)",
             _mode_label(mode),
             outcome.added_count,
             outcome.removed_count,
+            outcome.updated_count,
+            delta_str,
             outcome.total_count,
             outcome.geocoded_count,
             outcome.ungeocoded_count,
+            geocode_stats.cache_hits,
             geocode_stats.api_calls,
+            geocode_stats.failed,
             outcome.version,
             elapsed,
         )
 
-        # 지오코딩 실패율 임계치 초과 시 경고(오류) 알림
+        # 지오코딩 실패율 임계치 초과 시 경고(오류) 로그 및 알림
         if (
             geocode_stats.total > 0
             and geocode_stats.fail_rate > geocode_fail_rate_threshold
         ):
+            logger.error(
+                "지오코딩 실패율 임계치 초과 (모드=%s, 실패율=%.1f%%, 임계치=%.1f%%, 실패=%d/%d, 버전=%s)",
+                _mode_label(mode),
+                geocode_stats.fail_rate * 100,
+                geocode_fail_rate_threshold * 100,
+                geocode_stats.failed,
+                geocode_stats.total,
+                outcome.version,
+            )
             warn_msg = (
                 f"[전남학생교육수당 지오코딩 실패율 경고]\n"
                 f"모드: {_mode_label(mode)}\n"
@@ -277,14 +323,6 @@ def execute_sync(
 
         # 실제 번들이 갱신(changed=True)되었으면 갱신 요약 알림 발송
         if notify_on_success:
-            delta = outcome.total_count - prev_total
-            delta_str = f"+{delta}" if delta >= 0 else str(delta)
-            updated_count = sum(
-                1
-                for s in merged_stores
-                if s.id in prev_by_id
-                and _stores_fingerprint([s]) != _stores_fingerprint([prev_by_id[s.id]])
-            )
             if removed_count > 0:
                 change_detail = (
                     f"신규 +{added_count}건 / 삭제 -{removed_count}건 / 증감 {delta_str}건"
@@ -311,7 +349,13 @@ def execute_sync(
             f"오류: {type(exc).__name__}: {exc}\n"
             f"소요: {elapsed:.1f}초"
         )
-        logger.exception("데이터 동기화 실패: %s", exc)
+        logger.exception(
+            "데이터 수집 실패 (모드=%s, 소요=%.1f초, 오류=%s: %s)",
+            _mode_label(mode),
+            elapsed,
+            type(exc).__name__,
+            exc,
+        )
         active_notifier.notify_error(err_msg)
         raise
 

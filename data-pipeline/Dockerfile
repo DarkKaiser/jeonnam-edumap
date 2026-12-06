@@ -71,7 +71,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -g 1000 appuser && \
     useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
-    mkdir -p /docker-entrypoint/dist /data/cache /data/public && \
+    mkdir -p /docker-entrypoint/dist /data/cache /data/public /data/logs && \
     chown -R appuser:appuser /app /docker-entrypoint /data
 
 # 런타임 의존성만 설치

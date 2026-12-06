@@ -63,7 +63,7 @@ fi
 
 # .env 에서도 DATA_DIR 이 지정되지 않았다면 기본값(/data) 보장 및 하위 디렉토리 생성
 export DATA_DIR="${DATA_DIR:-${BASE_DATA_DIR}}"
-mkdir -p "${DATA_DIR}/cache" "${DATA_DIR}/public"
+mkdir -p "${DATA_DIR}/cache" "${DATA_DIR}/public" "${DATA_DIR}/logs"
 
 log_info "애플리케이션 시작: $*"
 exec "$@"

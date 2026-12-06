@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import logging
 import os
 from pathlib import Path
 from typing import Optional
@@ -287,6 +288,7 @@ def test_execute_sync_recovers_corrupted_bundle_and_notifies_category_update(tmp
     assert out2.changed is True
     assert out2.added_count == 0
     assert out2.removed_count == 0
+    assert out2.updated_count == 1
     assert len(notifier.info_messages) == 2
     assert "정보수정 1건" in notifier.info_messages[1]
 
@@ -339,3 +341,84 @@ def test_background_scheduler_preserves_remaining_wait_across_restarts(tmp_path:
     # 8일(192시간) 경과 -> 즉시 실행(0초)
     now_after_8d = generated_at + timedelta(hours=192)
     assert scheduler._compute_initial_wait_seconds(now=now_after_8d) == 0.0
+
+
+def test_execute_sync_emits_start_finish_change_counts_and_error_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """수집 시작/종료, 변동 건수(신규·삭제·수정), 실패율 경고 및 예외 에러 로그 기록을 검증한다."""
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+
+    batch1 = [
+        RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동"),
+    ]
+    batch2_unchanged = [
+        RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동"),
+    ]
+    batch3_changed = [
+        RawStoreRecord(1, "여수", "여수서점", "문방구", "여수시 중앙로 1", "교육활동"),
+        RawStoreRecord(2, "순천", "순천서점", "서점", "순천시 중앙로 2", "교육활동"),
+    ]
+
+    fetcher = FakeFetcher([batch1, batch2_unchanged, batch3_changed])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+
+    with caplog.at_level(logging.INFO, logger="pipeline.scheduler"):
+        # 1. 최초 수집
+        execute_sync(fetcher, geocoder, public_dir)
+        assert any("데이터 수집 시작" in r.message for r in caplog.records)
+        assert any(
+            "데이터 수집 종료 - 번들 갱신 완료" in r.message and "신규=+1" in r.message
+            for r in caplog.records
+        )
+
+        # 2. 변동 없음
+        caplog.clear()
+        execute_sync(fetcher, geocoder, public_dir)
+        assert any("데이터 수집 시작" in r.message for r in caplog.records)
+        assert any("데이터 수집 종료 - 변동 없음" in r.message for r in caplog.records)
+
+        # 3. 신규 +1, 수정 1
+        caplog.clear()
+        execute_sync(fetcher, geocoder, public_dir)
+        assert any(
+            "데이터 수집 종료 - 번들 갱신 완료" in r.message
+            and "신규=+1" in r.message
+            and "수정=1" in r.message
+            for r in caplog.records
+        )
+
+        # 4. 크롤링 오류 -> ERROR 로그
+        caplog.clear()
+        with pytest.raises(DomStructureError):
+            execute_sync(FakeFetcher([], fail=True), geocoder, public_dir)
+        assert any(
+            r.levelno == logging.ERROR and "데이터 수집 실패" in r.message
+            for r in caplog.records
+        )
+
+        # 5. 지오코딩 실패율 임계치 초과 -> ERROR 로그
+        caplog.clear()
+        fail_fetcher = FakeFetcher(
+            [[RawStoreRecord(10, "목포", "미확인매장", "서점", "알수없는주소", "교육활동")]]
+        )
+        fail_geocoder = StoreGeocoder(
+            client=FakeGeoClient(fail_all=True),
+            cache=GeocodeCache(cache_dir / "geocode_cache_fail.json"),
+            request_delay_seconds=0.0,
+        )
+        execute_sync(
+            fail_fetcher,
+            fail_geocoder,
+            tmp_path / "public_fail",
+            geocode_fail_rate_threshold=0.10,
+        )
+        assert any(
+            r.levelno == logging.ERROR and "지오코딩 실패율 임계치 초과" in r.message
+            for r in caplog.records
+        )

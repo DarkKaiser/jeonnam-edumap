@@ -6,7 +6,7 @@ import argparse
 import logging
 import os
 import re
-import sys
+import time
 from pathlib import Path
 
 from pipeline.builder import build_atomic_bundle, load_existing_stores, write_seed_json
@@ -19,6 +19,7 @@ from pipeline.geocoder import (
     StoreGeocoder,
 )
 from pipeline.jge_fetcher import JgeFetcher
+from pipeline.logging_config import configure_logging
 from pipeline.normalizer import load_records_from_file, normalize_records
 from pipeline.notifier import create_notifier_from_env
 from pipeline.scheduler import execute_sync
@@ -139,78 +140,107 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        stream=sys.stdout,
-    )
     _load_env_file_if_present()
+    data_dir = Path(os.getenv("DATA_DIR", "/data"))
+    configure_logging(
+        role="cli",
+        debug=_env_bool("DEBUG", False),
+        data_dir=data_dir,
+    )
+    logger = logging.getLogger(__name__)
     args = parse_args(argv)
+    logged_in_execute_sync = False
 
-    cache = GeocodeCache(args.cache)
-    failed_csv = args.cache.parent / "failed_geocodes.csv"
-    geocoder = StoreGeocoder(
-        client=_build_geocoder_client(args.geocoder),
-        cache=cache,
-        failed_csv_path=failed_csv,
-        checkpoint_every=args.checkpoint_every,
-        retry_failed_cache=not args.no_retry_failed,
-    )
-
-    notifier = (
-        create_notifier_from_env(
-            url=os.getenv("NOTIFY_API_URL", ""),
-            app_key=os.getenv("NOTIFY_APP_KEY", ""),
-            application_id=os.getenv("NOTIFY_APPLICATION_ID", "jeonnam-edumap-server"),
-            debug=True,
+    try:
+        cache = GeocodeCache(args.cache)
+        failed_csv = args.cache.parent / "failed_geocodes.csv"
+        geocoder = StoreGeocoder(
+            client=_build_geocoder_client(args.geocoder),
+            cache=cache,
+            failed_csv_path=failed_csv,
+            checkpoint_every=args.checkpoint_every,
+            retry_failed_cache=not args.no_retry_failed,
         )
-        if args.notify
-        else None
-    )
 
-    if args.source == "file":
-        if args.input_file is None:
-            raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
-        raw_records = load_records_from_file(args.input_file)
-        stores = normalize_records(raw_records)
-        stats = geocoder.geocode_all(stores)
-        artifact = build_atomic_bundle(stores, args.output_dir)
+        notifier = (
+            create_notifier_from_env(
+                url=os.getenv("NOTIFY_API_URL", ""),
+                app_key=os.getenv("NOTIFY_APP_KEY", ""),
+                application_id=os.getenv("NOTIFY_APPLICATION_ID", "jeonnam-edumap-server"),
+                debug=True,
+            )
+            if args.notify
+            else None
+        )
+
+        if args.source == "file":
+            if args.input_file is None:
+                raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
+            started_at = time.monotonic()
+            logger.info("파일 기반 데이터 수집 시작 (input=%s)", args.input_file)
+            raw_records = load_records_from_file(args.input_file)
+            stores = normalize_records(raw_records)
+            stats = geocoder.geocode_all(stores)
+            artifact = build_atomic_bundle(stores, args.output_dir)
+            if args.seed_output:
+                write_seed_json(stores, args.seed_output)
+            elapsed = time.monotonic() - started_at
+            logger.info(
+                "파일 기반 데이터 수집 종료 (version=%s, total=%d, geocoded=%d, failed=%d, api_calls=%d, 소요=%.1f초)",
+                artifact.manifest["version"],
+                artifact.manifest["totalCount"],
+                stats.succeeded,
+                stats.failed,
+                stats.api_calls,
+                elapsed,
+            )
+            return 0
+
+        fetcher = JgeFetcher(delay_seconds=args.delay)
+        try:
+            logged_in_execute_sync = True
+            outcome = execute_sync(
+                fetcher=fetcher,
+                geocoder=geocoder,
+                public_dir=args.output_dir,
+                notifier=notifier,
+                notify_on_success=bool(args.notify),
+                max_pages=args.max_pages,
+            )
+            logged_in_execute_sync = False
+        finally:
+            fetcher.session.close()
+
         if args.seed_output:
-            write_seed_json(stores, args.seed_output)
-        logging.info(
-            "파일 기반 번들 빌드 완료: version=%s, total=%d, geocoded=%d, failed=%d",
-            artifact.manifest["version"],
-            artifact.manifest["totalCount"],
-            stats.succeeded,
-            stats.failed,
+            stores = load_existing_stores(args.output_dir)
+            if stores:
+                write_seed_json(stores, args.seed_output)
+        logger.info(
+            "수동 CLI 수집 완료: mode=%s, changed=%s, added=%d, removed=%d, updated=%d, total=%d, geocoded=%d, version=%s",
+            outcome.mode,
+            outcome.changed,
+            outcome.added_count,
+            outcome.removed_count,
+            outcome.updated_count,
+            outcome.total_count,
+            outcome.geocoded_count,
+            outcome.version,
         )
         return 0
-
-    fetcher = JgeFetcher(delay_seconds=args.delay)
-    outcome = execute_sync(
-        fetcher=fetcher,
-        geocoder=geocoder,
-        public_dir=args.output_dir,
-        notifier=notifier,
-        notify_on_success=bool(args.notify),
-        max_pages=args.max_pages,
-    )
-    if args.seed_output:
-        stores = load_existing_stores(args.output_dir)
-        if stores:
-            write_seed_json(stores, args.seed_output)
-    logging.info(
-        "수집 완료: mode=%s, changed=%s, added=%d, removed=%d, total=%d, geocoded=%d, version=%s",
-        outcome.mode,
-        outcome.changed,
-        outcome.added_count,
-        outcome.removed_count,
-        outcome.total_count,
-        outcome.geocoded_count,
-        outcome.version,
-    )
-    return 0
+    except Exception as exc:
+        if not logged_in_execute_sync:
+            logger.exception("수동 CLI 수집 실패: %s: %s", type(exc).__name__, exc)
+        raise
+    finally:
+        logging.shutdown()
 
 
 if __name__ == "__main__":

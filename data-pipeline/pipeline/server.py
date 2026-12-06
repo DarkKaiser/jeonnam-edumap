@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import signal
-import sys
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +24,7 @@ from pipeline.geocoder import (
     StoreGeocoder,
 )
 from pipeline.jge_fetcher import JgeFetcher
+from pipeline.logging_config import configure_logging
 from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
 from pipeline.scheduler import BackgroundSyncScheduler, SyncState, execute_sync
 
@@ -212,12 +212,6 @@ def build_geocoder_client_from_env() -> BaseGeocoderClient:
 
 def main() -> None:
     debug = _env_bool("DEBUG", False)
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        stream=sys.stdout,
-    )
-
     host = os.getenv("SERVER_HOST", "0.0.0.0")
     port = int(os.getenv("SERVER_PORT", "18080"))
     data_dir = Path(os.getenv("DATA_DIR", "/data"))
@@ -225,6 +219,12 @@ def main() -> None:
     public_dir = data_dir / "public"
     cache_dir.mkdir(parents=True, exist_ok=True)
     public_dir.mkdir(parents=True, exist_ok=True)
+
+    log_setup = configure_logging(
+        role="server",
+        debug=debug,
+        data_dir=data_dir,
+    )
 
     interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "168"))
     run_on_startup = _env_bool("RUN_ON_STARTUP_IF_EMPTY", True)
@@ -309,10 +309,12 @@ def main() -> None:
 
     scheduler.start()
     logger.info(
-        "jeonnam-edumap-server 시작 (http://%s:%d, data_dir=%s, version=%s)",
+        "jeonnam-edumap-server 시작 (http://%s:%d, data_dir=%s, log_file=%s, error_log_file=%s, version=%s)",
         host,
         port,
         data_dir,
+        log_setup.main_log_path if log_setup.file_logging_active else "disabled",
+        log_setup.error_log_path if log_setup.file_logging_active else "disabled",
         build_meta["version"],
     )
     try:
@@ -321,6 +323,7 @@ def main() -> None:
         scheduler.stop(timeout=5.0)
         httpd.server_close()
         logger.info("jeonnam-edumap-server 종료 완료.")
+        logging.shutdown()
 
 
 if __name__ == "__main__":
