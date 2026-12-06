@@ -185,7 +185,7 @@
     if (gs === "geocoded") {
       const coords =
         item.latitude !== null && item.longitude !== null
-          ? `<div class="cell-mono">${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</div>`
+          ? `<div class="cell-mono cell-coords">${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</div>`
           : "";
       const stage = item.geocodeStage ? `<div class="cell-sub">${esc(item.geocodeStage)}</div>` : "";
       return `<span class="badge badge-geocoded">변환성공</span>${coords}${stage}`;
@@ -233,14 +233,16 @@
     containerEl.innerHTML = `
       <span>총 ${fmtNum(total)}건 (${page} / ${totalPages} 페이지)</span>
       <div class="pagination-controls">
+        <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="1">처음</button>
         <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="${page - 1}">이전</button>
         <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${page + 1}">다음</button>
+        <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${totalPages}">마지막</button>
       </div>
     `;
     containerEl.querySelectorAll("button[data-page]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const next = Number(btn.getAttribute("data-page"));
-        if (next >= 1 && next <= totalPages) onPage(next);
+        if (next >= 1 && next <= totalPages && next !== page) onPage(next);
       });
     });
   }
@@ -321,7 +323,7 @@
     const hist = data.history || {};
     document.getElementById("kpi-stores-total").textContent = `${fmtNum(hist.totalMasterCount)}건`;
     document.getElementById("kpi-stores-sub").textContent =
-      `등록됨 ${fmtNum(hist.activeStoreCount)}건 · 삭제됨 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
+      `등록 ${fmtNum(hist.activeStoreCount)}건 · 삭제 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
 
     // KPI 4: 지오코딩 현황
     const rate = Number(hist.geocodeSuccessRate || 0);
@@ -333,7 +335,7 @@
       `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}`;
     const latestCompleted = hist.latestCompletedRun;
     document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
-      ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
+      ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
       : "최근 수집 이력 없음";
 
     const failBadge = document.getElementById("tab-badge-failures");
@@ -508,7 +510,7 @@
     document.getElementById("selected-run-title").textContent =
       `#${run.id} · ${fmtDateTime(run.startedAt)} (${run.mode === "initial" ? "최초 전체 수집" : "정기 전체 재동기화"})`;
     document.getElementById("selected-run-meta").textContent =
-      `상태: ${runStatusLabel(run.status)} · 전체 ${fmtNum(run.totalCount)}건 · 지오코딩 성공 ${fmtNum(run.geocodedCount)} / 실패 ${fmtNum(run.ungeocodedCount)} (API ${fmtNum(run.geocodeApiCalls)}회 · 재사용 ${fmtNum(run.geocodeCacheHits)}건) · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
+      `상태: ${runStatusLabel(run.status)} · 전체 ${fmtNum(run.totalCount)}건 · 지오코딩 성공 ${fmtNum(run.geocodedCount)} / 실패 ${fmtNum(run.ungeocodedCount)} (API ${fmtNum(run.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(run.geocodeCacheHits)}건) · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
 
     const actionsEl = document.getElementById("selected-run-actions");
     if (run.geocodeFailedCount > 0 && run.status !== "failed") {
@@ -615,8 +617,8 @@
         .map((s) => {
           const statusBadge =
             s.status === "deleted"
-              ? `<span class="badge badge-deleted">삭제됨</span>`
-              : `<span class="badge badge-active">등록됨</span>`;
+              ? `<span class="badge badge-deleted">삭제</span>`
+              : `<span class="badge badge-active">등록</span>`;
           const historyLines = [
             `<div>추가: ${esc(fmtShortDate(s.firstSeenAt))}</div>`,
             s.lastUpdatedAt ? `<div class="c-upd">수정: ${esc(fmtShortDate(s.lastUpdatedAt))}</div>` : "",
@@ -901,7 +903,7 @@
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").textContent = `ID: ${s.id} · 원본번호: #${s.sourceSeqNo}`;
     document.getElementById("drawer-badges").innerHTML = `
-      ${s.status === "deleted" ? '<span class="badge badge-deleted">삭제됨</span>' : '<span class="badge badge-active">등록됨</span>'}
+      ${s.status === "deleted" ? '<span class="badge badge-deleted">삭제</span>' : '<span class="badge badge-active">등록</span>'}
       <span class="badge badge-muted">${esc(s.categoryName)}</span>
     `;
 
