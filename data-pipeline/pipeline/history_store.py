@@ -150,6 +150,11 @@ def _category_display_name(code: str) -> str:
     return cat.display_name if cat else code
 
 
+def _escape_like(value: str) -> str:
+    """SQLite LIKE 패턴에서 %, _, \\ 문자를 리터럴로 이스케이프한다."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class HistoryStore:
     """수집 회차, 누적 사용처 마스터(삭제 포함), 지오코딩 실패 이력을 관리하는 SQLite 저장소."""
 
@@ -815,9 +820,9 @@ class HistoryStore:
 
             keyword = (q or "").strip()
             if keyword:
-                like = f"%{keyword}%"
+                like = f"%{_escape_like(keyword)}%"
                 where_clauses.append(
-                    "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR raw_category LIKE ? OR store_id LIKE ?)"
+                    "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR raw_category LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
                 )
                 params.extend([like, like, like, like, like])
 
@@ -925,9 +930,9 @@ class HistoryStore:
 
         keyword = (q or "").strip()
         if keyword:
-            like = f"%{keyword}%"
+            like = f"%{_escape_like(keyword)}%"
             where_clauses.append(
-                "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR raw_category LIKE ? OR phone LIKE ? OR id LIKE ?)"
+                "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR raw_category LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like, like, like, like, like])
 
@@ -1127,9 +1132,9 @@ class HistoryStore:
 
             keyword = (q or "").strip()
             if keyword:
-                like = f"%{keyword}%"
+                like = f"%{_escape_like(keyword)}%"
                 where_clauses.append(
-                    "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR reason_detail LIKE ? OR store_id LIKE ?)"
+                    "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
                 )
                 params.extend([like, like, like, like, like])
 

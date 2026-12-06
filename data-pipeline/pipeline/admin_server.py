@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
@@ -465,11 +466,29 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         sync_snap = self.server.sync_state.admin_snapshot()
         hist_stats = self.server.history_store.get_overview_stats()
 
+        latest_run = hist_stats.get("latestRun")
+        latest_run_status = latest_run.get("status") if latest_run else None
+        latest_run_time = (
+            (latest_run.get("finishedAt") or latest_run.get("startedAt") or "")
+            if latest_run
+            else ""
+        )
+        sync_last_time = sync_snap.get("lastSyncAt") or ""
+
         if sync_snap["syncInProgress"]:
             server_status = "running"
-        elif sync_snap["lastSyncStatus"] == "failed":
+        elif sync_snap["lastSyncStatus"] == "failed" or (
+            latest_run_status == "failed"
+            and (
+                sync_snap["lastSyncStatus"] in ("ready", "idle")
+                or latest_run_time >= sync_last_time
+            )
+        ):
             server_status = "error"
-        elif sync_snap["lastSyncStatus"] in ("success", "ready"):
+        elif sync_snap["lastSyncStatus"] in ("success", "ready") or latest_run_status in (
+            "success",
+            "no_change",
+        ):
             server_status = "ok"
         else:
             server_status = "idle"
@@ -563,7 +582,6 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     }
                 )
         # 활성 로그 파일 최상단, 이후 최근 수정순 정렬
-        files.sort(key=lambda f: (0 if f["isActive"] else 1, f["modifiedAt"]), reverse=False)
         active_files = sorted(
             [f for f in files if f["isActive"]],
             key=lambda f: f["name"],
@@ -632,11 +650,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if target is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "log_file_not_found"})
             return
-        self._send_bytes(
-            HTTPStatus.OK,
-            target.read_bytes(),
-            "text/plain; charset=utf-8",
-            extra_headers=[
-                ("Content-Disposition", f'attachment; filename="{target.name}"'),
-            ],
-        )
+        try:
+            file_size = target.stat().st_size
+            with target.open("rb") as fp:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(file_size))
+                self._send_common_security_headers()
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{target.name}"',
+                )
+                self.end_headers()
+                shutil.copyfileobj(fp, self.wfile, length=65536)
+        except OSError as exc:
+            logger.warning("[admin] 로그 다운로드 실패 (%s): %s", target.name, exc)

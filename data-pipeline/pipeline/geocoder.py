@@ -616,11 +616,21 @@ class StoreGeocoder:
                     cache_hits += 1
                     store.latitude = cached.latitude
                     store.longitude = cached.longitude
-                    store_results[store.id] = cached
                     if cached.latitude is not None and cached.longitude is not None:
                         succeeded += 1
+                        store_results[store.id] = cached
                     else:
-                        failed_records.append(self._build_failure_record(store, cached))
+                        fail_rec = self._build_failure_record(store, cached)
+                        failed_records.append(fail_rec)
+                        store_results[store.id] = GeocodeResult(
+                            latitude=None,
+                            longitude=None,
+                            matched_query=cached.matched_query,
+                            stage=cached.stage,
+                            fail_reason_code=fail_rec.reason_code,
+                            fail_reason_detail=fail_rec.reason_detail,
+                            attempted_queries=fail_rec.attempted_queries,
+                        )
                     continue
 
                 result, calls = self.geocode_store(store)

@@ -232,7 +232,18 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         release_sync.set()
         time.sleep(0.05)
 
-        # 6. 로그아웃 후 재접근 차단
+        # 6. 직전 회차가 실패이고 SyncState가 idle/ready일 때 serverStatus가 error로 일관 표시되는지 확인
+        failed_run_id = history.start_run(mode="full", trigger_source="scheduler")
+        history.fail_run(
+            failed_run_id,
+            error_type="JgeFetchError",
+            error_message="네트워크 오류",
+            elapsed_seconds=1.2,
+        )
+        ov_after_fail = http.get(f"{base}/api/overview", timeout=5).json()
+        assert ov_after_fail["serverStatus"] == "error"
+
+        # 7. 로그아웃 후 재접근 차단
         r_logout = http.post(f"{base}/api/auth/logout", headers={"X-CSRF-Token": csrf}, timeout=5)
         assert r_logout.status_code == 200
         assert http.get(f"{base}/api/overview", timeout=5).status_code == 401

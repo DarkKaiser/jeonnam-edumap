@@ -5,6 +5,7 @@
     csrfToken: "",
     activeTab: "runs",
     overview: null,
+    wasSyncInProgress: false,
     pollTimer: null,
     runsPage: 1,
     runsItems: [],
@@ -275,6 +276,21 @@
     }
 
     // 폴링 주기 동적 조정 (수집 중 5초, 평상시 30초)
+    const finishedJustNow = state.wasSyncInProgress && !inProgress;
+    state.wasSyncInProgress = inProgress;
+
+    if (finishedJustNow) {
+      if (data.serverStatus === "error") {
+        showToast("데이터 수집 중 오류가 발생했습니다. 수집 이력 또는 에러 로그를 확인하세요.", true);
+      } else {
+        showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
+      }
+      if (state.activeTab === "runs") loadRuns();
+      else if (state.activeTab === "stores") loadStores();
+      else if (state.activeTab === "failures") loadFailures();
+      else if (state.activeTab === "logs") loadLogFiles(state.selectedLogFile);
+    }
+
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(() => {
       loadOverview().catch(() => {});

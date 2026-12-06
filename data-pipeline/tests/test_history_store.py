@@ -200,11 +200,13 @@ def test_history_store_full_lifecycle_search_timeline_and_failures(tmp_path: Pat
     assert r2_only_removed is not None
     assert [i["storeId"] for i in r2_only_removed["items"]] == ["s2"]
 
-    # 화면 2: 누적 전체 사용처 검색 및 필터
+    # 화면 2: 누적 전체 사용처 검색 및 필터 (+ LIKE 와일드카드 이스케이프 검증)
     all_stores = store.list_stores(q="목포")
     assert all_stores["total"] == 1
     assert all_stores["items"][0]["id"] == "s3"
     assert all_stores["items"][0]["geocodeFailReasonCode"] == FAIL_REASON_NO_RESULT
+    assert store.list_stores(q="%")["total"] == 0
+    assert store.list_stores(q="_")["total"] == 0
 
     # 상세 드로어: 타임라인 및 최근 실패 상세 확인
     s2_detail = store.get_store_detail("s2")

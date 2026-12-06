@@ -352,12 +352,6 @@ def main() -> None:
             name="httpd-shutdown",
             daemon=True,
         ).start()
-        if admin_httpd is not None:
-            threading.Thread(
-                target=admin_httpd.shutdown,
-                name="admin-httpd-shutdown",
-                daemon=True,
-            ).start()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
