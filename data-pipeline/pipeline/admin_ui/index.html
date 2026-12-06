@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>전남학생교육수당 데이터 서버 — 내부 관리자 대시보드</title>
+  <title>전남학생교육수당 사용처 데이터 서버 — 내부 관리자 대시보드</title>
   <script>
     (function () {
       try {
@@ -22,7 +22,7 @@
     <div class="topbar-left">
       <div class="logo-dot"></div>
       <div>
-        <div class="topbar-title">전남학생교육수당 데이터 서버</div>
+        <div class="topbar-title">전남학생교육수당 사용처 데이터 서버</div>
         <div class="topbar-meta" id="build-meta-text">로딩 중...</div>
       </div>
       <button id="server-status-pill" class="status-pill status-idle" type="button" title="상태 상세 보기">
@@ -77,7 +77,8 @@
         </div>
         <div class="kpi-value" id="kpi-geo-rate">-</div>
         <div class="progress-bar"><div class="progress-fill" id="kpi-geo-bar"></div></div>
-        <div class="kpi-sub" id="kpi-geo-sub">확인 0 / 실패 0</div>
+        <div class="kpi-sub" id="kpi-geo-sub">성공 0건 · 실패 0건</div>
+        <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 수집 이력 없음</div>
       </article>
     </section>
 
@@ -123,7 +124,7 @@
 
           <div id="selected-run-error" class="alert alert-error hidden"></div>
 
-          <div class="toolbar">
+          <div class="toolbar wrap">
             <div class="segmented" id="run-change-filter">
               <button type="button" class="seg-btn active" data-type="">전체</button>
               <button type="button" class="seg-btn" data-type="added">추가 <span id="cnt-added">0</span></button>
@@ -136,6 +137,12 @@
               type="search"
               placeholder="상호명, 주소, 시·군 검색..."
             />
+            <select id="run-changes-page-size" class="select page-size-select toolbar-right" data-page-size-select="runs" aria-label="페이지당 출력 개수">
+              <option value="20">20개씩 보기</option>
+              <option value="50" selected>50개씩 보기</option>
+              <option value="100">100개씩 보기</option>
+              <option value="200">200개씩 보기</option>
+            </select>
           </div>
 
           <div class="table-wrap">
@@ -196,6 +203,12 @@
             <option value="transient_error">일시 오류</option>
           </select>
           <button id="stores-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+          <select id="stores-page-size" class="select page-size-select toolbar-right" data-page-size-select="stores" aria-label="페이지당 출력 개수">
+            <option value="20">20개씩 보기</option>
+            <option value="50" selected>50개씩 보기</option>
+            <option value="100">100개씩 보기</option>
+            <option value="200">200개씩 보기</option>
+          </select>
         </div>
 
         <div class="table-wrap">
@@ -257,6 +270,12 @@
             placeholder="상호명, 주소, 실패 사유 검색..."
           />
           <button id="failures-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+          <select id="failures-page-size" class="select page-size-select toolbar-right" data-page-size-select="failures" aria-label="페이지당 출력 개수">
+            <option value="20">20개씩 보기</option>
+            <option value="50" selected>50개씩 보기</option>
+            <option value="100">100개씩 보기</option>
+            <option value="200">200개씩 보기</option>
+          </select>
         </div>
 
         <div class="table-wrap">

@@ -220,19 +220,11 @@
     return `<span class="badge badge-muted">${esc(status)}</span>`;
   }
 
-  function renderPagination(containerEl, total, page, pageSize, onPage, onPageSize = null) {
+  function renderPagination(containerEl, total, page, pageSize, onPage) {
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const sizeSelectHtml = onPageSize
-      ? `<select class="select page-size-select" aria-label="페이지당 출력 개수">
-          ${PAGE_SIZE_OPTIONS.map(
-            (opt) => `<option value="${opt}" ${opt === pageSize ? "selected" : ""}>${opt}개씩 보기</option>`
-          ).join("")}
-        </select>`
-      : "";
     containerEl.innerHTML = `
       <span>총 ${fmtNum(total)}건 (${page} / ${totalPages} 페이지)</span>
       <div class="pagination-controls">
-        ${sizeSelectHtml}
         <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="${page - 1}">이전</button>
         <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${page + 1}">다음</button>
       </div>
@@ -243,19 +235,12 @@
         if (next >= 1 && next <= totalPages) onPage(next);
       });
     });
-    if (onPageSize) {
-      const sel = containerEl.querySelector(".page-size-select");
-      sel?.addEventListener("change", () => {
-        const nextSize = Number(sel.value);
-        if (PAGE_SIZE_OPTIONS.includes(nextSize)) {
-          state.pageSize = nextSize;
-          try {
-            localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(nextSize));
-          } catch (_e) {}
-          onPageSize(nextSize);
-        }
-      });
-    }
+  }
+
+  function syncPageSizeSelects() {
+    document.querySelectorAll("select[data-page-size-select]").forEach((sel) => {
+      sel.value = String(state.pageSize);
+    });
   }
 
   // ------------------------------------------------------------------
@@ -336,12 +321,12 @@
     document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
     document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
     document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
-    const latestCompleted = hist.latestCompletedRun;
-    const apiNote = latestCompleted
-      ? ` · 최근 API ${fmtNum(latestCompleted.geocodeApiCalls)} / 캐시 ${fmtNum(latestCompleted.geocodeCacheHits)}`
-      : "";
     document.getElementById("kpi-geo-sub").textContent =
-      `확인 ${fmtNum(hist.activeGeocodedCount)} / 미확인 ${fmtNum(failCount)}${apiNote}`;
+      `성공 ${fmtNum(hist.activeGeocodedCount)}건 · 실패 ${fmtNum(failCount)}건`;
+    const latestCompleted = hist.latestCompletedRun;
+    document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
+      ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
+      : "최근 수집 이력 없음";
 
     const failBadge = document.getElementById("tab-badge-failures");
     if (failCount > 0) {
@@ -585,10 +570,6 @@
       (nextPage) => {
         state.runChangesPage = nextPage;
         loadSelectedRunChanges();
-      },
-      () => {
-        state.runChangesPage = 1;
-        loadSelectedRunChanges();
       }
     );
   }
@@ -665,10 +646,6 @@
       data.pageSize,
       (nextPage) => {
         state.storesPage = nextPage;
-        loadStores();
-      },
-      () => {
-        state.storesPage = 1;
         loadStores();
       }
     );
@@ -785,10 +762,6 @@
       data.pageSize,
       (nextPage) => {
         state.failuresPage = nextPage;
-        loadFailures();
-      },
-      () => {
-        state.failuresPage = 1;
         loadFailures();
       }
     );
@@ -1188,6 +1161,30 @@
       window.location.href = `/api/logs/download?file=${encodeURIComponent(state.selectedLogFile)}`;
     });
 
+    // 페이지당 출력 개수 상단 드롭다운 연동 (3개 목록 공통 동기화)
+    document.querySelectorAll("select[data-page-size-select]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const nextSize = Number(sel.value);
+        if (!PAGE_SIZE_OPTIONS.includes(nextSize)) return;
+        state.pageSize = nextSize;
+        try {
+          localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(nextSize));
+        } catch (_e) {}
+        syncPageSizeSelects();
+        const target = sel.getAttribute("data-page-size-select");
+        if (target === "runs") {
+          state.runChangesPage = 1;
+          loadSelectedRunChanges();
+        } else if (target === "stores") {
+          state.storesPage = 1;
+          loadStores();
+        } else if (target === "failures") {
+          state.failuresPage = 1;
+          loadFailures();
+        }
+      });
+    });
+
     // 드로어 닫기
     document.getElementById("drawer-close").addEventListener("click", closeStoreDrawer);
     document.getElementById("drawer-backdrop").addEventListener("click", closeStoreDrawer);
@@ -1199,6 +1196,7 @@
   // 초기화
   async function init() {
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+    syncPageSizeSelects();
     bindEvents();
     try {
       await loadOverview();
