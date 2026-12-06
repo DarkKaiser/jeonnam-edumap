@@ -1001,7 +1001,9 @@
 
     document.getElementById("selected-log-title").textContent = data.file;
     document.getElementById("selected-log-meta").textContent =
-      `크기 ${fmtBytes(data.size)} · 전체 ${fmtNum(data.totalLines)}줄 · 일치 ${fmtNum(data.matchedLines)}줄 · 표시 ${fmtNum(data.returnedLines)}줄 · 수정 ${fmtDateTime(data.modifiedAt)}`;
+      data.totalLines !== null && data.totalLines !== undefined
+        ? `크기 ${fmtBytes(data.size)} · 전체 ${fmtNum(data.totalLines)}줄 · 일치 ${fmtNum(data.matchedLines)}줄 · 표시 ${fmtNum(data.returnedLines)}줄 · 수정 ${fmtDateTime(data.modifiedAt)}`
+        : `크기 ${fmtBytes(data.size)} · 최근 ${fmtNum(data.returnedLines)}줄 표시 (대용량 빠른 조회) · 수정 ${fmtDateTime(data.modifiedAt)}`;
     document.getElementById("btn-download-log").disabled = false;
 
     const box = document.getElementById("log-content-box");

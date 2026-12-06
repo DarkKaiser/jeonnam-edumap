@@ -35,6 +35,7 @@ _SAFE_LOG_FILENAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.log(?:\.\d{4}-\d{2}-\d{2}(?:\.\d{1,4})?|\.\d{1,4})?$"
 )
 _MAX_SQLITE_INT = (1 << 63) - 1
+_LOG_TAIL_CHUNK_BYTES = 64 * 1024  # 대용량 로그 역방향 tail 읽기 청크 크기(64KB)
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -642,6 +643,58 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _read_log_tail_lines(
+        fp,
+        file_size: int,
+        max_lines: int,
+    ) -> tuple[list[str], Optional[int], Optional[int], bool]:
+        """키워드 필터가 없는 조회 시 파일 끝에서 역방향 청크 읽기로 최근 max_lines줄을 O(1)에 추출한다.
+
+        반환: (lines, total_lines, matched_lines, tail_scanned_only)
+        파일 시작점(offset=0)까지 도달한 경우에는 정확한 total_lines/matched_lines를 함께 반환한다.
+        """
+        if file_size <= 0:
+            return [], 0, 0, False
+
+        pos = file_size
+        chunks: list[bytes] = []
+        newline_count = 0
+        # 파일 중간에서 멈출 경우 첫 불완전 줄을 제거해야 하므로 max_lines + 1개 개행이 모일 때까지 역방향 스캔
+        while pos > 0 and newline_count <= max_lines:
+            read_size = min(_LOG_TAIL_CHUNK_BYTES, pos)
+            pos -= read_size
+            fp.seek(pos)
+            chunk = fp.read(read_size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            newline_count += chunk.count(b"\n")
+
+        raw = b"".join(reversed(chunks))
+        tail_scanned_only = pos > 0
+        if tail_scanned_only:
+            # UTF-8에서 0x0A(\n)는 멀티바이트 시퀀스 내부에 등장하지 않으므로 바이트 경계 절단이 안전함
+            first_nl = raw.find(b"\n")
+            if first_nl != -1:
+                raw = raw[first_nl + 1 :]
+            else:
+                raw = b""
+
+        raw_lines = raw.split(b"\n")
+        if raw_lines and raw_lines[-1] == b"":
+            raw_lines.pop()
+
+        decoded_lines = [
+            line.decode("utf-8", errors="replace").rstrip("\r")
+            for line in raw_lines
+        ]
+        if tail_scanned_only:
+            return decoded_lines[-max_lines:], None, None, True
+
+        total = len(decoded_lines)
+        return decoded_lines[-max_lines:], total, total, False
+
     def _handle_read_log(self, params: dict[str, list[str]]) -> None:
         filename = self._query_str(params, "file")
         target = self._resolve_safe_log_file(filename)
@@ -652,19 +705,33 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         max_lines = self._query_int(params, "lines", 200, minimum=10, maximum=2000)
         keyword = (self._query_str(params, "q") or "").lower()
 
-        matched: deque[str] = deque(maxlen=max_lines)
-        total_lines = 0
-        matched_total = 0
+        lines: list[str]
+        total_lines: Optional[int]
+        matched_total: Optional[int]
+        tail_scanned_only = False
         try:
-            with target.open("r", encoding="utf-8", errors="replace") as fp:
-                st = os.fstat(fp.fileno())
-                for raw_line in fp:
-                    total_lines += 1
-                    line = raw_line.rstrip("\r\n")
-                    if keyword and keyword not in line.lower():
-                        continue
-                    matched_total += 1
-                    matched.append(line)
+            if not keyword:
+                with target.open("rb") as fp:
+                    st = os.fstat(fp.fileno())
+                    lines, total_lines, matched_total, tail_scanned_only = (
+                        self._read_log_tail_lines(fp, st.st_size, max_lines)
+                    )
+            else:
+                matched: deque[str] = deque(maxlen=max_lines)
+                scanned_total = 0
+                scanned_matched = 0
+                with target.open("r", encoding="utf-8", errors="replace") as fp:
+                    st = os.fstat(fp.fileno())
+                    for raw_line in fp:
+                        scanned_total += 1
+                        line = raw_line.rstrip("\r\n")
+                        if keyword not in line.lower():
+                            continue
+                        scanned_matched += 1
+                        matched.append(line)
+                lines = list(matched)
+                total_lines = scanned_total
+                matched_total = scanned_matched
         except OSError as exc:
             logger.warning("[admin] 로그 파일 읽기 실패 (%s): %s", target.name, exc)
             self._send_json(
@@ -683,8 +750,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 ),
                 "totalLines": total_lines,
                 "matchedLines": matched_total,
-                "returnedLines": len(matched),
-                "lines": list(matched),
+                "returnedLines": len(lines),
+                "tailScannedOnly": tail_scanned_only,
+                "lines": lines,
             },
         )
 

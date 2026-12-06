@@ -338,3 +338,76 @@ def test_daily_size_rotating_handler_enforces_max_total_bytes(tmp_path: Path):
     backups = sorted(tmp_path.glob("jeonnam-edumap-server.log.2026-12-06.*"))
     assert len(backups) >= 1
     assert sum(p.stat().st_size for p in backups) <= 300
+
+
+def test_daily_size_rotating_handler_formats_record_only_once(tmp_path: Path):
+    """로그 레코드 1건당 포매팅은 1회만 수행되어야 한다(이중 포매팅 제거)."""
+    log_path = tmp_path / "jeonnam-edumap-server.log"
+
+    class CountingFormatter(KSTFormatter):
+        def __init__(self) -> None:
+            super().__init__("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+            self.calls = 0
+
+        def format(self, record: logging.LogRecord) -> str:
+            self.calls += 1
+            return super().format(record)
+
+    fmt = CountingFormatter()
+    handler = DailySizeRotatingFileHandler(
+        filename=log_path,
+        max_bytes=200,
+        backup_count=5,
+        now_provider=lambda: datetime(2026, 12, 6, 12, 0, 0, tzinfo=KST),
+    )
+    handler.setFormatter(fmt)
+
+    test_logger = logging.getLogger("test.single_format")
+    test_logger.handlers.clear()
+    test_logger.propagate = False
+    test_logger.setLevel(logging.INFO)
+    test_logger.addHandler(handler)
+    try:
+        for i in range(5):
+            test_logger.info("단일포매팅검증-%d-%s", i, "A" * 50)
+        handler.flush()
+    finally:
+        test_logger.removeHandler(handler)
+        handler.close()
+
+    assert fmt.calls == 5
+
+
+def test_daily_size_rotating_handler_preserves_error_backups_over_normal_backups(tmp_path: Path):
+    """총 용량 상한 초과 시 날짜가 더 오래된 error 로그 백업보다 일반 로그 백업을 우선 정리한다."""
+    log_path = tmp_path / "jeonnam-edumap-server.log"
+    old_error_backup = tmp_path / "jeonnam-edumap-server.error.log.2026-12-01"
+    old_error_backup.write_text("E" * 150, encoding="utf-8")
+
+    # 일반 로그 백업이 여러 개 생성되어 총합이 max_total_bytes(320)를 초과하도록 유도
+    handler = DailySizeRotatingFileHandler(
+        filename=log_path,
+        max_bytes=100,
+        backup_count=50,
+        max_total_bytes=320,
+        now_provider=lambda: datetime(2026, 12, 6, 10, 0, 0, tzinfo=KST),
+    )
+    handler.setFormatter(KSTFormatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+
+    test_logger = logging.getLogger("test.preserve_error_backup")
+    test_logger.handlers.clear()
+    test_logger.propagate = False
+    test_logger.setLevel(logging.INFO)
+    test_logger.addHandler(handler)
+    try:
+        for i in range(6):
+            test_logger.info("일반로그폭주-%d-%s", i, "N" * 70)
+        handler.flush()
+    finally:
+        test_logger.removeHandler(handler)
+        handler.close()
+
+    # 오래된 에러 백업은 우선 보호되어 남아 있어야 하고, 전체 백업 총합은 상한 이하여야 함
+    assert old_error_backup.exists()
+    all_backups = list(tmp_path.glob("*.log.2026-*"))
+    assert sum(p.stat().st_size for p in all_backups) <= 320

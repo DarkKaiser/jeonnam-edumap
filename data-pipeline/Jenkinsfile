@@ -169,9 +169,29 @@ pipeline {
 
                     sh """
                         echo "컨테이너 상태 및 헬스체크 확인 중..."
-                        sleep 3
-                        docker ps --filter name=^/${env.CONTAINER_NAME}\$ --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'
-                        docker exec ${env.CONTAINER_NAME} curl -fsS http://127.0.0.1:${env.SERVICE_PORT}/health || true
+                        HEALTH_OK=0
+                        for i in \$(seq 1 10); do
+                            if ! docker ps --filter name=^/${env.CONTAINER_NAME}\$ --filter status=running --format '{{.Names}}' | grep -q '^${env.CONTAINER_NAME}\$'; then
+                                echo "[\${i}/10] 컨테이너가 아직 실행 상태가 아닙니다. 2초 후 재확인합니다..."
+                                sleep 2
+                                continue
+                            fi
+                            if RESP=\$(docker exec ${env.CONTAINER_NAME} curl -fsS --max-time 3 http://127.0.0.1:${env.SERVICE_PORT}/health 2>&1); then
+                                echo "헬스체크 성공 (시도 \${i}/10): \${RESP}"
+                                HEALTH_OK=1
+                                break
+                            fi
+                            echo "[\${i}/10] 헬스체크 대기 중... (\${RESP})"
+                            sleep 2
+                        done
+
+                        docker ps -a --filter name=^/${env.CONTAINER_NAME}\$ --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'
+
+                        if [ "\${HEALTH_OK}" -ne 1 ]; then
+                            echo "헬스체크 최종 실패: 최근 컨테이너 로그를 출력합니다."
+                            docker logs --tail 50 ${env.CONTAINER_NAME} || true
+                            exit 1
+                        fi
                     """
                 }
             }

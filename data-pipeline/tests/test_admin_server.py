@@ -279,3 +279,67 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_admin_server_read_log_reverse_tail_for_large_and_small_files(tmp_path: Path):
+    """키워드 없는 대용량 로그는 역방향 tail로 빠른 조회하고, 작은 파일은 전체 줄 수를 정확히 반환한다."""
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. 작은 로그 파일 (64KB 미만) -> 전체 스캔과 동일하게 정확한 totalLines 반환
+    small_lines = [f"2026-12-06 10:00:{i:02d} [INFO] 소형로그-{i}" for i in range(15)]
+    (log_dir / "small.log").write_text("\n".join(small_lines) + "\n", encoding="utf-8")
+
+    # 2. 대용량 로그 파일 (> 128KB, 한글 멀티바이트 포함) -> 역방향 청크 tail 읽기
+    large_lines = [
+        f"2026-12-06 11:00:00 [INFO] 대용량로그라인-{i:04d}-전남학생교육수당데이터서버{'가' * 40}"
+        for i in range(1500)
+    ]
+    (log_dir / "large.log").write_text("\n".join(large_lines) + "\n", encoding="utf-8")
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    sync_state = SyncState(tmp_path / "public")
+    authenticator = AdminAuthenticator(AdminAuthConfig(username="admin", password="pw"))
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=sync_state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=authenticator,
+        log_dir=log_dir,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        assert http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "pw"}, timeout=5).status_code == 200
+
+        small_resp = http.get(f"{base}/api/logs/content?file=small.log&lines=10", timeout=5).json()
+        assert small_resp["tailScannedOnly"] is False
+        assert small_resp["totalLines"] == 15
+        assert small_resp["matchedLines"] == 15
+        assert small_resp["returnedLines"] == 10
+        assert small_resp["lines"] == small_lines[-10:]
+
+        large_resp = http.get(f"{base}/api/logs/content?file=large.log&lines=25", timeout=5).json()
+        assert large_resp["tailScannedOnly"] is True
+        assert large_resp["totalLines"] is None
+        assert large_resp["matchedLines"] is None
+        assert large_resp["returnedLines"] == 25
+        assert large_resp["lines"] == large_lines[-25:]
+
+        # 키워드 필터 지정 시에는 대용량 파일도 전체 검색 수행
+        filtered = http.get(f"{base}/api/logs/content?file=large.log&lines=20&q=0003", timeout=5).json()
+        assert filtered["tailScannedOnly"] is False
+        assert filtered["totalLines"] == 1500
+        assert filtered["matchedLines"] == 1
+        assert "대용량로그라인-0003" in filtered["lines"][0]
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

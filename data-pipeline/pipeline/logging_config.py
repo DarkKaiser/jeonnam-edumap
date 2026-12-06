@@ -23,6 +23,7 @@ DEFAULT_LOG_MAX_TOTAL_BYTES = DEFAULT_LOG_MAX_TOTAL_MB * 1024 * 1024
 DEFAULT_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 _ANY_BACKUP_LOG_RE = re.compile(r"^.+?\.log\.(\d{4}-\d{2}-\d{2})(?:\.(\d+))?$")
+_ERROR_BACKUP_LOG_RE = re.compile(r"(?:^|[.-])error\.log\.", re.IGNORECASE)
 
 
 class KSTFormatter(logging.Formatter):
@@ -87,7 +88,7 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
             pass
         return self._now().date()
 
-    def shouldRollover(self, record: logging.LogRecord) -> int:
+    def _should_rollover_for_message(self, formatted_msg: str) -> int:
         now = self._now()
         if now.date() > self._current_date:
             return 1
@@ -95,7 +96,7 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
         if self.max_bytes > 0:
             if self.stream is None:
                 self.stream = self._open()
-            msg = f"{self.format(record)}\n"
+            msg = f"{formatted_msg}{self.terminator}"
             msg_bytes = len(msg.encode(self.encoding or "utf-8", errors="replace"))
             self.stream.seek(0, os.SEEK_END)
             current_size = self.stream.tell()
@@ -103,6 +104,22 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
                 return 1
 
         return 0
+
+    def shouldRollover(self, record: logging.LogRecord) -> int:
+        return self._should_rollover_for_message(self.format(record))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """레코드를 1회만 포매팅해 롤오버 판별과 파일 기록을 동시에 수행한다(이중 포매팅 제거)."""
+        try:
+            formatted = self.format(record)
+            if self._should_rollover_for_message(formatted):
+                self.doRollover()
+            if self.stream is None:
+                self.stream = self._open()
+            self.stream.write(formatted + self.terminator)
+            self.flush()
+        except Exception:
+            self.handleError(record)
 
     def _existing_backups_for_date(self, date_str: str) -> list[tuple[int, Path]]:
         parent = Path(self.baseFilename).parent
@@ -157,13 +174,14 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
                 except OSError:
                     pass
 
-        # 로그 디렉토리 전체 백업 파일 용량 상한(max_total_bytes) 초과 시 가장 오래된 백업부터 정리
+        # 로그 디렉토리 전체 백업 파일 용량 상한(max_total_bytes) 초과 시
+        # 일반 로그 백업을 우선 정리하고 에러 로그 백업은 후순위로 보호한다.
         if self.max_total_bytes > 0:
             try:
                 all_entries = list(parent.iterdir())
             except OSError:
                 return
-            all_backups: list[tuple[str, int, float, int, Path]] = []
+            all_backups: list[tuple[int, str, int, float, int, Path]] = []
             total_size = 0
             for entry in all_entries:
                 if not entry.is_file():
@@ -175,14 +193,15 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
                     st = entry.stat()
                 except OSError:
                     continue
+                is_error_backup = 1 if _ERROR_BACKUP_LOG_RE.search(entry.name) else 0
                 date_str = m.group(1)
                 seq = int(m.group(2)) if m.group(2) is not None else 0
-                all_backups.append((date_str, seq, st.st_mtime, st.st_size, entry))
+                all_backups.append((is_error_backup, date_str, seq, st.st_mtime, st.st_size, entry))
                 total_size += st.st_size
 
             if total_size > self.max_total_bytes:
-                all_backups.sort(key=lambda item: (item[0], item[1], item[2]))
-                for _, _, _, size, old_path in all_backups:
+                all_backups.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+                for _, _, _, _, size, old_path in all_backups:
                     if total_size <= self.max_total_bytes:
                         break
                     try:
