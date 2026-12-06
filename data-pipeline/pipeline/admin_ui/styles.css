@@ -4,7 +4,11 @@
   --surface: #16223a;
   --surface-hover: #1c2b48;
   --border: #263654;
+  --row-border: rgba(38, 54, 84, 0.65);
+  --topbar-bg: rgba(15, 23, 42, 0.92);
+  --login-bg: radial-gradient(circle at top, #1e293b 0%, #0f172a 65%);
   --text: #e2e8f0;
+  --text-strong: #f8fafc;
   --text-muted: #94a3b8;
   --primary: #3b82f6;
   --primary-hover: #2563eb;
@@ -17,9 +21,68 @@
   --amber: #f59e0b;
   --amber-bg: rgba(245, 158, 11, 0.16);
   --gray-bg: rgba(148, 163, 184, 0.14);
+  --alert-error-text: #fecaca;
+  --toast-text: #e0f2fe;
+  --log-bg: #090f1d;
+  --log-error: #fca5a5;
+  --log-warn: #fcd34d;
+  --log-info: #cbd5e1;
+  --log-debug: #64748b;
+  --kakao-bg: rgba(254, 229, 0, 0.16);
+  --kakao-bg-hover: rgba(254, 229, 0, 0.28);
+  --kakao-text: #fde047;
+  --kakao-border: rgba(254, 229, 0, 0.35);
+  --naver-bg: rgba(3, 199, 90, 0.16);
+  --naver-bg-hover: rgba(3, 199, 90, 0.28);
+  --naver-text: #4ade80;
+  --naver-border: rgba(3, 199, 90, 0.35);
+  --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.45);
+  --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.5);
   --radius: 10px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  --bg: #f1f5f9;
+  --bg-elevated: #f8fafc;
+  --surface: #ffffff;
+  --surface-hover: #f1f5f9;
+  --border: #cbd5e1;
+  --row-border: #e2e8f0;
+  --topbar-bg: rgba(255, 255, 255, 0.94);
+  --login-bg: radial-gradient(circle at top, #e2e8f0 0%, #f1f5f9 65%);
+  --text: #1e293b;
+  --text-strong: #0f172a;
+  --text-muted: #64748b;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --green: #15803d;
+  --green-bg: rgba(22, 163, 74, 0.12);
+  --blue: #0369a1;
+  --blue-bg: rgba(2, 132, 199, 0.12);
+  --red: #dc2626;
+  --red-bg: rgba(220, 38, 38, 0.11);
+  --amber: #b45309;
+  --amber-bg: rgba(217, 119, 6, 0.13);
+  --gray-bg: rgba(100, 116, 139, 0.12);
+  --alert-error-text: #991b1b;
+  --toast-text: #0c4a6e;
+  --log-bg: #f8fafc;
+  --log-error: #b91c1c;
+  --log-warn: #b45309;
+  --log-info: #1e293b;
+  --log-debug: #64748b;
+  --kakao-bg: #fef08a;
+  --kakao-bg-hover: #fde047;
+  --kakao-text: #713f12;
+  --kakao-border: #eab308;
+  --naver-bg: #dcfce7;
+  --naver-bg-hover: #bbf7d0;
+  --naver-text: #166534;
+  --naver-border: #22c55e;
+  --shadow-card: 0 18px 45px rgba(15, 23, 42, 0.1);
+  --shadow-drawer: -10px 0 32px rgba(15, 23, 42, 0.15);
 }
 
 * {
@@ -52,7 +115,7 @@ a {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: radial-gradient(circle at top, #1e293b 0%, #0f172a 65%);
+  background: var(--login-bg);
 }
 
 .login-card {
@@ -62,7 +125,32 @@ a {
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 32px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-card);
+}
+
+.login-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  font-size: 13px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .login-header h1 {
@@ -164,7 +252,7 @@ a {
 
 .btn-secondary:hover:not(:disabled) {
   border-color: var(--blue);
-  color: #fff;
+  color: var(--text-strong);
 }
 
 .btn-ghost {
@@ -198,7 +286,7 @@ a {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 24px;
-  background: rgba(15, 23, 42, 0.92);
+  background: var(--topbar-bg);
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
 }
@@ -313,7 +401,7 @@ a {
 .alert-error {
   background: var(--red-bg);
   border: 1px solid rgba(239, 68, 68, 0.4);
-  color: #fecaca;
+  color: var(--alert-error-text);
 }
 
 .toast {
@@ -324,13 +412,13 @@ a {
   font-weight: 500;
   background: var(--blue-bg);
   border: 1px solid rgba(56, 189, 248, 0.35);
-  color: #e0f2fe;
+  color: var(--toast-text);
 }
 
 .toast.toast-error {
   background: var(--red-bg);
   border-color: rgba(239, 68, 68, 0.45);
-  color: #fecaca;
+  color: var(--alert-error-text);
 }
 
 /* KPI 카드 */
@@ -437,7 +525,7 @@ a {
 }
 
 .tab-btn.active {
-  color: #fff;
+  color: var(--text-strong);
   border-bottom-color: var(--primary);
 }
 
@@ -665,7 +753,7 @@ a {
 
 .data-table td {
   padding: 10px 12px;
-  border-bottom: 1px solid rgba(38, 54, 84, 0.65);
+  border-bottom: 1px solid var(--row-border);
   vertical-align: top;
 }
 
@@ -690,7 +778,7 @@ a {
 
 .cell-main {
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--text-strong);
 }
 
 .cell-sub {
@@ -760,23 +848,23 @@ a {
 }
 
 .map-btn-kakao {
-  background: rgba(254, 229, 0, 0.16);
-  color: #fde047;
-  border-color: rgba(254, 229, 0, 0.35);
+  background: var(--kakao-bg);
+  color: var(--kakao-text);
+  border-color: var(--kakao-border);
 }
 
 .map-btn-kakao:hover {
-  background: rgba(254, 229, 0, 0.28);
+  background: var(--kakao-bg-hover);
 }
 
 .map-btn-naver {
-  background: rgba(3, 199, 90, 0.16);
-  color: #4ade80;
-  border-color: rgba(3, 199, 90, 0.35);
+  background: var(--naver-bg);
+  color: var(--naver-text);
+  border-color: var(--naver-border);
 }
 
 .map-btn-naver:hover {
-  background: rgba(3, 199, 90, 0.28);
+  background: var(--naver-bg-hover);
 }
 
 /* 페이지네이션 */
@@ -788,6 +876,7 @@ a {
   margin-top: 14px;
   font-size: 12.5px;
   color: var(--text-muted);
+  flex-wrap: wrap;
 }
 
 .pagination.compact {
@@ -797,14 +886,21 @@ a {
 .pagination-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.page-size-select {
+  width: auto !important;
+  min-width: 96px;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
 }
 
 /* 로그 뷰어 */
 .log-box {
   margin: 0;
   padding: 14px;
-  background: #090f1d;
+  background: var(--log-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   font-family: var(--font-mono);
@@ -817,16 +913,16 @@ a {
   word-break: break-all;
 }
 
-.log-line-error { color: #fca5a5; }
-.log-line-warn { color: #fcd34d; }
-.log-line-info { color: #cbd5e1; }
-.log-line-debug { color: #64748b; }
+.log-line-error { color: var(--log-error); }
+.log-line-warn { color: var(--log-warn); }
+.log-line-info { color: var(--log-info); }
+.log-line-debug { color: var(--log-debug); }
 
 /* 우측 슬라이드 드로어 */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.65);
+  background: rgba(2, 6, 23, 0.55);
   z-index: 40;
 }
 
@@ -841,7 +937,7 @@ a {
   z-index: 50;
   display: flex;
   flex-direction: column;
-  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-drawer);
 }
 
 .drawer-header {

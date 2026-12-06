@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>전남학생교육수당 데이터 서버 — 내부 관리자 대시보드</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("edumap_admin_theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -27,6 +37,9 @@
       </button>
       <button id="btn-refresh-all" class="btn btn-ghost" type="button" title="데이터 새로고침">
         새로고침
+      </button>
+      <button id="btn-theme-toggle" class="btn btn-ghost" type="button" title="다크/라이트 테마 전환">
+        ☀️ 라이트
       </button>
       <span class="user-chip" id="user-chip">admin</span>
       <button id="btn-logout" class="btn btn-ghost" type="button">로그아웃</button>

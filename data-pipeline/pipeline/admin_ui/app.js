@@ -1,12 +1,25 @@
 (() => {
   "use strict";
 
+  const THEME_STORAGE_KEY = "edumap_admin_theme";
+  const PAGE_SIZE_STORAGE_KEY = "edumap_admin_page_size";
+  const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
+
+  function loadSavedPageSize() {
+    try {
+      const parsed = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+      if (PAGE_SIZE_OPTIONS.includes(parsed)) return parsed;
+    } catch (_e) {}
+    return 50;
+  }
+
   const state = {
     csrfToken: "",
     activeTab: "runs",
     overview: null,
     wasSyncInProgress: false,
     pollTimer: null,
+    pageSize: loadSavedPageSize(),
     runsPage: 1,
     runsItems: [],
     selectedRunId: null,
@@ -22,6 +35,29 @@
     logFiles: [],
     selectedLogFile: null,
   };
+
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) {
+      btn.textContent = next === "light" ? "🌙 다크" : "☀️ 라이트";
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch (_e) {}
+  }
+
+  function fmtElapsed(seconds) {
+    const sec = Number(seconds || 0);
+    if (sec < 60) return `${sec.toFixed(1)}초`;
+    const totalSec = Math.round(sec);
+    const hours = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const remSec = totalSec % 60;
+    if (hours > 0) return `${hours}시간 ${mins}분 ${remSec}초`;
+    return `${mins}분 ${remSec}초`;
+  }
 
   // ------------------------------------------------------------------
   // 유틸리티
@@ -186,11 +222,19 @@
     return `<span class="badge badge-muted">${esc(status)}</span>`;
   }
 
-  function renderPagination(containerEl, total, page, pageSize, onPage) {
+  function renderPagination(containerEl, total, page, pageSize, onPage, onPageSize = null) {
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const sizeSelectHtml = onPageSize
+      ? `<select class="select page-size-select" aria-label="페이지당 출력 개수">
+          ${PAGE_SIZE_OPTIONS.map(
+            (opt) => `<option value="${opt}" ${opt === pageSize ? "selected" : ""}>${opt}개씩 보기</option>`
+          ).join("")}
+        </select>`
+      : "";
     containerEl.innerHTML = `
       <span>총 ${fmtNum(total)}건 (${page} / ${totalPages} 페이지)</span>
       <div class="pagination-controls">
+        ${sizeSelectHtml}
         <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="${page - 1}">이전</button>
         <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${page + 1}">다음</button>
       </div>
@@ -201,6 +245,19 @@
         if (next >= 1 && next <= totalPages) onPage(next);
       });
     });
+    if (onPageSize) {
+      const sel = containerEl.querySelector(".page-size-select");
+      sel?.addEventListener("change", () => {
+        const nextSize = Number(sel.value);
+        if (PAGE_SIZE_OPTIONS.includes(nextSize)) {
+          state.pageSize = nextSize;
+          try {
+            localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(nextSize));
+          } catch (_e) {}
+          onPageSize(nextSize);
+        }
+      });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -255,7 +312,7 @@
         document.getElementById("kpi-last-sync-sub").textContent = "현재 백그라운드 수집 진행 중";
       } else {
         document.getElementById("kpi-last-sync-sub").textContent =
-          `+${fmtNum(latestRun.addedCount)} / ~${fmtNum(latestRun.updatedCount)} / -${fmtNum(latestRun.removedCount)} · 소요 ${latestRun.elapsedSeconds}초`;
+          `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;
       }
     } else {
       document.getElementById("kpi-last-sync-sub").textContent = "아직 수집 이력이 없습니다.";
@@ -394,10 +451,10 @@
             </div>
             <div class="run-counts">
               <span>#${r.id} · ${modeLabel}(${triggerLabel})</span>
-              <span class="c-add">+${fmtNum(r.addedCount)}</span>
-              <span class="c-upd">~${fmtNum(r.updatedCount)}</span>
-              <span class="c-del">-${fmtNum(r.removedCount)}</span>
-              <span>${r.elapsedSeconds}초</span>
+              <span class="c-add">추가 ${fmtNum(r.addedCount)}</span>
+              <span class="c-upd">수정 ${fmtNum(r.updatedCount)}</span>
+              <span class="c-del">삭제 ${fmtNum(r.removedCount)}</span>
+              <span>${fmtElapsed(r.elapsedSeconds)}</span>
             </div>
           </button>
         `;
@@ -447,7 +504,7 @@
     if (!state.selectedRunId) return;
     const qs = new URLSearchParams({
       page: String(state.runChangesPage),
-      page_size: "50",
+      page_size: String(state.pageSize),
     });
     if (state.runChangeType) qs.set("change_type", state.runChangeType);
     if (state.runChangeSearch) qs.set("q", state.runChangeSearch);
@@ -460,7 +517,7 @@
     document.getElementById("selected-run-title").textContent =
       `#${run.id} · ${fmtDateTime(run.startedAt)} (${run.mode === "initial" ? "최초 전체 수집" : "정기 전체 재동기화"})`;
     document.getElementById("selected-run-meta").textContent =
-      `상태: ${run.status} · 전체 ${fmtNum(run.totalCount)}건 · 위치확인 ${fmtNum(run.geocodedCount)} / 미확인 ${fmtNum(run.ungeocodedCount)} · API ${fmtNum(run.geocodeApiCalls)} · 소요 ${run.elapsedSeconds}초 · 버전 ${run.version || "-"}`;
+      `상태: ${run.status} · 전체 ${fmtNum(run.totalCount)}건 · 위치확인 ${fmtNum(run.geocodedCount)} / 미확인 ${fmtNum(run.ungeocodedCount)} · API ${fmtNum(run.geocodeApiCalls)} · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
 
     const actionsEl = document.getElementById("selected-run-actions");
     if (run.geocodeFailedCount > 0 && run.status !== "failed") {
@@ -530,6 +587,10 @@
       (nextPage) => {
         state.runChangesPage = nextPage;
         loadSelectedRunChanges();
+      },
+      () => {
+        state.runChangesPage = 1;
+        loadSelectedRunChanges();
       }
     );
   }
@@ -540,7 +601,7 @@
   async function loadStores() {
     const qs = new URLSearchParams({
       page: String(state.storesPage),
-      page_size: "50",
+      page_size: String(state.pageSize),
     });
     const q = document.getElementById("stores-search").value.trim();
     const status = document.getElementById("stores-filter-status").value;
@@ -607,6 +668,10 @@
       (nextPage) => {
         state.storesPage = nextPage;
         loadStores();
+      },
+      () => {
+        state.storesPage = 1;
+        loadStores();
       }
     );
   }
@@ -618,7 +683,7 @@
     const qs = new URLSearchParams();
     if (includePaging) {
       qs.set("page", String(state.failuresPage));
-      qs.set("page_size", "50");
+      qs.set("page_size", String(state.pageSize));
     }
     if (state.failuresRunId) qs.set("run_id", state.failuresRunId);
     if (state.failuresReason) qs.set("reason_code", state.failuresReason);
@@ -714,6 +779,10 @@
       data.pageSize,
       (nextPage) => {
         state.failuresPage = nextPage;
+        loadFailures();
+      },
+      () => {
+        state.failuresPage = 1;
         loadFailures();
       }
     );
@@ -997,6 +1066,11 @@
       showToast("최신 상태로 새로고침했습니다.");
     });
 
+    document.getElementById("btn-theme-toggle").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "light" ? "dark" : "light");
+    });
+
     document.getElementById("btn-trigger-sync").addEventListener("click", async () => {
       if (!window.confirm("지금 즉시 전체 데이터 수집을 백그라운드로 실행하시겠습니까?")) return;
       try {
@@ -1103,6 +1177,7 @@
 
   // 초기화
   async function init() {
+    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
     bindEvents();
     try {
       await loadOverview();
