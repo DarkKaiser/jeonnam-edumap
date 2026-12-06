@@ -79,6 +79,32 @@
     };
   }
 
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        // 폴백으로 진행
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_err) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
   function showToast(msg, isError = false) {
     const el = document.getElementById("toast-banner");
     el.textContent = msg;
@@ -908,11 +934,13 @@
       </div>
     `;
 
-    document.getElementById("btn-copy-addr")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(s.address || "").then(() => showToast("주소를 클립보드에 복사했습니다."));
+    document.getElementById("btn-copy-addr")?.addEventListener("click", async () => {
+      const ok = await copyText(s.address || "");
+      showToast(ok ? "주소를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
     });
-    document.getElementById("btn-copy-coords")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(coordsText).then(() => showToast("좌표를 클립보드에 복사했습니다."));
+    document.getElementById("btn-copy-coords")?.addEventListener("click", async () => {
+      const ok = await copyText(coordsText);
+      showToast(ok ? "좌표를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
     });
   }
 
@@ -924,7 +952,7 @@
   // ------------------------------------------------------------------
   // 탭 전환 & 이벤트 바인딩
   // ------------------------------------------------------------------
-  function switchTab(tabName) {
+  function switchTab(tabName, options = {}) {
     state.activeTab = tabName;
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       const active = btn.getAttribute("data-tab") === tabName;
@@ -938,7 +966,7 @@
     if (tabName === "runs") loadRuns();
     else if (tabName === "stores") loadStores();
     else if (tabName === "failures") loadFailures();
-    else if (tabName === "logs") loadLogFiles();
+    else if (tabName === "logs") loadLogFiles(options.preferredLogFile || null);
   }
 
   function bindEvents() {
@@ -957,8 +985,7 @@
 
     document.getElementById("server-status-pill").addEventListener("click", () => {
       if (state.overview?.serverStatus === "error") {
-        switchTab("logs");
-        loadLogFiles("jeonnam-edumap-server.error.log");
+        switchTab("logs", { preferredLogFile: "jeonnam-edumap-server.error.log" });
       } else {
         switchTab("runs");
       }
