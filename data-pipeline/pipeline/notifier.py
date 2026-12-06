@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse
@@ -13,6 +14,8 @@ import requests
 logger = logging.getLogger(__name__)
 
 MAX_ERROR_BODY_CHARS = 256
+_MAX_ASYNC_WORKERS = 2
+_MAX_PENDING_ASYNC_TASKS = 32
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,40 @@ class NotifyConfig:
 
 
 class BaseNotifier:
-    """알림 발송기 인터페이스."""
+    """알림 발송기 인터페이스 (제한된 워커 풀로 비동기 전송 폭주 방지)."""
+
+    _executor_lock = threading.Lock()
+    _executor: Optional[ThreadPoolExecutor] = None
+    _pending_semaphore = threading.BoundedSemaphore(_MAX_PENDING_ASYNC_TASKS)
+
+    @classmethod
+    def _get_executor(cls) -> ThreadPoolExecutor:
+        with cls._executor_lock:
+            if cls._executor is None:
+                cls._executor = ThreadPoolExecutor(
+                    max_workers=_MAX_ASYNC_WORKERS,
+                    thread_name_prefix="notifier-worker",
+                )
+            return cls._executor
+
+    def _submit_async(self, fn, message: str) -> None:
+        if not self._pending_semaphore.acquire(blocking=False):
+            logger.warning("비동기 알림 대기 큐가 가득 차서 이번 알림 전송을 생략합니다.")
+            return
+
+        def _task() -> None:
+            try:
+                fn(message)
+            except Exception:
+                logger.exception("비동기 알림 작업 중 예기치 않은 오류가 발생했습니다.")
+            finally:
+                self._pending_semaphore.release()
+
+        try:
+            self._get_executor().submit(_task)
+        except Exception:
+            self._pending_semaphore.release()
+            logger.exception("비동기 알림 작업 등록에 실패했습니다.")
 
     def notify(self, message: str) -> bool:
         raise NotImplementedError
@@ -46,20 +82,10 @@ class BaseNotifier:
         raise NotImplementedError
 
     def notify_async(self, message: str) -> None:
-        threading.Thread(
-            target=self.notify,
-            args=(message,),
-            name="notifier-info",
-            daemon=True,
-        ).start()
+        self._submit_async(self.notify, message)
 
     def notify_error_async(self, message: str) -> None:
-        threading.Thread(
-            target=self.notify_error,
-            args=(message,),
-            name="notifier-error",
-            daemon=True,
-        ).start()
+        self._submit_async(self.notify_error, message)
 
 
 class NoOpNotifier(BaseNotifier):
@@ -89,7 +115,17 @@ class NotifyClient(BaseNotifier):
             application_id=config.application_id.strip(),
             timeout_seconds=config.timeout_seconds,
         )
-        self.session = session or requests.Session()
+        self._injected_session = session
+        self._thread_local = threading.local()
+
+    def _get_session(self) -> requests.Session:
+        if self._injected_session is not None:
+            return self._injected_session
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._thread_local.session = sess
+        return sess
 
     def notify(self, message: str) -> bool:
         return self._send(message=message, error_occurred=False)
@@ -116,12 +152,15 @@ class NotifyClient(BaseNotifier):
         }
 
         try:
-            resp = self.session.post(
+            resp = self._get_session().post(
                 self.config.url,
                 json=payload,
                 headers=headers,
                 timeout=self.config.timeout_seconds,
             )
+            if 200 <= resp.status_code < 300:
+                return True
+            body = (resp.text or "").strip()
         except requests.RequestException as exc:
             logger.warning(
                 "notify-server 알림 전송 실패 (app=%s, error=%s): %s",
@@ -131,10 +170,6 @@ class NotifyClient(BaseNotifier):
             )
             return False
 
-        if 200 <= resp.status_code < 300:
-            return True
-
-        body = (resp.text or "").strip()
         if len(body) > MAX_ERROR_BODY_CHARS:
             body = body[:MAX_ERROR_BODY_CHARS] + "...(생략)"
         logger.warning(

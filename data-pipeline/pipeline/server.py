@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,7 +57,32 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self._etag_lock = threading.Lock()
         # key(path str) -> (st_mtime_ns, st_size, etag)
         self._etag_cache: dict[str, tuple[int, int, str]] = {}
+        self._error_notify_lock = threading.Lock()
+        # key((path, exc_type)) -> last_notified_monotonic
+        self._error_notify_last: dict[tuple[str, str], float] = {}
         super().__init__(server_address, EduMapRequestHandler)
+
+    def notify_error_with_cooldown(
+        self,
+        key: tuple[str, str],
+        message: str,
+        *,
+        cooldown_seconds: float = 60.0,
+    ) -> bool:
+        """동일 경로/예외의 5xx 연쇄 발생 시 텔레그램 알림 폭주를 막기 위해 쿨다운을 적용한다."""
+        now = time.monotonic()
+        with self._error_notify_lock:
+            last = self._error_notify_last.get(key)
+            if last is not None and (now - last) < cooldown_seconds:
+                return False
+            self._error_notify_last[key] = now
+            if len(self._error_notify_last) > 256:
+                cutoff = now - cooldown_seconds
+                self._error_notify_last = {
+                    k: v for k, v in self._error_notify_last.items() if v >= cutoff
+                }
+        self.notifier.notify_error_async(message)
+        return True
 
     def get_file_etag(self, file_path: Path, st_mtime_ns: int, st_size: int) -> str:
         """파일의 (mtime_ns, size) 기준으로 ETag를 캐싱해 304 요청 시 불필요한 디스크 읽기/해싱을 제거한다."""
@@ -129,10 +155,12 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
             logger.debug("클라이언트 연결 종료 (path=%s): %s", self.path, exc)
         except Exception as exc:
             logger.exception("HTTP 요청 처리 중 5xx 오류 발생 (path=%s): %s", self.path, exc)
-            self.server.notifier.notify_error_async(
+            err_path = urlsplit(getattr(self, "path", "") or "").path
+            self.server.notify_error_with_cooldown(
+                (err_path, type(exc).__name__),
                 f"[전남학생교육수당 서버 HTTP 500 오류]\n"
                 f"경로: {self.path}\n"
-                f"오류: {type(exc).__name__}: {exc}"
+                f"오류: {type(exc).__name__}: {exc}",
             )
             try:
                 self._send_json(

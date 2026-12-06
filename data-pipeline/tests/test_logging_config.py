@@ -308,3 +308,33 @@ def test_load_log_config_from_env_parses_and_falls_back_safely(
     assert cfg3.level == logging.DEBUG
     assert cfg3.max_bytes == DEFAULT_LOG_MAX_BYTES
     assert cfg3.backup_count == 0
+
+
+def test_daily_size_rotating_handler_enforces_max_total_bytes(tmp_path: Path):
+    """백업 파일 총합이 max_total_bytes를 초과하면 backup_count 미만이어도 가장 오래된 백업부터 정리한다."""
+    log_path = tmp_path / "jeonnam-edumap-server.log"
+    current_time = [datetime(2026, 12, 6, 10, 0, 0, tzinfo=KST)]
+    handler = DailySizeRotatingFileHandler(
+        filename=log_path,
+        max_bytes=120,
+        backup_count=50,
+        max_total_bytes=300,
+        now_provider=lambda: current_time[0],
+    )
+    handler.setFormatter(KSTFormatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+    test_logger = logging.getLogger("test.max_total_bytes")
+    test_logger.handlers.clear()
+    test_logger.propagate = False
+    test_logger.setLevel(logging.INFO)
+    test_logger.addHandler(handler)
+    try:
+        for i in range(6):
+            test_logger.info("log-entry-%d-%s", i, "X" * 80)
+        handler.flush()
+    finally:
+        test_logger.removeHandler(handler)
+        handler.close()
+
+    backups = sorted(tmp_path.glob("jeonnam-edumap-server.log.2026-12-06.*"))
+    assert len(backups) >= 1
+    assert sum(p.stat().st_size for p in backups) <= 300

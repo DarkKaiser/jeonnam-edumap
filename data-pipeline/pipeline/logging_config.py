@@ -18,8 +18,11 @@ KST = timezone(timedelta(hours=9))
 DEFAULT_APP_NAME = "jeonnam-edumap-server"
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024  # 10MB
 DEFAULT_LOG_BACKUP_COUNT = 30
+DEFAULT_LOG_MAX_TOTAL_MB = 256
+DEFAULT_LOG_MAX_TOTAL_BYTES = DEFAULT_LOG_MAX_TOTAL_MB * 1024 * 1024
 DEFAULT_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+_ANY_BACKUP_LOG_RE = re.compile(r"^.+?\.log\.(\d{4}-\d{2}-\d{2})(?:\.(\d+))?$")
 
 
 class KSTFormatter(logging.Formatter):
@@ -47,9 +50,11 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
         encoding: str = "utf-8",
         delay: bool = False,
         now_provider: Optional[Callable[[], datetime]] = None,
+        max_total_bytes: int = 0,
     ) -> None:
         self.max_bytes = max(0, int(max_bytes))
         self.backup_count = max(0, int(backup_count))
+        self.max_total_bytes = max(0, int(max_total_bytes))
         self._now_provider = now_provider or (lambda: datetime.now(KST))
 
         path = Path(filename)
@@ -126,33 +131,65 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
         return base.with_name(f"{base.name}.{date_str}.{next_seq}")
 
     def _cleanup_old_backups(self) -> None:
-        if self.backup_count <= 0:
-            return
-
         parent = Path(self.baseFilename).parent
         try:
             entries = list(parent.iterdir())
         except OSError:
             return
 
-        backups: list[tuple[str, int, Path]] = []
-        for entry in entries:
-            if not entry.is_file():
-                continue
-            m = self._backup_pattern.match(entry.name)
-            if not m:
-                continue
-            date_str = m.group(1)
-            seq = int(m.group(2)) if m.group(2) is not None else 0
-            backups.append((date_str, seq, entry))
+        if self.backup_count > 0:
+            backups: list[tuple[str, int, Path]] = []
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                m = self._backup_pattern.match(entry.name)
+                if not m:
+                    continue
+                date_str = m.group(1)
+                seq = int(m.group(2)) if m.group(2) is not None else 0
+                backups.append((date_str, seq, entry))
 
-        backups.sort(key=lambda item: (item[0], item[1]))
-        excess = len(backups) - self.backup_count
-        for _, _, old_path in backups[: max(0, excess)]:
+            backups.sort(key=lambda item: (item[0], item[1]))
+            excess = len(backups) - self.backup_count
+            for _, _, old_path in backups[: max(0, excess)]:
+                try:
+                    old_path.unlink()
+                except OSError:
+                    pass
+
+        # 로그 디렉토리 전체 백업 파일 용량 상한(max_total_bytes) 초과 시 가장 오래된 백업부터 정리
+        if self.max_total_bytes > 0:
             try:
-                old_path.unlink()
+                all_entries = list(parent.iterdir())
             except OSError:
-                pass
+                return
+            all_backups: list[tuple[str, int, float, int, Path]] = []
+            total_size = 0
+            for entry in all_entries:
+                if not entry.is_file():
+                    continue
+                m = _ANY_BACKUP_LOG_RE.match(entry.name)
+                if not m:
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                date_str = m.group(1)
+                seq = int(m.group(2)) if m.group(2) is not None else 0
+                all_backups.append((date_str, seq, st.st_mtime, st.st_size, entry))
+                total_size += st.st_size
+
+            if total_size > self.max_total_bytes:
+                all_backups.sort(key=lambda item: (item[0], item[1], item[2]))
+                for _, _, _, size, old_path in all_backups:
+                    if total_size <= self.max_total_bytes:
+                        break
+                    try:
+                        old_path.unlink()
+                        total_size -= size
+                    except OSError:
+                        pass
 
     def doRollover(self) -> None:
         if self.stream:
@@ -192,6 +229,7 @@ class LogConfig:
     max_bytes: int
     backup_count: int
     app_name: str = DEFAULT_APP_NAME
+    max_total_bytes: int = DEFAULT_LOG_MAX_TOTAL_BYTES
 
 
 @dataclass(frozen=True)
@@ -263,6 +301,11 @@ def load_log_config_from_env(
         DEFAULT_LOG_BACKUP_COUNT,
         minimum=0,
     )
+    max_total_mb = _parse_int(
+        os.getenv("LOG_MAX_TOTAL_MB"),
+        DEFAULT_LOG_MAX_TOTAL_MB,
+        minimum=0,
+    )
     return LogConfig(
         enabled=enabled,
         log_dir=log_dir,
@@ -270,6 +313,7 @@ def load_log_config_from_env(
         max_bytes=max_bytes,
         backup_count=backup_count,
         app_name=app_name,
+        max_total_bytes=max_total_mb * 1024 * 1024,
     )
 
 
@@ -322,6 +366,7 @@ def configure_logging(
                 backup_count=effective.backup_count,
                 encoding="utf-8",
                 now_provider=now_provider,
+                max_total_bytes=effective.max_total_bytes,
             )
             main_handler.setLevel(effective.level)
             main_handler.setFormatter(formatter)
@@ -333,6 +378,7 @@ def configure_logging(
                 backup_count=effective.backup_count,
                 encoding="utf-8",
                 now_provider=now_provider,
+                max_total_bytes=effective.max_total_bytes,
             )
             error_handler.setLevel(logging.ERROR)
             error_handler.setFormatter(formatter)

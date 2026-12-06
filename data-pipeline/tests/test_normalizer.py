@@ -168,3 +168,16 @@ def test_load_records_from_csv(tmp_path: Path):
     assert len(loaded) == 1
     assert loaded[0].source_seq_no == 500
     assert loaded[0].name == "알파문구"
+
+
+def test_resolve_category_code_word_boundary_and_book_rental():
+    from pipeline.categories import resolve_category_code
+
+    # 'IT' 부분문자열이 포함된 영문 업종명이 IT_DEVICES로 오분류되지 않아야 함
+    assert resolve_category_code(raw_category="Fitness Studio") == "OTHER"
+    assert resolve_category_code(raw_category="Guitar Shop") == "OTHER"
+    assert resolve_category_code(raw_category="IT 기기 판매") == "IT_DEVICES"
+    assert resolve_category_code(raw_category="IT기기") == "IT_DEVICES"
+    # '도서대여'는 '도서'(EDUCATION)가 아닌 ARTS_EXPERIENCE로 분류되어야 함
+    assert resolve_category_code(raw_category="도서대여점") == "ARTS_EXPERIENCE"
+    assert resolve_category_code(raw_category="도서 판매") == "EDUCATION"

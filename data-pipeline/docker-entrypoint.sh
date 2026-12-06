@@ -49,10 +49,13 @@ if [ -f "${CONFIG_FILE}" ]; then
             log_warn "유효하지 않은 환경변수 키를 건너뜁니다: ${key}"
             continue
         fi
-        val="${val%\"}"
-        val="${val#\"}"
-        val="${val%\'}"
-        val="${val#\'}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if [[ "${val}" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "${val}" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
         if [ -z "${!key+x}" ] || [ -z "${!key}" ]; then
             export "${key}=${val}"
         fi

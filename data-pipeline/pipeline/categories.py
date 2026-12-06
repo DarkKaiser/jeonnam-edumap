@@ -2,8 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
+
+_ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def _keyword_matches(keyword: str, text: str) -> bool:
+    """키워드 매칭: 순수 영문/숫자 약어('IT', 'SRT' 등)는 영문자 단어 경계를 검사해 오분류('Fitness'->IT)를 방지한다."""
+    if _ASCII_WORD_RE.match(keyword):
+        return bool(
+            re.search(
+                rf"(?<![A-Za-z]){re.escape(keyword)}(?![A-Za-z])",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+    return keyword.lower() in text.lower()
 
 
 @dataclass(frozen=True)
@@ -341,6 +357,9 @@ def resolve_category_code(
         compact_raw = cleaned_raw.replace(" ", "")
         if compact_raw in CATEGORY_BY_DISPLAY_NAME:
             return CATEGORY_BY_DISPLAY_NAME[compact_raw].code
+        # 짧은 상위 키워드('도서' 등)에 가려지지 않도록 복합 예외 키워드를 선행 검사
+        if "도서대여" in compact_raw:
+            return "ARTS_EXPERIENCE"
         # 체육용품/악기/안경 등 구체적 키워드를 우선 검사
         priority_order = (
             "OPTICAL",
@@ -358,7 +377,7 @@ def resolve_category_code(
         )
         for code in priority_order:
             category = CATEGORY_BY_CODE[code]
-            if any(kw.lower() in cleaned_raw.lower() for kw in category.keywords):
+            if any(_keyword_matches(kw, cleaned_raw) for kw in category.keywords):
                 return category.code
 
     return OTHER_CATEGORY.code

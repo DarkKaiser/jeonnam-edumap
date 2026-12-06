@@ -109,6 +109,11 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
         # 4. 미허용 경로 및 경로 순회 차단
         assert http.get(f"{base}/", timeout=5).status_code == 404
         assert http.get(f"{base}/../config.env", timeout=5).status_code == 404
+
+        # 5. 5xx 알림 쿨다운 검증 (60초 내 동일 경로/예외는 1회만 허용)
+        assert server.notify_error_with_cooldown(("/manifest.json", "OSError"), "err1", cooldown_seconds=60.0) is True
+        assert server.notify_error_with_cooldown(("/manifest.json", "OSError"), "err2", cooldown_seconds=60.0) is False
+        assert server.notify_error_with_cooldown(("/stores.json.gz", "OSError"), "err3", cooldown_seconds=60.0) is True
     finally:
         http.close()
         server.shutdown()

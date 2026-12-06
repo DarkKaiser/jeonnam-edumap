@@ -83,3 +83,28 @@ def test_create_notifier_from_env_falls_back_to_noop():
     notifier = create_notifier_from_env(url="", app_key="", debug=True)
     assert isinstance(notifier, NoOpNotifier)
     assert notifier.notify("hello") is False
+
+
+def test_notify_client_uses_thread_local_sessions():
+    import threading
+
+    client = NotifyClient(
+        NotifyConfig(
+            url="https://api.darkkaiser.com:2443/api/v1/notifications",
+            app_key="k",
+            application_id="jeonnam-edumap-server",
+        )
+    )
+    sessions: list[requests.Session] = []
+
+    def _capture() -> None:
+        sessions.append(client._get_session())
+
+    t1 = threading.Thread(target=_capture)
+    t2 = threading.Thread(target=_capture)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert len(sessions) == 2
+    assert sessions[0] is not sessions[1]
