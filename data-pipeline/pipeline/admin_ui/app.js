@@ -188,7 +188,7 @@
           ? `<div class="cell-mono">${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</div>`
           : "";
       const stage = item.geocodeStage ? `<div class="cell-sub">${esc(item.geocodeStage)}</div>` : "";
-      return `<span class="badge badge-geocoded">위치확인</span>${coords}${stage}`;
+      return `<span class="badge badge-geocoded">변환성공</span>${coords}${stage}`;
     }
     if (gs === "online_url") {
       return `<span class="badge badge-online">온라인 URL</span>`;
@@ -202,7 +202,7 @@
     const reason = item.geocodeFailReasonLabel
       ? `<div class="cell-sub">${esc(item.geocodeFailReasonLabel)}</div>`
       : "";
-    return `<span class="badge badge-failed">실패</span>${reason}`;
+    return `<span class="badge badge-failed">변환실패</span>${reason}`;
   }
 
   function renderChangeBadge(changeType) {
@@ -210,6 +210,14 @@
     if (changeType === "updated") return `<span class="badge badge-updated">수정</span>`;
     if (changeType === "removed") return `<span class="badge badge-removed">삭제</span>`;
     return `<span class="badge badge-muted">${esc(changeType)}</span>`;
+  }
+
+  function runStatusLabel(status) {
+    if (status === "success") return "갱신완료";
+    if (status === "no_change") return "변동없음";
+    if (status === "running") return "수집중";
+    if (status === "failed") return "오류";
+    return status || "-";
   }
 
   function renderRunStatusBadge(status) {
@@ -313,7 +321,7 @@
     const hist = data.history || {};
     document.getElementById("kpi-stores-total").textContent = `${fmtNum(hist.totalMasterCount)}건`;
     document.getElementById("kpi-stores-sub").textContent =
-      `운영중 ${fmtNum(hist.activeStoreCount)}건 · 삭제 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
+      `등록됨 ${fmtNum(hist.activeStoreCount)}건 · 삭제됨 ${fmtNum(hist.deletedStoreCount)}건 · 총 ${fmtNum(hist.totalRunCount)}회 수집`;
 
     // KPI 4: 지오코딩 현황
     const rate = Number(hist.geocodeSuccessRate || 0);
@@ -322,7 +330,7 @@
     document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
     document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
     document.getElementById("kpi-geo-sub").textContent =
-      `성공 ${fmtNum(hist.activeGeocodedCount)}건 · 실패 ${fmtNum(failCount)}건`;
+      `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}`;
     const latestCompleted = hist.latestCompletedRun;
     document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
       ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
@@ -500,7 +508,7 @@
     document.getElementById("selected-run-title").textContent =
       `#${run.id} · ${fmtDateTime(run.startedAt)} (${run.mode === "initial" ? "최초 전체 수집" : "정기 전체 재동기화"})`;
     document.getElementById("selected-run-meta").textContent =
-      `상태: ${run.status} · 전체 ${fmtNum(run.totalCount)}건 · 위치확인 ${fmtNum(run.geocodedCount)} / 미확인 ${fmtNum(run.ungeocodedCount)} · API ${fmtNum(run.geocodeApiCalls)} · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
+      `상태: ${runStatusLabel(run.status)} · 전체 ${fmtNum(run.totalCount)}건 · 지오코딩 성공 ${fmtNum(run.geocodedCount)} / 실패 ${fmtNum(run.ungeocodedCount)} (API ${fmtNum(run.geocodeApiCalls)}회 · 재사용 ${fmtNum(run.geocodeCacheHits)}건) · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
 
     const actionsEl = document.getElementById("selected-run-actions");
     if (run.geocodeFailedCount > 0 && run.status !== "failed") {
@@ -608,7 +616,7 @@
           const statusBadge =
             s.status === "deleted"
               ? `<span class="badge badge-deleted">삭제됨</span>`
-              : `<span class="badge badge-active">운영중</span>`;
+              : `<span class="badge badge-active">등록됨</span>`;
           const historyLines = [
             `<div>추가: ${esc(fmtShortDate(s.firstSeenAt))}</div>`,
             s.lastUpdatedAt ? `<div class="c-upd">수정: ${esc(fmtShortDate(s.lastUpdatedAt))}</div>` : "",
@@ -893,7 +901,7 @@
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").textContent = `ID: ${s.id} · 원본번호: #${s.sourceSeqNo}`;
     document.getElementById("drawer-badges").innerHTML = `
-      ${s.status === "deleted" ? '<span class="badge badge-deleted">삭제됨</span>' : '<span class="badge badge-active">운영중</span>'}
+      ${s.status === "deleted" ? '<span class="badge badge-deleted">삭제됨</span>' : '<span class="badge badge-active">등록됨</span>'}
       <span class="badge badge-muted">${esc(s.categoryName)}</span>
     `;
 

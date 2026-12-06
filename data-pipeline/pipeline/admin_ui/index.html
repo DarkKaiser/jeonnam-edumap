@@ -67,7 +67,7 @@
       <article class="kpi-card">
         <div class="kpi-label">누적 사용처</div>
         <div class="kpi-value" id="kpi-stores-total">-</div>
-        <div class="kpi-sub" id="kpi-stores-sub">활성 0 / 삭제 0</div>
+        <div class="kpi-sub" id="kpi-stores-sub">등록됨 0건 · 삭제됨 0건</div>
       </article>
 
       <article class="kpi-card kpi-clickable" id="kpi-geo-card" title="클릭하여 지오코딩 실패 추적 화면으로 이동">
@@ -77,7 +77,7 @@
         </div>
         <div class="kpi-value" id="kpi-geo-rate">-</div>
         <div class="progress-bar"><div class="progress-fill" id="kpi-geo-bar"></div></div>
-        <div class="kpi-sub" id="kpi-geo-sub">성공 0건 · 실패 0건</div>
+        <div class="kpi-sub" id="kpi-geo-sub">전체 0건 중 성공 0 · 실패 0</div>
         <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 수집 이력 없음</div>
       </article>
     </section>
@@ -185,7 +185,7 @@
           />
           <select id="stores-filter-status" class="select">
             <option value="">상태: 전체</option>
-            <option value="active">운영중</option>
+            <option value="active">등록됨</option>
             <option value="deleted">삭제됨</option>
           </select>
           <select id="stores-filter-sigungu" class="select">
@@ -196,9 +196,9 @@
           </select>
           <select id="stores-filter-geocode" class="select">
             <option value="">지오코딩: 전체</option>
-            <option value="geocoded">위치확인</option>
-            <option value="ungeocoded">미확인(전체)</option>
-            <option value="failed">실패(주소/범위)</option>
+            <option value="geocoded">변환성공</option>
+            <option value="ungeocoded">변환실패(전체)</option>
+            <option value="failed">주소·범위 실패</option>
             <option value="online_url">온라인 URL</option>
             <option value="transient_error">일시 오류</option>
           </select>
