@@ -180,9 +180,12 @@
     `;
   }
 
-  function renderGeocodeBadge(item) {
+  function renderGeocodeBadge(item, { badgeOnly = false } = {}) {
     const gs = item.geocodeStatus;
     if (gs === "geocoded") {
+      if (badgeOnly) {
+        return `<span class="badge badge-geocoded">변환성공</span>`;
+      }
       const coords =
         item.latitude !== null && item.longitude !== null
           ? `<div class="cell-mono cell-coords">${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</div>`
@@ -198,6 +201,9 @@
     }
     if (gs === "noop") {
       return `<span class="badge badge-muted">미사용(none)</span>`;
+    }
+    if (badgeOnly) {
+      return `<span class="badge badge-failed">변환실패</span>`;
     }
     const reason = item.geocodeFailReasonLabel
       ? `<div class="cell-sub">${esc(item.geocodeFailReasonLabel)}</div>`
@@ -877,28 +883,35 @@
   // ------------------------------------------------------------------
   // 공통 우측 슬라이드 상세 드로어
   // ------------------------------------------------------------------
+  let drawerRequestSeq = 0;
+
   async function openStoreDrawer(storeId) {
     if (!storeId) return;
+    const reqSeq = ++drawerRequestSeq;
     const drawer = document.getElementById("store-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     const body = document.getElementById("drawer-body");
 
-    drawer.classList.remove("hidden");
-    backdrop.classList.remove("hidden");
+    drawer.classList.add("open");
+    drawer.setAttribute("aria-hidden", "false");
+    backdrop.classList.add("open");
+    backdrop.setAttribute("aria-hidden", "false");
     document.getElementById("drawer-title").textContent = "불러오는 중...";
     document.getElementById("drawer-badges").innerHTML = "";
     document.getElementById("drawer-subtitle").textContent = storeId;
     body.innerHTML = `<div class="empty-state">상세 정보를 불러오는 중입니다...</div>`;
 
     const resp = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}`);
+    if (reqSeq !== drawerRequestSeq) return;
     if (!resp.ok) {
       body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
       return;
     }
     const data = await resp.json();
+    if (reqSeq !== drawerRequestSeq) return;
     const s = data.store;
     const timeline = data.timeline || [];
-    const failure = data.latestGeocodeFailure;
+    const failure = s.geocodeStatus === "geocoded" ? null : data.latestGeocodeFailure;
 
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").textContent = `ID: ${s.id} · 원본번호: #${s.sourceSeqNo}`;
@@ -912,25 +925,28 @@
         ? `${Number(s.latitude).toFixed(6)}, ${Number(s.longitude).toFixed(6)}`
         : "없음";
 
-    const failDetailHtml = failure
-      ? `
-        <div class="kv-k">실패 사유</div>
-        <div class="kv-v"><span class="badge badge-failed">${esc(failure.reasonLabel)}</span> (${esc(failure.reasonCode)})<div class="cell-sub">${esc(failure.reasonDetail)}</div></div>
-        <div class="kv-k">시도 쿼리</div>
-        <div class="kv-v">
-          ${
-            failure.attemptedQueries?.length
-              ? `<ol class="query-list">${failure.attemptedQueries.map((q) => `<li>${esc(q)}</li>`).join("")}</ol>`
-              : "-"
-          }
-        </div>
-      `
-      : s.geocodeFailReasonCode
-      ? `
-        <div class="kv-k">실패 사유</div>
-        <div class="kv-v">${esc(s.geocodeFailReasonLabel || s.geocodeFailReasonCode)}<div class="cell-sub">${esc(s.geocodeFailReasonDetail || "")}</div></div>
-      `
-      : "";
+    const failDetailHtml =
+      s.geocodeStatus === "geocoded"
+        ? ""
+        : failure
+        ? `
+          <div class="kv-k">실패 사유</div>
+          <div class="kv-v"><span class="badge badge-failed">${esc(failure.reasonLabel)}</span> (${esc(failure.reasonCode)})<div class="cell-sub">${esc(failure.reasonDetail)}</div></div>
+          <div class="kv-k">시도 쿼리</div>
+          <div class="kv-v">
+            ${
+              failure.attemptedQueries?.length
+                ? `<ol class="query-list">${failure.attemptedQueries.map((q) => `<li>${esc(q)}</li>`).join("")}</ol>`
+                : "-"
+            }
+          </div>
+        `
+        : s.geocodeFailReasonCode
+        ? `
+          <div class="kv-k">실패 사유</div>
+          <div class="kv-v">${esc(s.geocodeFailReasonLabel || s.geocodeFailReasonCode)}<div class="cell-sub">${esc(s.geocodeFailReasonDetail || "")}</div></div>
+        `
+        : "";
 
     const timelineHtml = timeline.length
       ? timeline
@@ -972,7 +988,7 @@
       <div class="drawer-section">
         <h4>지오코딩 상세</h4>
         <div class="kv-list">
-          <div class="kv-k">상태</div><div class="kv-v">${renderGeocodeBadge(s)}</div>
+          <div class="kv-k">상태</div><div class="kv-v">${renderGeocodeBadge(s, { badgeOnly: true })}</div>
           <div class="kv-k">좌표</div><div class="kv-v cell-mono">${esc(coordsText)}</div>
           <div class="kv-k">매칭 단계</div><div class="kv-v cell-mono">${esc(s.geocodeStage || "-")}</div>
           <div class="kv-k">매칭 쿼리</div><div class="kv-v">${esc(s.geocodeMatchedQuery || "-")}</div>
@@ -1003,8 +1019,13 @@
   }
 
   function closeStoreDrawer() {
-    document.getElementById("store-drawer").classList.add("hidden");
-    document.getElementById("drawer-backdrop").classList.add("hidden");
+    drawerRequestSeq++;
+    const drawer = document.getElementById("store-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    drawer.classList.remove("open");
+    drawer.setAttribute("aria-hidden", "true");
+    backdrop.classList.remove("open");
+    backdrop.setAttribute("aria-hidden", "true");
   }
 
   // ------------------------------------------------------------------

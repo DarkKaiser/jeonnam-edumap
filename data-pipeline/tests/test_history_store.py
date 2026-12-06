@@ -255,3 +255,108 @@ def test_history_store_fail_run_and_interrupted_recovery(tmp_path: Path):
     assert failed_row is not None
     assert failed_row["status"] == "failed"
     assert failed_row["errorMessage"] == "테이블 구조 변경 감지"
+
+
+def test_store_detail_hides_stale_geocode_failure_after_success(tmp_path: Path):
+    """이전 회차에서 지오코딩 실패했던 매장이 이후 회차에서 변환성공하면 latestGeocodeFailure는 None이어야 한다."""
+    store = HistoryStore(tmp_path / "history.db")
+    t1 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    t2 = t1 + timedelta(hours=1)
+
+    # 1회차: 변환 실패
+    s_fail = _store("s_recover", "큰별스터디카페", sigungu="목포시", address="전남광주통합특별시 목포시 청호로219번길", lat=None, lng=None)
+    r1 = store.start_run(mode="initial", trigger_source="scheduler", started_at=t1)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=1,
+        added_count=1,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=0,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=0,
+            api_calls=4,
+            succeeded=0,
+            failed=1,
+            failures=(
+                GeocodeFailureRecord(
+                    store_id="s_recover",
+                    source_seq_no=1,
+                    sigungu="목포시",
+                    name="큰별스터디카페",
+                    category="EDUCATION",
+                    address=s_fail.address,
+                    reason_code=FAIL_REASON_NO_RESULT,
+                    reason_detail="주소·키워드 검색 결과 없음",
+                    attempted_queries=("stage1_official:목포시 청호로219번길",),
+                ),
+            ),
+            store_results={
+                "s_recover": GeocodeResult(
+                    None,
+                    None,
+                    stage="failed",
+                    fail_reason_code=FAIL_REASON_NO_RESULT,
+                    fail_reason_detail="주소·키워드 검색 결과 없음",
+                ),
+            },
+        ),
+        merged_stores=[s_fail],
+        added_ids={"s_recover"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t1 + timedelta(seconds=1),
+    )
+
+    detail_failed = store.get_store_detail("s_recover")
+    assert detail_failed is not None
+    assert detail_failed["store"]["geocodeStatus"] == "failed"
+    assert detail_failed["latestGeocodeFailure"] is not None
+    assert detail_failed["latestGeocodeFailure"]["reasonCode"] == FAIL_REASON_NO_RESULT
+
+    # 2회차: 폴백 개선으로 변환 성공
+    s_ok = _store("s_recover", "큰별스터디카페", sigungu="목포시", address="전남광주통합특별시 목포시 청호로219번길", lat=34.80749, lng=126.367529)
+    r2 = store.start_run(mode="full", trigger_source="admin", started_at=t2)
+    store.complete_run(
+        r2,
+        changed=True,
+        version="v2",
+        total_count=1,
+        added_count=0,
+        updated_count=1,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=0,
+            api_calls=1,
+            succeeded=1,
+            failed=0,
+            failures=(),
+            store_results={
+                "s_recover": GeocodeResult(
+                    34.80749,
+                    126.367529,
+                    matched_query="목포시 노을N플레이스",
+                    stage="stage3_building_keyword",
+                ),
+            },
+        ),
+        merged_stores=[s_ok],
+        added_ids=set(),
+        updated_ids={"s_recover"},
+        removed_stores=[],
+        finished_at=t2 + timedelta(seconds=1),
+    )
+
+    detail_ok = store.get_store_detail("s_recover")
+    assert detail_ok is not None
+    assert detail_ok["store"]["geocodeStatus"] == "geocoded"
+    assert detail_ok["latestGeocodeFailure"] is None

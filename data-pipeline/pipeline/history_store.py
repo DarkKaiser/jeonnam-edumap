@@ -994,32 +994,33 @@ class HistoryStore:
                 (store_id,),
             ).fetchall()
 
-            latest_failure_row = conn.execute(
-                """
-                SELECT *
-                  FROM geocode_failures
-                 WHERE store_id = ?
-                 ORDER BY run_id DESC, id DESC
-                 LIMIT 1
-                """,
-                (store_id,),
-            ).fetchone()
-
             latest_failure = None
-            if latest_failure_row is not None:
-                try:
-                    attempted = json.loads(latest_failure_row["attempted_queries"] or "[]")
-                except json.JSONDecodeError:
-                    attempted = []
-                rcode = latest_failure_row["reason_code"]
-                latest_failure = {
-                    "runId": latest_failure_row["run_id"],
-                    "reasonCode": rcode,
-                    "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
-                    "reasonDetail": latest_failure_row["reason_detail"],
-                    "attemptedQueries": attempted,
-                    "occurredAt": latest_failure_row["occurred_at"],
-                }
+            if row["geocode_status"] != "geocoded":
+                latest_failure_row = conn.execute(
+                    """
+                    SELECT *
+                      FROM geocode_failures
+                     WHERE store_id = ?
+                     ORDER BY run_id DESC, id DESC
+                     LIMIT 1
+                    """,
+                    (store_id,),
+                ).fetchone()
+
+                if latest_failure_row is not None:
+                    try:
+                        attempted = json.loads(latest_failure_row["attempted_queries"] or "[]")
+                    except json.JSONDecodeError:
+                        attempted = []
+                    rcode = latest_failure_row["reason_code"]
+                    latest_failure = {
+                        "runId": latest_failure_row["run_id"],
+                        "reasonCode": rcode,
+                        "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
+                        "reasonDetail": latest_failure_row["reason_detail"],
+                        "attemptedQueries": attempted,
+                        "occurredAt": latest_failure_row["occurred_at"],
+                    }
 
             timeline = [
                 {
