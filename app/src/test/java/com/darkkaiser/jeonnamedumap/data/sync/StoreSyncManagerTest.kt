@@ -141,6 +141,100 @@ class StoreSyncManagerTest {
         assertEquals(listOf(originalId), writer.stores.map { it.id })
     }
 
+    @Test
+    fun `ETag 저장 후 If-None-Match 304 응답을 처리하고 stores 요청에 Accept-Encoding identity를 명시한다`() = runTest {
+        val manager = createManager(server.url("/manifest.json").toString())
+        manager.ensureSeedLoaded()
+
+        val remoteJson = """
+            [
+              {
+                "id": "r10",
+                "sourceSeqNo": 10,
+                "name": "순천중앙서점",
+                "category": "EDUCATION",
+                "rawCategory": "서점",
+                "sigungu": "순천시",
+                "address": "전남광주통합특별시 순천시 중앙로 10",
+                "latitude": 34.9506,
+                "longitude": 127.4872
+              }
+            ]
+        """.trimIndent()
+        val gzipBytes = gzip(remoteJson.toByteArray(Charsets.UTF_8))
+        val sha256 = StoreSyncManager.sha256Hex(gzipBytes)
+        val manifestJson = """
+            {
+              "schemaVersion": 1,
+              "version": "20261207-070000-10",
+              "totalCount": 1,
+              "geocodedCount": 1,
+              "ungeocodedCount": 0,
+              "dataFile": "stores.json.gz",
+              "sha256": "$sha256"
+            }
+        """.trimIndent()
+
+        // 1. 최초 원격 동기화: ETag 저장 + Accept-Encoding: identity 확인
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("ETag", "\"etag-v1\"")
+                .setBody(manifestJson),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+
+        val updated = manager.syncFromRemote(force = false)
+        assertTrue(updated is SyncResult.Updated)
+        assertEquals("\"etag-v1\"", metaStore.readMetadata().manifestEtag)
+
+        val firstManifestReq = server.takeRequest()
+        assertNull(firstManifestReq.getHeader("If-None-Match"))
+        val dataReq = server.takeRequest()
+        assertEquals("identity", dataReq.getHeader("Accept-Encoding"))
+
+        // 2. 재동기화: If-None-Match 전송 -> 304 Not Modified 시 번들 다운로드 없이 UpToDate
+        server.enqueue(MockResponse().setResponseCode(304).addHeader("ETag", "\"etag-v1\""))
+        val notModified = manager.syncFromRemote(force = false)
+        assertTrue(notModified is SyncResult.UpToDate)
+        assertEquals("20261207-070000-10", (notModified as SyncResult.UpToDate).version)
+
+        val secondManifestReq = server.takeRequest()
+        assertEquals("\"etag-v1\"", secondManifestReq.getHeader("If-None-Match"))
+
+        // 3. force=true 강제 동기화 시에는 If-None-Match를 생략
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("ETag", "\"etag-v2\"").setBody(manifestJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+        val forced = manager.syncFromRemote(force = true)
+        assertTrue(forced is SyncResult.Updated)
+        assertNull(server.takeRequest().getHeader("If-None-Match"))
+        assertEquals("identity", server.takeRequest().getHeader("Accept-Encoding"))
+        assertEquals("\"etag-v2\"", metaStore.readMetadata().manifestEtag)
+    }
+
+    @Test
+    fun `지원하지 않는 schemaVersion 수신 시 기존 로컬 데이터를 보호하고 실패를 반환한다`() = runTest {
+        val manager = createManager(server.url("/manifest.json").toString())
+        manager.ensureSeedLoaded()
+        val originalId = writer.stores.first().id
+
+        val futureManifest = """
+            {
+              "schemaVersion": 2,
+              "version": "20270101-000000-1",
+              "dataFile": "stores.json.gz",
+              "sha256": "abc"
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(futureManifest))
+
+        val result = manager.syncFromRemote(force = false)
+        assertTrue(result is SyncResult.Failed)
+        assertTrue((result as SyncResult.Failed).message.contains("스키마 버전"))
+        assertEquals(listOf(originalId), writer.stores.map { it.id })
+        assertEquals(1, server.requestCount)
+    }
+
     private fun createManager(url: String): StoreSyncManager = StoreSyncManager(
         localWriter = writer,
         metadataStore = metaStore,

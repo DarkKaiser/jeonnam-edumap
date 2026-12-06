@@ -97,12 +97,27 @@ class StoreSyncManager(
             ?: return@withContext SyncResult.Failed("유효하지 않은 동기화 URL 형식입니다.")
 
         return@withContext try {
-            val manifestReq = Request.Builder()
+            val currentMeta = metadataStore.readMetadata()
+            val hasLocalData = localWriter.countAll() > 0
+
+            val manifestReqBuilder = Request.Builder()
                 .url(manifestHttpUrl)
                 .header("Cache-Control", "no-cache")
-                .build()
+            if (!force && hasLocalData && currentMeta.manifestEtag.isNotBlank()) {
+                manifestReqBuilder.header("If-None-Match", currentMeta.manifestEtag)
+            }
+            val manifestReq = manifestReqBuilder.build()
 
+            var responseEtag = ""
             val manifestBody = okHttpClient.newCall(manifestReq).execute().use { resp ->
+                responseEtag = resp.header("ETag")?.trim().orEmpty()
+                if (resp.code == HTTP_NOT_MODIFIED) {
+                    val effectiveEtag = responseEtag.ifBlank { currentMeta.manifestEtag }
+                    if (effectiveEtag != currentMeta.manifestEtag) {
+                        metadataStore.updateMetadata(currentMeta.copy(manifestEtag = effectiveEtag))
+                    }
+                    return@withContext SyncResult.UpToDate(currentMeta.version)
+                }
                 if (!resp.isSuccessful) {
                     return@withContext SyncResult.Failed("메타데이터 조회 실패 (HTTP ${resp.code})")
                 }
@@ -111,15 +126,27 @@ class StoreSyncManager(
             }
 
             val manifest = json.decodeFromString<RemoteManifestDto>(manifestBody)
-            val currentMeta = metadataStore.readMetadata()
-            if (!force && currentMeta.version == manifest.version && localWriter.countAll() > 0) {
+            if (manifest.schemaVersion !in 1..SUPPORTED_SCHEMA_VERSION) {
+                return@withContext SyncResult.Failed(
+                    "지원하지 않는 데이터 스키마 버전(v${manifest.schemaVersion})입니다. 앱을 최신 버전으로 업데이트해 주세요.",
+                )
+            }
+            if (!force && currentMeta.version == manifest.version && hasLocalData) {
+                if (responseEtag.isNotBlank() && responseEtag != currentMeta.manifestEtag) {
+                    metadataStore.updateMetadata(currentMeta.copy(manifestEtag = responseEtag))
+                }
                 return@withContext SyncResult.UpToDate(manifest.version)
             }
 
             val dataHttpUrl = manifestHttpUrl.resolve(manifest.dataFile)
                 ?: return@withContext SyncResult.Failed("데이터 파일 상대 경로 해석 실패: ${manifest.dataFile}")
 
-            val gzipBytes = okHttpClient.newCall(Request.Builder().url(dataHttpUrl).build())
+            val dataReq = Request.Builder()
+                .url(dataHttpUrl)
+                .header("Accept-Encoding", "identity")
+                .build()
+
+            val gzipBytes = okHttpClient.newCall(dataReq)
                 .execute()
                 .use { resp ->
                     if (!resp.isSuccessful) {
@@ -156,6 +183,7 @@ class StoreSyncManager(
                     dataSource = "REMOTE",
                     totalCount = entities.size,
                     geocodedCount = geocodedCount,
+                    manifestEtag = responseEtag,
                 ),
             )
             SyncResult.Updated(
@@ -170,6 +198,8 @@ class StoreSyncManager(
 
     companion object {
         const val SEED_VERSION = "seed-v1"
+        const val SUPPORTED_SCHEMA_VERSION = 1
+        private const val HTTP_NOT_MODIFIED = 304
 
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

@@ -236,3 +236,116 @@ def test_fetch_all_pages_does_not_stop_early_when_total_pages_remains():
     records = fetcher.fetch_all_pages()
     assert sess.pages_called == ["1", "2"]
     assert [r.name for r in records] == ["여수서점1", "목포서점2"]
+
+
+def test_parse_jge_list_html_resolves_reordered_and_extra_columns():
+    """테이블 컬럼 순서가 변경되거나 전화번호 컬럼이 추가되어도 헤더 기반으로 정확히 파싱한다."""
+    reordered_html = """
+    <html><body>
+      <table>
+        <thead>
+          <tr><th>번호</th><th>상호명</th><th>전화번호</th><th>지역</th><th>주소</th><th>업종</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>101</td><td>순천행복서점</td><td>061-740-1234</td><td>순천</td>
+            <td>전남광주통합특별시 순천시 중앙로 10</td><td>서점</td>
+          </tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    parsed = parse_jge_list_html(reordered_html)
+    assert len(parsed.records) == 1
+    rec = parsed.records[0]
+    assert rec.source_seq_no == 101
+    assert rec.name == "순천행복서점"
+    assert rec.phone == "061-740-1234"
+    assert rec.region == "순천"
+    assert rec.address == "전남광주통합특별시 순천시 중앙로 10"
+    assert rec.raw_category == "서점"
+
+
+def test_fetch_full_with_categories_raises_on_broken_category_first_page():
+    """카테고리 1페이지에서 정상 빈 안내 문구 없이 0건이 파싱되면 DomStructureError로 구조 변경을 감지한다."""
+    broken_cat_html = """
+    <html><body>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody><tr><td>구조변경</td><td>컬럼부족</td></tr></tbody>
+      </table>
+    </body></html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def post(self, url, data=None, timeout=None):
+            if not data.get("searchCate1"):
+                return FakeResp(SAMPLE_HTML_PAGE_1)
+            return FakeResp(broken_cat_html)
+
+    fetcher = JgeFetcher(list_co=50, delay_seconds=0.0, session=FakeSession())  # type: ignore[arg-type]
+    with pytest.raises(DomStructureError):
+        fetcher.fetch_full_with_categories(max_pages_per_category=1)
+
+
+def test_fetch_page_does_not_retry_permanent_4xx_and_retries_5xx(monkeypatch: pytest.MonkeyPatch):
+    """HTTP 404 등 영구 4xx 오류는 재시도 없이 즉시 실패하고, 503은 재시도 후 복구한다."""
+    import requests
+    from pipeline.jge_fetcher import JgeFetchError
+
+    monkeypatch.setattr("pipeline.jge_fetcher.time.sleep", lambda _sec: None)
+
+    class FakeHttpResp:
+        def __init__(self, status_code: int, text: str = "") -> None:
+            self.status_code = status_code
+            self.text = text
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+    # 1. 404 -> 재시도 없이 정확히 1회 호출 후 JgeFetchError
+    calls_404 = []
+
+    class Session404:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def post(self, url, data=None, timeout=None):
+            calls_404.append(1)
+            return FakeHttpResp(404)
+
+    fetcher_404 = JgeFetcher(max_retries=3, delay_seconds=0.0, session=Session404())  # type: ignore[arg-type]
+    with pytest.raises(JgeFetchError, match="영구 HTTP 오류"):
+        fetcher_404.fetch_page(curr_page=1)
+    assert len(calls_404) == 1
+
+    # 2. 503 -> 2회째에 200 정상 응답으로 복구
+    calls_503 = []
+
+    class Session503:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def post(self, url, data=None, timeout=None):
+            calls_503.append(1)
+            if len(calls_503) == 1:
+                return FakeHttpResp(503)
+            return FakeHttpResp(200, SAMPLE_HTML_PAGE_1)
+
+    fetcher_503 = JgeFetcher(max_retries=3, delay_seconds=0.0, session=Session503())  # type: ignore[arg-type]
+    parsed = fetcher_503.fetch_page(curr_page=1)
+    assert len(calls_503) == 2
+    assert len(parsed.records) == 2

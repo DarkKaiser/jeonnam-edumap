@@ -60,6 +60,7 @@ data class SyncMetadata(
     val dataSource: String = "SEED",
     val totalCount: Int = 0,
     val geocodedCount: Int = 0,
+    val manifestEtag: String = "",
 )
 
 sealed interface SyncResult {

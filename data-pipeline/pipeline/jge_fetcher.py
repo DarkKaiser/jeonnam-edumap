@@ -22,6 +22,51 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (compatible; JeonnamEduMapCollector/1.0; "
     "+https://github.com/DarkKaiser/jeonnam-edumap)"
 )
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+_DEFAULT_COLUMN_MAP: dict[str, int] = {
+    "seq": 0,
+    "region": 1,
+    "name": 2,
+    "raw_category": 3,
+    "address": 4,
+}
+
+
+def _resolve_column_indices(table) -> dict[str, int]:
+    """테이블 헤더(<th>)에서 컬럼 인덱스를 동적으로 매핑한다.
+
+    헤더가 없는 단순 테이블은 기존 5컬럼 기본 순서를 사용하고,
+    헤더가 존재하지만 필수 컬럼(상호명·주소)을 찾지 못하면 DomStructureError를 발생시킨다.
+    """
+    thead = table.find("thead")
+    header_cells = thead.find_all("th") if thead else []
+    if not header_cells:
+        first_tr = table.find("tr")
+        header_cells = first_tr.find_all("th") if first_tr else []
+    if not header_cells:
+        return dict(_DEFAULT_COLUMN_MAP)
+
+    col_map: dict[str, int] = {}
+    for idx, th in enumerate(header_cells):
+        text = re.sub(r"\s+", "", th.get_text(" ", strip=True)).lower()
+        if "seq" not in col_map and (text in ("번호", "순번", "no", "no.") or "번호" in text and "전화" not in text):
+            col_map["seq"] = idx
+        elif "region" not in col_map and any(k in text for k in ("지역", "시군", "시·군", "관할")):
+            col_map["region"] = idx
+        elif "name" not in col_map and any(k in text for k in ("상호", "가맹점", "업체", "매장")):
+            col_map["name"] = idx
+        elif "raw_category" not in col_map and any(k in text for k in ("업종", "분류")):
+            col_map["raw_category"] = idx
+        elif "address" not in col_map and any(k in text for k in ("주소", "소재지")):
+            col_map["address"] = idx
+        elif "phone" not in col_map and any(k in text for k in ("전화", "연락처")):
+            col_map["phone"] = idx
+
+    if "name" not in col_map or "address" not in col_map:
+        raise DomStructureError(
+            "jge.go.kr 사용처 테이블 헤더에서 필수 컬럼(상호명/주소)을 찾을 수 없습니다 (HTML DOM 구조 변경 의심)."
+        )
+    return col_map
 
 
 class JgeFetchError(RuntimeError):
@@ -118,11 +163,23 @@ def parse_jge_list_html(
                 "jge.go.kr 사용처 테이블을 찾을 수 없습니다 (HTML DOM 구조 변경 의심)."
             )
 
+    col_map = _resolve_column_indices(target_table)
+    required_max_idx = max(
+        idx for key, idx in col_map.items() if key != "phone"
+    )
+    seq_idx = col_map.get("seq")
+    region_idx = col_map.get("region")
+    name_idx = col_map["name"]
+    raw_cat_idx = col_map.get("raw_category")
+    address_idx = col_map["address"]
+    phone_idx = col_map.get("phone")
+
     tbody = target_table.find("tbody") or target_table
     rows = tbody.find_all("tr")
 
     records: list[RawStoreRecord] = []
     empty_notice_found = False
+    auto_seq = 0
     for row in rows:
         cells = row.find_all("td")
         if not cells:
@@ -132,29 +189,42 @@ def parse_jge_list_html(
             if any(k in cell_text for k in ("데이터가 없", "검색된 내용", "등록된 게시물", "결과가 없")):
                 empty_notice_found = True
             continue
-        if len(cells) < 5:
+        if len(cells) <= required_max_idx:
             continue
 
-        seq_text = cells[0].get_text(" ", strip=True).replace(",", "")
-        if not seq_text.isdigit():
-            continue
+        if seq_idx is not None:
+            seq_text = cells[seq_idx].get_text(" ", strip=True).replace(",", "")
+            if not seq_text.isdigit():
+                continue
+            seq_no = int(seq_text)
+        else:
+            auto_seq += 1
+            seq_no = auto_seq
 
-        region = cells[1].get_text(" ", strip=True)
-        name = cells[2].get_text(" ", strip=True)
-        raw_category = cells[3].get_text(" ", strip=True)
-        address = cells[4].get_text(" ", strip=True)
+        region = cells[region_idx].get_text(" ", strip=True) if region_idx is not None else ""
+        name = cells[name_idx].get_text(" ", strip=True)
+        raw_category = (
+            cells[raw_cat_idx].get_text(" ", strip=True) if raw_cat_idx is not None else ""
+        )
+        address = cells[address_idx].get_text(" ", strip=True)
+        phone = (
+            cells[phone_idx].get_text(" ", strip=True) or None
+            if phone_idx is not None and phone_idx < len(cells)
+            else None
+        )
 
         if not name:
             continue
 
         records.append(
             RawStoreRecord(
-                source_seq_no=int(seq_text),
+                source_seq_no=seq_no,
                 region=region,
                 name=name,
                 raw_category=raw_category,
                 address=address,
                 official_category_label=official_category_label,
+                phone=phone,
             )
         )
 
@@ -206,6 +276,15 @@ class JgeFetcher:
         )
         self.last_source_total_count: Optional[int] = None
 
+    def close(self) -> None:
+        self.session.close()
+
+    def __enter__(self) -> "JgeFetcher":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     def fetch_page(
         self,
         curr_page: int,
@@ -242,6 +321,26 @@ class JgeFetcher:
                 )
             except DomStructureError:
                 raise
+            except requests.HTTPError as exc:
+                status_code = exc.response.status_code if exc.response is not None else 0
+                if status_code and status_code not in _RETRYABLE_HTTP_STATUSES:
+                    raise JgeFetchError(
+                        f"jge.go.kr 영구 HTTP 오류 (status={status_code}, page={curr_page}, "
+                        f"cate={search_cate1 or 'ALL'}): {exc}"
+                    ) from exc
+                last_exc = exc
+                if attempt < self.max_retries:
+                    backoff = min(10.0, 1.0 * (2 ** (attempt - 1)))
+                    logger.warning(
+                        "jge.go.kr HTTP %d 응답 (시도 %d/%d, page=%d, cate=%s) — %.1f초 후 재시도",
+                        status_code,
+                        attempt,
+                        self.max_retries,
+                        curr_page,
+                        search_cate1 or "ALL",
+                        backoff,
+                    )
+                    time.sleep(backoff)
             except requests.RequestException as exc:
                 last_exc = exc
                 if attempt < self.max_retries:
@@ -336,7 +435,7 @@ class JgeFetcher:
                     curr_page=curr_page,
                     search_cate1=opt.value,
                     official_category_label=opt.label,
-                    allow_empty=True,
+                    allow_empty=(curr_page > 1),
                 )
                 if total_pages is None and parsed.total_pages:
                     total_pages = parsed.total_pages

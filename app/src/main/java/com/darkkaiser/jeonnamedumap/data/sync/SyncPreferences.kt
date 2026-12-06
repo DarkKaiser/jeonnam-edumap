@@ -30,6 +30,7 @@ class DataStoreSyncMetadataStore @Inject constructor(
             dataSource = prefs[KEY_DATA_SOURCE] ?: "SEED",
             totalCount = prefs[KEY_TOTAL_COUNT] ?: 0,
             geocodedCount = prefs[KEY_GEOCODED_COUNT] ?: 0,
+            manifestEtag = prefs[KEY_MANIFEST_ETAG].orEmpty(),
         )
     }
 
@@ -42,6 +43,7 @@ class DataStoreSyncMetadataStore @Inject constructor(
             prefs[KEY_DATA_SOURCE] = metadata.dataSource
             prefs[KEY_TOTAL_COUNT] = metadata.totalCount
             prefs[KEY_GEOCODED_COUNT] = metadata.geocodedCount
+            prefs[KEY_MANIFEST_ETAG] = metadata.manifestEtag
         }
     }
 
@@ -51,5 +53,6 @@ class DataStoreSyncMetadataStore @Inject constructor(
         private val KEY_DATA_SOURCE = stringPreferencesKey("sync_data_source")
         private val KEY_TOTAL_COUNT = intPreferencesKey("sync_total_count")
         private val KEY_GEOCODED_COUNT = intPreferencesKey("sync_geocoded_count")
+        private val KEY_MANIFEST_ETAG = stringPreferencesKey("sync_manifest_etag")
     }
 }

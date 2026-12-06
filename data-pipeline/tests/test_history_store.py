@@ -436,3 +436,96 @@ def test_history_store_prunes_old_runs_and_sanitizes_csv_formula_injection(tmp_p
     assert "'+CMD" in csv_text
     assert "'-검색 결과 없음" in csv_text
     assert "'@stage1:test" in csv_text
+
+
+def test_history_store_syncs_run_counts_with_changes_and_prunes_failed_runs_and_uses_sort_index(
+    tmp_path: Path,
+):
+    """D-03(요약 카운트↔변경 이력 일치) 및 D-04(중복 인덱스 제거·정렬 인덱스 사용·fail_run 정리) 검증."""
+    import sqlite3
+
+    db_path = tmp_path / "history" / "edumap_history.db"
+
+    # 정상 초기화 후 레거시 중복 인덱스(idx_stores_master_status)를 수동 생성 -> 재초기화 시 자동 DROP 검증
+    store = HistoryStore(db_path, max_history_runs=3, max_failure_runs=2)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE INDEX idx_stores_master_status ON stores_master(status)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 재초기화 시 중복 인덱스가 자동 제거되어야 함
+    store = HistoryStore(db_path, max_history_runs=3, max_failure_runs=2)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='stores_master'"
+            ).fetchall()
+        }
+        assert "idx_stores_master_status" not in indexes
+        assert "idx_stores_master_list_order" in indexes
+
+        # list_stores 기본 정렬 쿼리가 TEMP B-TREE 없이 idx_stores_master_list_order 인덱스를 사용하는지 확인
+        plan_rows = conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT *
+              FROM stores_master
+             ORDER BY
+                status ASC,
+                COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
+                sigungu ASC,
+                name ASC
+             LIMIT 50 OFFSET 0
+            """
+        ).fetchall()
+        plan_text = " ".join(str(r[-1]) for r in plan_rows)
+        assert "idx_stores_master_list_order" in plan_text
+        assert "TEMP B-TREE" not in plan_text
+    finally:
+        conn.close()
+
+    # D-03: 번들 diff(added_count=1)와 DB 마스터(비어있어 실제 2건 신규)가 불일치해도 sync_runs 카운트가 sync_run_changes와 일치
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    s1 = _store("s1", "여수서점1")
+    s2 = _store("s2", "여수서점2")
+    rid = store.start_run(mode="full", trigger_source="scheduler", started_at=t0)
+    store.complete_run(
+        rid,
+        changed=True,
+        version="v1",
+        total_count=2,
+        added_count=1,  # 번들 기준 1건이었지만 DB 마스터에는 2건 모두 신규인 상황
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=2,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(total=2, cache_hits=2, api_calls=0, succeeded=2, failed=0),
+        merged_stores=[s1, s2],
+        added_ids={"s2"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+    changes = store.list_run_changes(rid)
+    assert changes is not None
+    assert changes["changeCounts"] == {"added": 2, "updated": 0, "removed": 0}
+    assert changes["run"]["addedCount"] == 2
+    assert changes["run"]["updatedCount"] == 0
+    assert changes["run"]["removedCount"] == 0
+
+    # D-04: fail_run 연속 누적 시에도 max_history_runs=3 보존 정책이 적용되어야 함
+    for i in range(4):
+        frid = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(hours=i + 1))
+        store.fail_run(
+            frid,
+            error_type="JgeFetchError",
+            error_message=f"장애-{i}",
+            elapsed_seconds=0.5,
+            finished_at=t0 + timedelta(hours=i + 1, seconds=1),
+        )
+    assert store.list_runs()["total"] == 3

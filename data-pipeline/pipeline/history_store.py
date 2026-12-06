@@ -113,8 +113,9 @@ CREATE TABLE IF NOT EXISTS geocode_failures (
 
 CREATE INDEX IF NOT EXISTS idx_sync_runs_started ON sync_runs(started_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sync_runs_status_id ON sync_runs(status, id DESC);
-CREATE INDEX IF NOT EXISTS idx_stores_master_status ON stores_master(status);
 CREATE INDEX IF NOT EXISTS idx_stores_master_status_geo ON stores_master(status, geocode_status);
+CREATE INDEX IF NOT EXISTS idx_stores_master_list_order
+    ON stores_master(status ASC, COALESCE(deleted_at, last_updated_at, first_seen_at) DESC, sigungu ASC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_stores_master_sigungu ON stores_master(sigungu);
 CREATE INDEX IF NOT EXISTS idx_stores_master_category ON stores_master(category);
 CREATE INDEX IF NOT EXISTS idx_stores_master_geocode_status ON stores_master(geocode_status);
@@ -203,6 +204,8 @@ class HistoryStore:
                 conn.execute("PRAGMA journal_size_limit=67108864")
                 with conn:
                     conn.executescript(SCHEMA_SQL)
+                    # idx_stores_master_status_geo(status, geocode_status)와 중복되는 단일 인덱스 정리
+                    conn.execute("DROP INDEX IF EXISTS idx_stores_master_status")
             finally:
                 conn.close()
 
@@ -647,6 +650,31 @@ class HistoryStore:
                                 change_rows,
                             )
 
+                        # sync_runs 요약 카운트와 sync_run_changes 실제 레코드 수 일치 보장
+                        effective_added = sum(1 for row in change_rows if row[2] == "added")
+                        effective_updated = sum(1 for row in change_rows if row[2] == "updated")
+                        effective_removed = sum(1 for row in change_rows if row[2] == "removed")
+                        if (
+                            effective_added != added_count
+                            or effective_updated != updated_count
+                            or effective_removed != removed_count
+                        ):
+                            conn.execute(
+                                """
+                                UPDATE sync_runs
+                                   SET added_count = ?,
+                                       updated_count = ?,
+                                       removed_count = ?
+                                 WHERE id = ?
+                                """,
+                                (
+                                    effective_added,
+                                    effective_updated,
+                                    effective_removed,
+                                    run_id,
+                                ),
+                            )
+
                     # 지오코딩 실패 상세 기록
                     failure_rows = [
                         (
@@ -715,6 +743,7 @@ class HistoryStore:
                             run_id,
                         ),
                     )
+                    self._prune_old_data_locked(conn)
             finally:
                 conn.close()
 
@@ -1046,7 +1075,7 @@ class HistoryStore:
                   FROM stores_master
                   {where_sql}
                  ORDER BY
-                    CASE status WHEN 'active' THEN 0 ELSE 1 END,
+                    status ASC,
                     COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
                     sigungu ASC,
                     name ASC
