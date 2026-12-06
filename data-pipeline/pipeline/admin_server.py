@@ -588,10 +588,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         "isError": is_error,
                     }
                 )
-        # 활성 로그 파일 최상단, 이후 최근 수정순 정렬
+        # 활성 로그 파일 우선순위 정렬:
+        # 1) <app>.log  2) <app>.error.log  3) <app>.cli.log  4) <app>.cli-error.log  5) 기타 활성 로그
+        app_name = str(self.server.build_meta.get("appName") or "jeonnam-edumap-server")
+        priority_map = {
+            f"{app_name}.log": 0,
+            f"{app_name}.error.log": 1,
+            f"{app_name}.cli.log": 2,
+            f"{app_name}.cli-error.log": 3,
+        }
         active_files = sorted(
             [f for f in files if f["isActive"]],
-            key=lambda f: f["name"],
+            key=lambda f: (priority_map.get(f["name"], 4), 1 if f["isError"] else 0, f["name"]),
         )
         rotated_files = sorted(
             [f for f in files if not f["isActive"]],

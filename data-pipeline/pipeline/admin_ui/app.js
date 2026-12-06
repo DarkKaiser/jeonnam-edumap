@@ -172,12 +172,10 @@
     const kakaoUrl = hasCoords
       ? `https://map.kakao.com/link/map/${encodeURIComponent(name)},${item.latitude},${item.longitude}`
       : `https://map.kakao.com/link/search/${encodeURIComponent(keyword)}`;
-    const naverUrl = `https://map.naver.com/p/search/${encodeURIComponent(keyword)}`;
 
     return `
       <div class="map-links" onclick="event.stopPropagation()">
         <a class="map-btn map-btn-kakao" href="${kakaoUrl}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
-        <a class="map-btn map-btn-naver" href="${naverUrl}" target="_blank" rel="noopener noreferrer" title="네이버맵 위치 검색">네이버맵</a>
       </div>
     `;
   }

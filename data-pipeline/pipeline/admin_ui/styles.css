@@ -1,88 +1,125 @@
 :root {
-  --bg: #0f172a;
-  --bg-elevated: #111c33;
-  --surface: #16223a;
-  --surface-hover: #1c2b48;
-  --border: #263654;
-  --row-border: rgba(38, 54, 84, 0.65);
-  --topbar-bg: rgba(15, 23, 42, 0.92);
-  --login-bg: radial-gradient(circle at top, #1e293b 0%, #0f172a 65%);
-  --text: #e2e8f0;
-  --text-strong: #f8fafc;
+  color-scheme: dark;
+  --bg: #0f1117;
+  --bg-elevated: #1e2230;
+  --surface: #171a23;
+  --surface-hover: #252236;
+  --surface-active: #2e2042;
+  --border: #2a2f3d;
+  --border-strong: #3b4254;
+  --row-border: rgba(42, 47, 61, 0.85);
+  --topbar-bg: rgba(23, 26, 35, 0.94);
+  --login-bg: radial-gradient(circle at top right, rgba(185, 117, 245, 0.16), transparent 45%), #0f1117;
+  --text: #cbd5e1;
+  --text-strong: #f3f4f6;
   --text-muted: #94a3b8;
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
-  --green: #22c55e;
-  --green-bg: rgba(34, 197, 94, 0.14);
-  --blue: #38bdf8;
-  --blue-bg: rgba(56, 189, 248, 0.14);
-  --red: #ef4444;
-  --red-bg: rgba(239, 68, 68, 0.15);
-  --amber: #f59e0b;
-  --amber-bg: rgba(245, 158, 11, 0.16);
+  --primary: #b975f5;
+  --primary-hover: #cfa0ff;
+  --primary-soft: rgba(185, 117, 245, 0.16);
+  --green: #34d399;
+  --green-bg: rgba(52, 211, 153, 0.14);
+  --blue: #b975f5;
+  --blue-bg: rgba(185, 117, 245, 0.16);
+  --red: #f87171;
+  --red-bg: rgba(248, 113, 113, 0.16);
+  --amber: #fbbf24;
+  --amber-bg: rgba(251, 191, 36, 0.16);
   --gray-bg: rgba(148, 163, 184, 0.14);
-  --alert-error-text: #fecaca;
-  --toast-text: #e0f2fe;
-  --log-bg: #090f1d;
-  --log-error: #fca5a5;
-  --log-warn: #fcd34d;
+  --alert-error-text: #fca5a5;
+  --toast-text: #f3e8ff;
+  --log-bg: #0b0d13;
+  --log-error: #f87171;
+  --log-warn: #fbbf24;
   --log-info: #cbd5e1;
   --log-debug: #64748b;
   --kakao-bg: rgba(254, 229, 0, 0.16);
   --kakao-bg-hover: rgba(254, 229, 0, 0.28);
   --kakao-text: #fde047;
   --kakao-border: rgba(254, 229, 0, 0.35);
-  --naver-bg: rgba(3, 199, 90, 0.16);
-  --naver-bg-hover: rgba(3, 199, 90, 0.28);
-  --naver-text: #4ade80;
-  --naver-border: rgba(3, 199, 90, 0.35);
-  --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.45);
-  --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.5);
-  --radius: 10px;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.5);
+  --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
+  --radius: 12px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 :root[data-theme="light"] {
-  --bg: #f1f5f9;
-  --bg-elevated: #f8fafc;
+  color-scheme: light;
+  --bg: #f5f6fa;
+  --bg-elevated: #f8f9fc;
   --surface: #ffffff;
-  --surface-hover: #f1f5f9;
-  --border: #cbd5e1;
-  --row-border: #e2e8f0;
+  --surface-hover: #f3eff7;
+  --surface-active: #efe6f6;
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --row-border: #e5e7eb;
   --topbar-bg: rgba(255, 255, 255, 0.94);
-  --login-bg: radial-gradient(circle at top, #e2e8f0 0%, #f1f5f9 65%);
-  --text: #1e293b;
-  --text-strong: #0f172a;
-  --text-muted: #64748b;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --green: #15803d;
-  --green-bg: rgba(22, 163, 74, 0.12);
-  --blue: #0369a1;
-  --blue-bg: rgba(2, 132, 199, 0.12);
+  --login-bg: radial-gradient(circle at top right, rgba(95, 0, 128, 0.1), transparent 45%), #f5f6fa;
+  --text: #111827;
+  --text-strong: #111827;
+  --text-muted: #6b7280;
+  --primary: #5f0080;
+  --primary-hover: #4c0066;
+  --primary-soft: rgba(95, 0, 128, 0.1);
+  --green: #059669;
+  --green-bg: rgba(5, 150, 105, 0.12);
+  --blue: #5f0080;
+  --blue-bg: rgba(95, 0, 128, 0.1);
   --red: #dc2626;
-  --red-bg: rgba(220, 38, 38, 0.11);
-  --amber: #b45309;
-  --amber-bg: rgba(217, 119, 6, 0.13);
-  --gray-bg: rgba(100, 116, 139, 0.12);
-  --alert-error-text: #991b1b;
-  --toast-text: #0c4a6e;
-  --log-bg: #f8fafc;
-  --log-error: #b91c1c;
-  --log-warn: #b45309;
-  --log-info: #1e293b;
-  --log-debug: #64748b;
+  --red-bg: rgba(220, 38, 38, 0.12);
+  --amber: #d97706;
+  --amber-bg: rgba(217, 119, 6, 0.14);
+  --gray-bg: rgba(107, 114, 128, 0.12);
+  --alert-error-text: #dc2626;
+  --toast-text: #4c0066;
+  --log-bg: #f8f9fc;
+  --log-error: #dc2626;
+  --log-warn: #d97706;
+  --log-info: #1f2937;
+  --log-debug: #6b7280;
   --kakao-bg: #fef08a;
   --kakao-bg-hover: #fde047;
   --kakao-text: #713f12;
   --kakao-border: #eab308;
-  --naver-bg: #dcfce7;
-  --naver-bg-hover: #bbf7d0;
-  --naver-text: #166534;
-  --naver-border: #22c55e;
-  --shadow-card: 0 18px 45px rgba(15, 23, 42, 0.1);
-  --shadow-drawer: -10px 0 32px rgba(15, 23, 42, 0.15);
+  --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-drawer: -10px 0 32px rgba(15, 23, 42, 0.14);
+  --scrollbar-thumb: rgba(107, 114, 128, 0.35);
+  --scrollbar-thumb-hover: rgba(107, 114, 128, 0.58);
+}
+
+/* 테마 연동 커스텀 슬림 스크롤바 (notify-server 동일 스타일) */
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 * {
@@ -608,12 +645,12 @@ a {
 
 .run-item:hover {
   background: var(--surface-hover);
-  border-color: #3b527c;
+  border-color: var(--border-strong);
 }
 
 .run-item.active {
   border-color: var(--primary);
-  background: rgba(59, 130, 246, 0.13);
+  background: var(--surface-active);
 }
 
 .run-item-top {
@@ -855,16 +892,6 @@ a {
 
 .map-btn-kakao:hover {
   background: var(--kakao-bg-hover);
-}
-
-.map-btn-naver {
-  background: var(--naver-bg);
-  color: var(--naver-text);
-  border-color: var(--naver-border);
-}
-
-.map-btn-naver:hover {
-  background: var(--naver-bg-hover);
 }
 
 /* 페이지네이션 */

@@ -108,6 +108,10 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         "2026-12-06 09:00:05 [ERROR] pipeline.scheduler: 테스트 에러\n",
         encoding="utf-8",
     )
+    (log_dir / "jeonnam-edumap-server.error.log").write_text(
+        "2026-12-06 09:00:05 [ERROR] pipeline.scheduler: 테스트 에러\n",
+        encoding="utf-8",
+    )
     (tmp_path / "secret.txt").write_text("do-not-expose", encoding="utf-8")
 
     history = HistoryStore(tmp_path / "history" / "edumap_history.db")
@@ -211,9 +215,13 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert csv_resp.status_code == 200
         assert "목포미확인학원" in csv_resp.content.decode("utf-8-sig")
 
-        # 4. 서버 로그 뷰어 + 경로 순회 차단
+        # 4. 서버 로그 뷰어 (jeonnam-edumap-server.log가 1번째, error.log가 2번째) + 경로 순회 차단
         logs_list = http.get(f"{base}/api/logs", timeout=5).json()
-        assert any(f["name"] == "jeonnam-edumap-server.log" for f in logs_list["files"])
+        log_names = [f["name"] for f in logs_list["files"]]
+        assert log_names[:2] == [
+            "jeonnam-edumap-server.log",
+            "jeonnam-edumap-server.error.log",
+        ]
 
         log_content = http.get(f"{base}/api/logs/content?file=jeonnam-edumap-server.log&q=ERROR", timeout=5).json()
         assert log_content["matchedLines"] == 1
