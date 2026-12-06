@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -56,12 +56,45 @@ class GeocoderTransientError(GeocoderError):
     """네트워크 장애·5xx 등 일시적 지오코딩 오류 (영속 실패 캐시 저장 금지)."""
 
 
+FAIL_REASON_ONLINE_URL = "ONLINE_URL"
+FAIL_REASON_EMPTY_ADDRESS = "EMPTY_ADDRESS"
+FAIL_REASON_NOOP_GEOCODER = "NOOP_GEOCODER"
+FAIL_REASON_OUT_OF_BOUNDS = "OUT_OF_BOUNDS"
+FAIL_REASON_TRANSIENT_ERROR = "TRANSIENT_ERROR"
+FAIL_REASON_NO_RESULT = "NO_RESULT"
+
+FAIL_REASON_LABELS: dict[str, str] = {
+    FAIL_REASON_NO_RESULT: "주소·키워드 검색 결과 없음",
+    FAIL_REASON_OUT_OF_BOUNDS: "좌표 유효 범위 이탈",
+    FAIL_REASON_ONLINE_URL: "온라인 URL(비위치)",
+    FAIL_REASON_EMPTY_ADDRESS: "주소 누락",
+    FAIL_REASON_TRANSIENT_ERROR: "API 일시 오류",
+    FAIL_REASON_NOOP_GEOCODER: "지오코더 비활성화",
+}
+
+
 @dataclass(frozen=True)
 class GeocodeResult:
     latitude: Optional[float]
     longitude: Optional[float]
     matched_query: Optional[str] = None
     stage: Optional[str] = None
+    fail_reason_code: Optional[str] = None
+    fail_reason_detail: Optional[str] = None
+    attempted_queries: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GeocodeFailureRecord:
+    store_id: str
+    source_seq_no: int
+    sigungu: str
+    name: str
+    category: str
+    address: str
+    reason_code: str
+    reason_detail: str
+    attempted_queries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +104,8 @@ class GeocodeStats:
     api_calls: int
     succeeded: int
     failed: int
+    failures: tuple[GeocodeFailureRecord, ...] = ()
+    store_results: dict[str, GeocodeResult] = field(default_factory=dict)
 
     @property
     def fail_rate(self) -> float:
@@ -291,20 +326,36 @@ class GeocodeCache:
         entry = self._data.get(key)
         if entry is None:
             return None
+        raw_attempted = entry.get("attempted_queries")
+        attempted = (
+            tuple(str(q) for q in raw_attempted)
+            if isinstance(raw_attempted, list)
+            else ()
+        )
         return GeocodeResult(
             latitude=entry.get("lat"),
             longitude=entry.get("lng"),
             matched_query=entry.get("matched_query"),
             stage=entry.get("stage"),
+            fail_reason_code=entry.get("fail_reason_code"),
+            fail_reason_detail=entry.get("fail_reason_detail"),
+            attempted_queries=attempted,
         )
 
     def put(self, key: str, result: GeocodeResult) -> None:
-        self._data[key] = {
+        entry: dict = {
             "lat": result.latitude,
             "lng": result.longitude,
             "matched_query": result.matched_query,
             "stage": result.stage,
         }
+        if result.fail_reason_code:
+            entry["fail_reason_code"] = result.fail_reason_code
+        if result.fail_reason_detail:
+            entry["fail_reason_detail"] = result.fail_reason_detail
+        if result.attempted_queries:
+            entry["attempted_queries"] = list(result.attempted_queries)
+        self._data[key] = entry
         self._dirty = True
 
     def save(self) -> None:
@@ -344,32 +395,71 @@ class StoreGeocoder:
 
     def geocode_store(self, store: NormalizedStore) -> tuple[GeocodeResult, int]:
         """단일 가맹점을 3단계 폴백 체인으로 지오코딩한다. (결과, API 호출 횟수) 반환."""
-        if _URL_RE.match((store.address or "").strip()):
-            return GeocodeResult(latitude=None, longitude=None, stage="online_url"), 0
+        cleaned_addr = (store.address or "").strip()
+        if not cleaned_addr:
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="empty_address",
+                    fail_reason_code=FAIL_REASON_EMPTY_ADDRESS,
+                    fail_reason_detail="주소가 비어 있어 좌표 변환을 수행할 수 없습니다.",
+                ),
+                0,
+            )
+        if _URL_RE.match(cleaned_addr):
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="online_url",
+                    fail_reason_code=FAIL_REASON_ONLINE_URL,
+                    fail_reason_detail="온라인 URL 주소로 오프라인 위치 좌표 변환 대상이 아닙니다.",
+                ),
+                0,
+            )
+        if isinstance(self.client, NoOpGeocoderClient):
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="noop",
+                    fail_reason_code=FAIL_REASON_NOOP_GEOCODER,
+                    fail_reason_detail="지오코딩 공급자가 비활성화(none) 또는 API 키 미설정 상태입니다.",
+                ),
+                0,
+            )
 
         api_calls = 0
-        transient_error_occurred = False
+        transient_error_message: Optional[str] = None
+        out_of_bounds_sample: Optional[tuple[str, str, float, float]] = None
+        attempted_queries: list[str] = []
 
         # 1~3단계 주소 검색
         for stage, query in build_fallback_address_queries(store.address, store.sigungu):
+            attempted_queries.append(f"{stage}:{query}")
             api_calls += 1
             try:
                 coords = self.client.geocode_address(query)
-            except GeocoderTransientError:
-                transient_error_occurred = True
+            except GeocoderTransientError as exc:
+                transient_error_message = str(exc)
                 coords = None
             if self.request_delay_seconds > 0:
                 time.sleep(self.request_delay_seconds)
-            if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
-                return (
-                    GeocodeResult(
-                        latitude=round(coords[0], 6),
-                        longitude=round(coords[1], 6),
-                        matched_query=query,
-                        stage=stage,
-                    ),
-                    api_calls,
-                )
+            if coords:
+                if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                    return (
+                        GeocodeResult(
+                            latitude=round(coords[0], 6),
+                            longitude=round(coords[1], 6),
+                            matched_query=query,
+                            stage=stage,
+                            attempted_queries=tuple(attempted_queries),
+                        ),
+                        api_calls,
+                    )
+                if out_of_bounds_sample is None:
+                    out_of_bounds_sample = (stage, query, coords[0], coords[1])
 
         # 3단계 최종 폴백: 상호명 + 시군 키워드 검색
         keyword = (
@@ -378,38 +468,124 @@ class StoreGeocoder:
             else store.name
         ).strip()
         if keyword:
+            attempted_queries.append(f"stage3_keyword:{keyword}")
             api_calls += 1
             try:
                 coords = self.client.geocode_keyword(keyword)
-            except GeocoderTransientError:
-                transient_error_occurred = True
+            except GeocoderTransientError as exc:
+                transient_error_message = str(exc)
                 coords = None
             if self.request_delay_seconds > 0:
                 time.sleep(self.request_delay_seconds)
-            if coords and is_valid_coordinate(coords[0], coords[1], store.sigungu):
-                return (
-                    GeocodeResult(
-                        latitude=round(coords[0], 6),
-                        longitude=round(coords[1], 6),
-                        matched_query=keyword,
-                        stage="stage3_keyword",
-                    ),
-                    api_calls,
-                )
+            if coords:
+                if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                    return (
+                        GeocodeResult(
+                            latitude=round(coords[0], 6),
+                            longitude=round(coords[1], 6),
+                            matched_query=keyword,
+                            stage="stage3_keyword",
+                            attempted_queries=tuple(attempted_queries),
+                        ),
+                        api_calls,
+                    )
+                if out_of_bounds_sample is None:
+                    out_of_bounds_sample = ("stage3_keyword", keyword, coords[0], coords[1])
 
-        final_stage = "transient_error" if transient_error_occurred else "failed"
-        return GeocodeResult(latitude=None, longitude=None, stage=final_stage), api_calls
+        if transient_error_message is not None:
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="transient_error",
+                    fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+                    fail_reason_detail=f"지오코딩 API 일시 오류: {transient_error_message}",
+                    attempted_queries=tuple(attempted_queries),
+                ),
+                api_calls,
+            )
+
+        if out_of_bounds_sample is not None:
+            ob_stage, ob_query, ob_lat, ob_lng = out_of_bounds_sample
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="out_of_bounds",
+                    fail_reason_code=FAIL_REASON_OUT_OF_BOUNDS,
+                    fail_reason_detail=(
+                        f"반환 좌표({ob_lat:.5f}, {ob_lng:.5f})가 '{store.sigungu}' 유효 범위를 벗어남 "
+                        f"({ob_stage}: {ob_query})"
+                    ),
+                    attempted_queries=tuple(attempted_queries),
+                ),
+                api_calls,
+            )
+
+        return (
+            GeocodeResult(
+                latitude=None,
+                longitude=None,
+                stage="failed",
+                fail_reason_code=FAIL_REASON_NO_RESULT,
+                fail_reason_detail=(
+                    f"주소·키워드 {len(attempted_queries)}단계 폴백 검색 결과가 모두 없습니다."
+                ),
+                attempted_queries=tuple(attempted_queries),
+            ),
+            api_calls,
+        )
+
+    @staticmethod
+    def _build_failure_record(
+        store: NormalizedStore,
+        result: GeocodeResult,
+    ) -> GeocodeFailureRecord:
+        reason_code = result.fail_reason_code
+        reason_detail = result.fail_reason_detail
+        if not reason_code:
+            if result.stage == "online_url":
+                reason_code = FAIL_REASON_ONLINE_URL
+                reason_detail = reason_detail or "온라인 URL 주소로 오프라인 위치 좌표 변환 대상이 아닙니다."
+            elif result.stage == "empty_address":
+                reason_code = FAIL_REASON_EMPTY_ADDRESS
+                reason_detail = reason_detail or "주소가 비어 있어 좌표 변환을 수행할 수 없습니다."
+            elif result.stage == "transient_error":
+                reason_code = FAIL_REASON_TRANSIENT_ERROR
+                reason_detail = reason_detail or "지오코딩 API 일시 오류가 발생했습니다."
+            elif result.stage == "out_of_bounds":
+                reason_code = FAIL_REASON_OUT_OF_BOUNDS
+                reason_detail = reason_detail or "반환된 좌표가 유효 경계를 벗어났습니다."
+            elif result.stage == "noop":
+                reason_code = FAIL_REASON_NOOP_GEOCODER
+                reason_detail = reason_detail or "지오코딩 공급자가 비활성화 상태입니다."
+            else:
+                reason_code = FAIL_REASON_NO_RESULT
+                reason_detail = reason_detail or "주소·키워드 폴백 검색 결과가 없습니다."
+        return GeocodeFailureRecord(
+            store_id=store.id,
+            source_seq_no=store.source_seq_no,
+            sigungu=store.sigungu,
+            name=store.name,
+            category=store.category,
+            address=store.address,
+            reason_code=reason_code,
+            reason_detail=reason_detail or FAIL_REASON_LABELS.get(reason_code, reason_code),
+            attempted_queries=result.attempted_queries,
+        )
 
     def geocode_all(self, stores: list[NormalizedStore]) -> GeocodeStats:
         """전체 가맹점 목록을 지오코딩하고 100건마다 캐시를 원자적으로 저장한다."""
         cache_hits = 0
         total_api_calls = 0
         succeeded = 0
-        failed_stores: list[NormalizedStore] = []
+        failed_records: list[GeocodeFailureRecord] = []
+        store_results: dict[str, GeocodeResult] = {}
         processed_since_checkpoint = 0
 
         try:
             for store in stores:
+                key = self._cache_key(store)
                 # 이미 유효한 좌표를 가진 레코드는 유지 (예: 전체 재동기화 시 기존 유효 좌표 재활용)
                 if (
                     store.latitude is not None
@@ -418,9 +594,19 @@ class StoreGeocoder:
                 ):
                     cache_hits += 1
                     succeeded += 1
+                    cached_meta = self.cache.get(key)
+                    store_results[store.id] = GeocodeResult(
+                        latitude=store.latitude,
+                        longitude=store.longitude,
+                        matched_query=cached_meta.matched_query if cached_meta else None,
+                        stage=(
+                            cached_meta.stage
+                            if cached_meta and cached_meta.stage
+                            else "reused"
+                        ),
+                    )
                     continue
 
-                key = self._cache_key(store)
                 cached = self.cache.get(key)
                 if cached is not None and (
                     cached.latitude is not None
@@ -430,23 +616,25 @@ class StoreGeocoder:
                     cache_hits += 1
                     store.latitude = cached.latitude
                     store.longitude = cached.longitude
+                    store_results[store.id] = cached
                     if cached.latitude is not None and cached.longitude is not None:
                         succeeded += 1
                     else:
-                        failed_stores.append(store)
+                        failed_records.append(self._build_failure_record(store, cached))
                     continue
 
                 result, calls = self.geocode_store(store)
                 total_api_calls += calls
                 store.latitude = result.latitude
                 store.longitude = result.longitude
-                if result.stage != "transient_error":
+                store_results[store.id] = result
+                if result.stage not in ("transient_error", "noop"):
                     self.cache.put(key, result)
 
                 if result.latitude is not None and result.longitude is not None:
                     succeeded += 1
                 else:
-                    failed_stores.append(store)
+                    failed_records.append(self._build_failure_record(store, result))
 
                 processed_since_checkpoint += 1
                 if processed_since_checkpoint >= self.checkpoint_every:
@@ -455,7 +643,7 @@ class StoreGeocoder:
                     logger.info(
                         "지오코딩 체크포인트 저장 완료 (성공=%d, 실패=%d, API호출=%d)",
                         succeeded,
-                        len(failed_stores),
+                        len(failed_records),
                         total_api_calls,
                     )
         finally:
@@ -463,23 +651,49 @@ class StoreGeocoder:
             self.cache.save()
 
         if self.failed_csv_path is not None:
-            self._write_failed_csv(failed_stores)
+            self._write_failed_csv(failed_records)
 
         return GeocodeStats(
             total=len(stores),
             cache_hits=cache_hits,
             api_calls=total_api_calls,
             succeeded=succeeded,
-            failed=len(failed_stores),
+            failed=len(failed_records),
+            failures=tuple(failed_records),
+            store_results=store_results,
         )
 
-    def _write_failed_csv(self, failed_stores: list[NormalizedStore]) -> None:
+    def _write_failed_csv(self, failed_records: list[GeocodeFailureRecord]) -> None:
         assert self.failed_csv_path is not None
         self.failed_csv_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.failed_csv_path.with_suffix(".csv.tmp")
         with tmp_path.open("w", encoding="utf-8-sig", newline="") as fp:
             writer = csv.writer(fp)
-            writer.writerow(["id", "sourceSeqNo", "sigungu", "name", "category", "address"])
-            for s in failed_stores:
-                writer.writerow([s.id, s.source_seq_no, s.sigungu, s.name, s.category, s.address])
+            writer.writerow(
+                [
+                    "id",
+                    "sourceSeqNo",
+                    "sigungu",
+                    "name",
+                    "category",
+                    "address",
+                    "reasonCode",
+                    "reasonDetail",
+                    "attemptedQueries",
+                ]
+            )
+            for rec in failed_records:
+                writer.writerow(
+                    [
+                        rec.store_id,
+                        rec.source_seq_no,
+                        rec.sigungu,
+                        rec.name,
+                        rec.category,
+                        rec.address,
+                        rec.reason_code,
+                        rec.reason_detail,
+                        " | ".join(rec.attempted_queries),
+                    ]
+                )
         os.replace(tmp_path, self.failed_csv_path)

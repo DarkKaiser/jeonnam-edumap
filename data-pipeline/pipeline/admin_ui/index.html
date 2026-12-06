@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>전남학생교육수당 데이터 서버 — 내부 관리자 대시보드</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- 상단 고정 헤더 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="logo-dot"></div>
+      <div>
+        <div class="topbar-title">전남학생교육수당 데이터 서버</div>
+        <div class="topbar-meta" id="build-meta-text">로딩 중...</div>
+      </div>
+      <button id="server-status-pill" class="status-pill status-idle" type="button" title="상태 상세 보기">
+        <span class="pulse-dot"></span>
+        <span id="server-status-label">확인 중</span>
+      </button>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-trigger-sync" class="btn btn-primary" type="button">
+        지금 즉시 수집 실행
+      </button>
+      <button id="btn-refresh-all" class="btn btn-ghost" type="button" title="데이터 새로고침">
+        새로고침
+      </button>
+      <span class="user-chip" id="user-chip">admin</span>
+      <button id="btn-logout" class="btn btn-ghost" type="button">로그아웃</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 상단 알림 토스트 -->
+    <div id="toast-banner" class="toast hidden" role="status"></div>
+
+    <!-- 공통 상단 KPI 상태 바 -->
+    <section class="kpi-grid" aria-label="서버 상태 요약">
+      <article class="kpi-card">
+        <div class="kpi-label">이전 수집</div>
+        <div class="kpi-value" id="kpi-last-sync">-</div>
+        <div class="kpi-sub" id="kpi-last-sync-sub">수집 이력 없음</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">다음 수집 예정</div>
+        <div class="kpi-value" id="kpi-next-sync">-</div>
+        <div class="kpi-sub" id="kpi-next-sync-sub">주기 계산 중</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">누적 사용처</div>
+        <div class="kpi-value" id="kpi-stores-total">-</div>
+        <div class="kpi-sub" id="kpi-stores-sub">활성 0 / 삭제 0</div>
+      </article>
+
+      <article class="kpi-card kpi-clickable" id="kpi-geo-card" title="클릭하여 지오코딩 실패 추적 화면으로 이동">
+        <div class="kpi-label-row">
+          <span class="kpi-label">지오코딩 현황</span>
+          <span class="kpi-provider" id="kpi-geo-provider">-</span>
+        </div>
+        <div class="kpi-value" id="kpi-geo-rate">-</div>
+        <div class="progress-bar"><div class="progress-fill" id="kpi-geo-bar"></div></div>
+        <div class="kpi-sub" id="kpi-geo-sub">확인 0 / 실패 0</div>
+      </article>
+    </section>
+
+    <!-- 메인 탭 네비게이션 -->
+    <nav class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="runs" role="tab" aria-selected="true">
+        1. 수집 이력
+      </button>
+      <button class="tab-btn" data-tab="stores" role="tab" aria-selected="false">
+        2. 전체 사용처
+      </button>
+      <button class="tab-btn" data-tab="failures" role="tab" aria-selected="false">
+        3. 지오코딩 실패
+        <span class="tab-badge hidden" id="tab-badge-failures">0</span>
+      </button>
+      <button class="tab-btn" data-tab="logs" role="tab" aria-selected="false">
+        4. 서버 로그
+      </button>
+    </nav>
+
+    <!-- 화면 1: 수집 이력 (좌측 수집 일자 / 우측 변동 사용처 목록) -->
+    <section id="panel-runs" class="tab-panel active">
+      <div class="split-layout">
+        <aside class="panel-card runs-sidebar">
+          <div class="panel-header">
+            <h2>수집 일자 목록</h2>
+            <span class="muted-count" id="runs-total-count">0회</span>
+          </div>
+          <div id="runs-list" class="runs-list">
+            <div class="empty-state">수집 이력을 불러오는 중...</div>
+          </div>
+          <div class="pagination compact" id="runs-pagination"></div>
+        </aside>
+
+        <div class="panel-card runs-detail">
+          <div class="panel-header">
+            <div>
+              <h2 id="selected-run-title">수집 일자를 선택하세요</h2>
+              <div class="panel-subtitle" id="selected-run-meta"></div>
+            </div>
+            <div class="run-meta-actions" id="selected-run-actions"></div>
+          </div>
+
+          <div id="selected-run-error" class="alert alert-error hidden"></div>
+
+          <div class="toolbar">
+            <div class="segmented" id="run-change-filter">
+              <button type="button" class="seg-btn active" data-type="">전체</button>
+              <button type="button" class="seg-btn" data-type="added">추가 <span id="cnt-added">0</span></button>
+              <button type="button" class="seg-btn" data-type="updated">수정 <span id="cnt-updated">0</span></button>
+              <button type="button" class="seg-btn" data-type="removed">삭제 <span id="cnt-removed">0</span></button>
+            </div>
+            <input
+              id="run-changes-search"
+              class="input"
+              type="search"
+              placeholder="상호명, 주소, 시·군 검색..."
+            />
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 78px;">변동</th>
+                  <th>상호명 / 업종</th>
+                  <th>시·군 / 주소</th>
+                  <th style="width: 130px;">지오코딩</th>
+                  <th style="width: 136px;">지도 확인</th>
+                </tr>
+              </thead>
+              <tbody id="run-changes-tbody">
+                <tr><td colspan="5" class="empty-cell">좌측에서 수집 일자를 선택해 주세요.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination" id="run-changes-pagination"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 화면 2: 누적 전체 사용처 (삭제 포함) -->
+    <section id="panel-stores" class="tab-panel">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>누적 전체 사용처 (삭제 포함)</h2>
+            <div class="panel-subtitle" id="stores-total-label">총 0건</div>
+          </div>
+        </div>
+
+        <div class="toolbar wrap">
+          <input
+            id="stores-search"
+            class="input input-wide"
+            type="search"
+            placeholder="상호명, 주소, 전화번호, ID 검색..."
+          />
+          <select id="stores-filter-status" class="select">
+            <option value="">상태: 전체</option>
+            <option value="active">운영중</option>
+            <option value="deleted">삭제됨</option>
+          </select>
+          <select id="stores-filter-sigungu" class="select">
+            <option value="">시·군: 전체</option>
+          </select>
+          <select id="stores-filter-category" class="select">
+            <option value="">업종: 전체</option>
+          </select>
+          <select id="stores-filter-geocode" class="select">
+            <option value="">지오코딩: 전체</option>
+            <option value="geocoded">위치확인</option>
+            <option value="ungeocoded">미확인(전체)</option>
+            <option value="failed">실패(주소/범위)</option>
+            <option value="online_url">온라인 URL</option>
+            <option value="transient_error">일시 오류</option>
+          </select>
+          <button id="stores-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 78px;">상태</th>
+                <th>상호명 / 업종</th>
+                <th>시·군 / 주소</th>
+                <th style="width: 145px;">지오코딩</th>
+                <th style="width: 185px;">추가 / 수정 / 삭제 이력</th>
+                <th style="width: 136px;">지도 확인</th>
+              </tr>
+            </thead>
+            <tbody id="stores-tbody">
+              <tr><td colspan="6" class="empty-cell">데이터를 불러오는 중...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination" id="stores-pagination"></div>
+      </div>
+    </section>
+
+    <!-- 화면 3: 지오코딩 실패 추적 -->
+    <section id="panel-failures" class="tab-panel">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>지오코딩 실패 추적</h2>
+            <div class="panel-subtitle" id="failures-subtitle">최신 수집 회차 기준</div>
+          </div>
+          <button id="btn-export-failures-csv" class="btn btn-secondary" type="button">
+            CSV 다운로드
+          </button>
+        </div>
+
+        <!-- 실패 사유별 요약 카드 -->
+        <div id="failures-summary-cards" class="summary-chips"></div>
+
+        <div class="toolbar wrap">
+          <select id="failures-filter-run" class="select">
+            <option value="">수집 회차: 최신 완료 회차</option>
+          </select>
+          <select id="failures-filter-reason" class="select">
+            <option value="">실패 사유: 전체</option>
+          </select>
+          <select id="failures-filter-sigungu" class="select">
+            <option value="">시·군: 전체</option>
+          </select>
+          <input
+            id="failures-search"
+            class="input input-wide"
+            type="search"
+            placeholder="상호명, 주소, 실패 사유 검색..."
+          />
+          <button id="failures-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 150px;">실패 사유</th>
+                <th>상호명 / 업종</th>
+                <th>시·군 / 주소</th>
+                <th>상세 사유 및 시도 쿼리</th>
+                <th style="width: 136px;">지도 검색</th>
+              </tr>
+            </thead>
+            <tbody id="failures-tbody">
+              <tr><td colspan="5" class="empty-cell">데이터를 불러오는 중...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination" id="failures-pagination"></div>
+      </div>
+    </section>
+
+    <!-- 화면 4: 서버 로그 뷰어 -->
+    <section id="panel-logs" class="tab-panel">
+      <div class="split-layout">
+        <aside class="panel-card logs-sidebar">
+          <div class="panel-header">
+            <h2>로그 파일</h2>
+            <button id="btn-reload-log-files" class="btn btn-ghost btn-sm" type="button">갱신</button>
+          </div>
+          <div id="log-files-list" class="runs-list">
+            <div class="empty-state">로그 목록을 불러오는 중...</div>
+          </div>
+        </aside>
+
+        <div class="panel-card logs-viewer">
+          <div class="panel-header">
+            <div>
+              <h2 id="selected-log-title">로그 파일을 선택하세요</h2>
+              <div class="panel-subtitle" id="selected-log-meta"></div>
+            </div>
+            <div class="log-actions">
+              <button id="btn-download-log" class="btn btn-secondary btn-sm" type="button" disabled>
+                다운로드
+              </button>
+            </div>
+          </div>
+
+          <div class="toolbar wrap">
+            <select id="log-lines-select" class="select">
+              <option value="100">최근 100줄</option>
+              <option value="200" selected>최근 200줄</option>
+              <option value="500">최근 500줄</option>
+              <option value="1000">최근 1000줄</option>
+            </select>
+            <input
+              id="log-search"
+              class="input input-wide"
+              type="search"
+              placeholder="로그 키워드 필터 (예: ERROR, 수집, 지오코딩)..."
+            />
+            <button id="btn-reload-log-content" class="btn btn-ghost" type="button">다시 읽기</button>
+          </div>
+
+          <pre id="log-content-box" class="log-box">좌측에서 로그 파일을 선택해 주세요.</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 공통 우측 슬라이드 상세 드로어 -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="store-drawer" class="drawer hidden" aria-label="사용처 상세 정보">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-badges" id="drawer-badges"></div>
+        <h3 id="drawer-title">사용처 상세</h3>
+        <div class="drawer-id" id="drawer-subtitle"></div>
+      </div>
+      <button id="drawer-close" class="btn btn-ghost btn-sm" type="button" aria-label="닫기">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

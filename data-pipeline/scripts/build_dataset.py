@@ -18,6 +18,7 @@ from pipeline.geocoder import (
     NoOpGeocoderClient,
     StoreGeocoder,
 )
+from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import JgeFetcher
 from pipeline.logging_config import configure_logging
 from pipeline.normalizer import load_records_from_file, normalize_records
@@ -204,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        history_store = HistoryStore(data_dir / "history" / "edumap_history.db")
         fetcher = JgeFetcher(delay_seconds=args.delay)
         try:
             logged_in_execute_sync = True
@@ -214,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
                 notifier=notifier,
                 notify_on_success=bool(args.notify),
                 max_pages=args.max_pages,
+                history_store=history_store,
+                trigger_source="cli",
             )
             logged_in_execute_sync = False
         finally:

@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
+from pipeline.admin_auth import AdminAuthenticator, load_admin_auth_config_from_env
+from pipeline.admin_server import AdminHTTPServer
 from pipeline.builder import DATA_FILE_NAME, MANIFEST_FILE_NAME
 from pipeline.geocoder import (
     BaseGeocoderClient,
@@ -23,6 +25,7 @@ from pipeline.geocoder import (
     NoOpGeocoderClient,
     StoreGeocoder,
 )
+from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import JgeFetcher
 from pipeline.logging_config import configure_logging
 from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
@@ -217,14 +220,17 @@ def main() -> None:
     data_dir = Path(os.getenv("DATA_DIR", "/data"))
     cache_dir = data_dir / "cache"
     public_dir = data_dir / "public"
+    history_dir = data_dir / "history"
     cache_dir.mkdir(parents=True, exist_ok=True)
     public_dir.mkdir(parents=True, exist_ok=True)
+    history_dir.mkdir(parents=True, exist_ok=True)
 
     log_setup = configure_logging(
         role="server",
         debug=debug,
         data_dir=data_dir,
     )
+    effective_log_dir = log_setup.log_dir or (data_dir / "logs")
 
     interval_hours = float(os.getenv("SYNC_INTERVAL_HOURS", "168"))
     run_on_startup = _env_bool("RUN_ON_STARTUP_IF_EMPTY", True)
@@ -232,6 +238,7 @@ def main() -> None:
     checkpoint_every = int(os.getenv("CHECKPOINT_EVERY", "100"))
     notify_on_success = _env_bool("NOTIFY_ON_SUCCESS", True)
     fail_rate_threshold = float(os.getenv("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", "0.10"))
+    geocoder_provider = os.getenv("GEOCODER_PROVIDER", "kakao").strip().lower()
 
     notifier = create_notifier_from_env(
         url=os.getenv("NOTIFY_API_URL", ""),
@@ -240,7 +247,16 @@ def main() -> None:
         debug=debug,
     )
 
+    history_store = HistoryStore(history_dir / "edumap_history.db")
+    interrupted = history_store.mark_interrupted_runs()
+    if interrupted > 0:
+        logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
+
     sync_state = SyncState(public_dir)
+    sync_state.set_schedule_meta(
+        interval_hours=interval_hours,
+        geocoder_provider=geocoder_provider,
+    )
     build_meta = {
         "appName": os.getenv("APP_NAME", "jeonnam-edumap-server"),
         "version": os.getenv("APP_VERSION", "dev"),
@@ -248,7 +264,7 @@ def main() -> None:
         "buildNumber": os.getenv("BUILD_NUMBER", "local"),
     }
 
-    def _run_sync():
+    def _run_sync(trigger_source: str = "scheduler"):
         fetcher = JgeFetcher(delay_seconds=fetch_delay)
         geo_client = build_geocoder_client_from_env()
         cache = GeocodeCache(cache_dir / "geocode_cache.json")
@@ -267,6 +283,8 @@ def main() -> None:
                 notifier=notifier,
                 notify_on_success=notify_on_success,
                 geocode_fail_rate_threshold=fail_rate_threshold,
+                history_store=history_store,
+                trigger_source=trigger_source,
             )
         finally:
             fetcher.session.close()
@@ -290,6 +308,37 @@ def main() -> None:
         notifier=notifier,
     )
 
+    # 전용 내부 포트 관리자 대시보드 서버 설정
+    admin_enabled = _env_bool("ADMIN_ENABLED", True)
+    admin_host = os.getenv("ADMIN_HOST", "0.0.0.0")
+    admin_port = int(os.getenv("ADMIN_PORT", "18081"))
+    admin_httpd: Optional[AdminHTTPServer] = None
+    admin_thread: Optional[threading.Thread] = None
+
+    if admin_enabled:
+        auth_config = load_admin_auth_config_from_env()
+        if not auth_config.is_configured:
+            logger.warning(
+                "ADMIN_PASSWORD 또는 ADMIN_PASSWORD_HASH가 설정되지 않아 관리자 대시보드(:%d) 로그인은 잠금 상태로 기동됩니다.",
+                admin_port,
+            )
+        authenticator = AdminAuthenticator(auth_config)
+        admin_httpd = AdminHTTPServer(
+            server_address=(admin_host, admin_port),
+            history_store=history_store,
+            sync_state=sync_state,
+            build_meta=build_meta,
+            authenticator=authenticator,
+            log_dir=effective_log_dir,
+            scheduler=scheduler,
+        )
+        admin_thread = threading.Thread(
+            target=admin_httpd.serve_forever,
+            name="edumap-admin-http",
+            daemon=True,
+        )
+        admin_thread.start()
+
     shutting_down = threading.Event()
 
     def _shutdown_handler(signum, _frame) -> None:
@@ -303,15 +352,22 @@ def main() -> None:
             name="httpd-shutdown",
             daemon=True,
         ).start()
+        if admin_httpd is not None:
+            threading.Thread(
+                target=admin_httpd.shutdown,
+                name="admin-httpd-shutdown",
+                daemon=True,
+            ).start()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
 
     scheduler.start()
     logger.info(
-        "jeonnam-edumap-server 시작 (http://%s:%d, data_dir=%s, log_file=%s, error_log_file=%s, version=%s)",
+        "jeonnam-edumap-server 시작 (public=http://%s:%d, admin=%s, data_dir=%s, log_file=%s, error_log_file=%s, version=%s)",
         host,
         port,
+        f"http://{admin_host}:{admin_port}" if admin_httpd is not None else "disabled",
         data_dir,
         log_setup.main_log_path if log_setup.file_logging_active else "disabled",
         log_setup.error_log_path if log_setup.file_logging_active else "disabled",
@@ -320,6 +376,11 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        if admin_httpd is not None:
+            admin_httpd.shutdown()
+            admin_httpd.server_close()
+        if admin_thread is not None:
+            admin_thread.join(timeout=5.0)
         scheduler.stop(timeout=5.0)
         httpd.server_close()
         logger.info("jeonnam-edumap-server 종료 완료.")

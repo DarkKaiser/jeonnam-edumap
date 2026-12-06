@@ -21,6 +21,14 @@
   - 콘솔(stdout) 출력과 함께 KST 자정 일자 로테이션 + 단일 파일 최대 용량(기본 10MB) 초과 분할 로테이션, 최대 30개 백업 자동 정리 지원
   - 서버 로그: `jeonnam-edumap-server.log` (전체 수집 시작/종료·변동 건수·HTTP 요청), `jeonnam-edumap-server.error.log` (ERROR 이상 전용)
   - 수동 CLI 로그: `jeonnam-edumap-server.cli.log`, `jeonnam-edumap-server.cli-error.log` (실행 중인 서버와 로테이션 충돌 방지)
+- **내부 전용 관리자 웹 대시보드 (`:18081`) & SQLite 이력 저장소 (`/data/history/edumap_history.db`)**:
+  - 퍼블릭 정적 서버(`:18080`)와 완전히 분리된 내부 전용 포트(`:18081`) + PBKDF2/세션 쿠키 인증 + 브루트포스 5회 실패 잠금
+  - 상단 상태 바(정상/수집중/오류, 이전·다음 수집 시각, 지오코딩 성공률, 즉시 수집 실행 버튼) 및 4개 화면:
+    1. **수집 이력**: 좌측 수집 일자 목록 / 우측 변동 사용처(`추가`·`수정`·`삭제`) 목록
+    2. **전체 사용처**: 삭제 데이터 포함 누적 전체 검색·필터, 추가/수정/삭제 이력, 카카오맵·네이버맵 바로가기
+    3. **지오코딩 실패 추적**: 실패 사유별 요약·상세 사유·시도한 폴백 쿼리·CSV 다운로드 (`failed_geocodes.csv` 사유 컬럼 포함)
+    4. **서버 로그**: 웹에서 `server.log`/`error.log`/`cli.log` 및 로테이션 백업 실시간 조회·다운로드
+  - 공통 **우측 슬라이드 상세 드로어**: 행 클릭 시 생애주기 타임라인, 지오코딩 단계/쿼리 상세, 주소/좌표 복사 제공
 
 ---
 
@@ -44,11 +52,22 @@
 
 민감 설정은 Private 서브모듈(`secrets/`, `DarkKaiser/jeonnam-edumap-secrets`)로 관리됩니다.
 
-1. `secrets/jeonnam-edumap-server.운영.env`에 **`KAKAO_REST_API_KEY`**와 **`NOTIFY_APP_KEY`**를 입력 후 `secrets` 저장소에 커밋·푸시합니다.
+1. `secrets/jeonnam-edumap-server.운영.env`에 **`KAKAO_REST_API_KEY`**, **`NOTIFY_APP_KEY`**, 그리고 내부 관리자 대시보드용 **`ADMIN_PASSWORD_HASH`**(또는 `ADMIN_PASSWORD`)를 입력 후 `secrets` 저장소에 커밋·푸시합니다.
+   ```bash
+   # PBKDF2-SHA256 관리자 비밀번호 해시 생성
+   python -m pipeline.admin_auth --hash-password
+   ```
 2. 라즈베리파이에 영속 볼륨 디렉토리를 1회 생성합니다:
    ```bash
-   sudo mkdir -p /usr/local/docker/jeonnam-edumap/cache /usr/local/docker/jeonnam-edumap/public /usr/local/docker/jeonnam-edumap/logs
+   sudo mkdir -p /usr/local/docker/jeonnam-edumap/cache /usr/local/docker/jeonnam-edumap/public /usr/local/docker/jeonnam-edumap/logs /usr/local/docker/jeonnam-edumap/history
    sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
+   ```
+   *(최초 이력 DB 구축 시 기존 수집 데이터를 모두 초기화하려면 배포 전에 아래 명령을 실행합니다)*:
+   ```bash
+   docker stop jeonnam-edumap-server || true
+   rm -rf /usr/local/docker/jeonnam-edumap/cache/* \
+          /usr/local/docker/jeonnam-edumap/public/* \
+          /usr/local/docker/jeonnam-edumap/history/*
    ```
    *(Docker 빌드 시 `secrets/jeonnam-edumap-server.운영.env`가 이미지로 패키징되며, 컨테이너 기동 시 `docker-entrypoint.sh`가 `/data/jeonnam-edumap-server.env`로 자동 배치·로드합니다.)*
 
@@ -70,7 +89,9 @@
   curl -I https://edumap.darkkaiser.com/stores.json.gz
   ```
 
-### 5. 수동 즉시 갱신 및 파일 로그 확인
+### 5. 내부 관리자 대시보드 접속 및 수동 갱신·로그 확인
+
+- **내부 관리자 웹 대시보드**: 내부 네트워크(LAN) 브라우저에서 `http://<라즈베리파이_내부IP>:18081` 접속 *(NPM에는 `18080`만 연결하여 외부 노출 차단)*
 
 ```bash
 # 공식 12개 카테고리 전체 재동기화 즉시 실행 (알림 포함)

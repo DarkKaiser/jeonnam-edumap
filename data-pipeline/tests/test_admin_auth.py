@@ -1,0 +1,72 @@
+"""admin_auth.py 단위 테스트."""
+
+from __future__ import annotations
+
+from pipeline.admin_auth import (
+    AdminAuthConfig,
+    AdminAuthenticator,
+    SessionManager,
+    hash_password,
+    verify_password_hash,
+)
+
+
+def test_pbkdf2_password_hash_and_verify():
+    encoded = hash_password("super-secret-pw!", iterations=20_000)
+    assert encoded.startswith("pbkdf2_sha256$20000$")
+    assert verify_password_hash("super-secret-pw!", encoded) is True
+    assert verify_password_hash("wrong-pw", encoded) is False
+    assert verify_password_hash("super-secret-pw!", "invalid-format") is False
+    assert verify_password_hash("super-secret-pw!", "pbkdf2_sha256$100$aa$bb") is False
+
+
+def test_authenticator_session_csrf_and_bruteforce_lockout():
+    now = [1000.0]
+    encoded = hash_password("my-admin-pass", iterations=20_000)
+    auth = AdminAuthenticator(
+        AdminAuthConfig(
+            username="admin",
+            password_hash=encoded,
+            session_ttl_seconds=120,
+            max_failed_attempts=3,
+            lockout_seconds=300,
+        ),
+        time_provider=lambda: now[0],
+    )
+
+    # 1~2회 실패: 일반 실패
+    r1 = auth.authenticate("admin", "bad1", "192.168.0.10")
+    assert r1.ok is False and r1.locked is False
+    r2 = auth.authenticate("admin", "bad2", "192.168.0.10")
+    assert r2.ok is False and r2.locked is False
+
+    # 3회 연속 실패: 잠금
+    r3 = auth.authenticate("admin", "bad3", "192.168.0.10")
+    assert r3.ok is False and r3.locked is True
+    assert r3.retry_after_seconds == 300
+
+    # 잠금 중에는 올바른 비밀번호라도 차단
+    r_locked = auth.authenticate("admin", "my-admin-pass", "192.168.0.10")
+    assert r_locked.ok is False and r_locked.locked is True
+
+    # 301초 경과 후 잠금 해제 -> 로그인 성공
+    now[0] += 301.0
+    ok = auth.authenticate("admin", "my-admin-pass", "192.168.0.10")
+    assert ok.ok is True and ok.session is not None
+
+    # 세션 조회 및 CSRF 검증
+    sess = auth.sessions.get_session(ok.session.token)
+    assert sess is not None
+    assert SessionManager.verify_csrf(sess, sess.csrf_token) is True
+    assert SessionManager.verify_csrf(sess, "wrong-csrf") is False
+
+    # TTL 만료 후 세션 자동 무효화
+    now[0] += 121.0
+    assert auth.sessions.get_session(ok.session.token) is None
+
+
+def test_authenticator_blocks_when_unconfigured():
+    auth = AdminAuthenticator(AdminAuthConfig(username="admin", password="", password_hash=""))
+    res = auth.authenticate("admin", "", "127.0.0.1")
+    assert res.ok is False
+    assert "비밀번호가 설정되지 않아" in res.error_message

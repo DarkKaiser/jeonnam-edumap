@@ -1,0 +1,1246 @@
+"""SQLite(WAL) 기반 수집 회차 이력·누적 사용처 마스터·지오코딩 실패 추적 저장소."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable, Optional
+
+from pipeline.builder import KST
+from pipeline.categories import CATEGORY_BY_CODE
+from pipeline.geocoder import (
+    FAIL_REASON_LABELS,
+    FAIL_REASON_NOOP_GEOCODER,
+    FAIL_REASON_ONLINE_URL,
+    FAIL_REASON_TRANSIENT_ERROR,
+    GeocodeFailureRecord,
+    GeocodeResult,
+    GeocodeStats,
+)
+from pipeline.normalizer import NormalizedStore
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    mode TEXT NOT NULL,
+    trigger_source TEXT NOT NULL DEFAULT 'scheduler',
+    status TEXT NOT NULL,
+    version TEXT,
+    total_count INTEGER NOT NULL DEFAULT 0,
+    added_count INTEGER NOT NULL DEFAULT 0,
+    updated_count INTEGER NOT NULL DEFAULT 0,
+    removed_count INTEGER NOT NULL DEFAULT 0,
+    geocoded_count INTEGER NOT NULL DEFAULT 0,
+    ungeocoded_count INTEGER NOT NULL DEFAULT 0,
+    geocode_cache_hits INTEGER NOT NULL DEFAULT 0,
+    geocode_api_calls INTEGER NOT NULL DEFAULT 0,
+    geocode_failed_count INTEGER NOT NULL DEFAULT 0,
+    geocode_fail_rate REAL NOT NULL DEFAULT 0.0,
+    elapsed_seconds REAL NOT NULL DEFAULT 0.0,
+    error_type TEXT,
+    error_message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS stores_master (
+    id TEXT PRIMARY KEY,
+    source_seq_no INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    raw_category TEXT NOT NULL DEFAULT '',
+    sigungu TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    phone TEXT,
+    latitude REAL,
+    longitude REAL,
+    status TEXT NOT NULL DEFAULT 'active',
+    geocode_status TEXT NOT NULL DEFAULT 'failed',
+    geocode_stage TEXT,
+    geocode_matched_query TEXT,
+    geocode_fail_reason_code TEXT,
+    geocode_fail_reason_detail TEXT,
+    first_seen_at TEXT NOT NULL,
+    first_seen_run_id INTEGER,
+    last_updated_at TEXT,
+    last_updated_run_id INTEGER,
+    deleted_at TEXT,
+    deleted_run_id INTEGER,
+    last_seen_at TEXT NOT NULL,
+    last_seen_run_id INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sync_run_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    store_id TEXT NOT NULL,
+    change_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    raw_category TEXT NOT NULL DEFAULT '',
+    sigungu TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    phone TEXT,
+    latitude REAL,
+    longitude REAL,
+    geocode_status TEXT NOT NULL DEFAULT 'failed',
+    geocode_stage TEXT,
+    geocode_fail_reason_code TEXT,
+    geocode_fail_reason_detail TEXT,
+    FOREIGN KEY (run_id) REFERENCES sync_runs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS geocode_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    store_id TEXT NOT NULL,
+    source_seq_no INTEGER NOT NULL DEFAULT 0,
+    sigungu TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    reason_code TEXT NOT NULL,
+    reason_detail TEXT NOT NULL DEFAULT '',
+    attempted_queries TEXT NOT NULL DEFAULT '[]',
+    occurred_at TEXT NOT NULL,
+    FOREIGN KEY (run_id) REFERENCES sync_runs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_runs_started ON sync_runs(started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_stores_master_status ON stores_master(status);
+CREATE INDEX IF NOT EXISTS idx_stores_master_sigungu ON stores_master(sigungu);
+CREATE INDEX IF NOT EXISTS idx_stores_master_category ON stores_master(category);
+CREATE INDEX IF NOT EXISTS idx_stores_master_geocode_status ON stores_master(geocode_status);
+CREATE INDEX IF NOT EXISTS idx_stores_master_name ON stores_master(name);
+CREATE INDEX IF NOT EXISTS idx_run_changes_run_type ON sync_run_changes(run_id, change_type);
+CREATE INDEX IF NOT EXISTS idx_run_changes_store ON sync_run_changes(store_id, run_id DESC);
+CREATE INDEX IF NOT EXISTS idx_geo_fail_run_reason ON geocode_failures(run_id, reason_code);
+CREATE INDEX IF NOT EXISTS idx_geo_fail_store ON geocode_failures(store_id, run_id DESC);
+"""
+
+
+def _now_kst_iso(now: Optional[datetime] = None) -> str:
+    dt = (now or datetime.now(KST)).astimezone(KST)
+    return dt.isoformat(timespec="seconds")
+
+
+def _classify_geocode_status(
+    store: NormalizedStore,
+    geo_result: Optional[GeocodeResult],
+) -> str:
+    if store.latitude is not None and store.longitude is not None:
+        return "geocoded"
+    if geo_result is not None:
+        if geo_result.fail_reason_code == FAIL_REASON_ONLINE_URL or geo_result.stage == "online_url":
+            return "online_url"
+        if geo_result.fail_reason_code == FAIL_REASON_TRANSIENT_ERROR or geo_result.stage == "transient_error":
+            return "transient_error"
+        if geo_result.fail_reason_code == FAIL_REASON_NOOP_GEOCODER or geo_result.stage == "noop":
+            return "noop"
+    return "failed"
+
+
+def _category_display_name(code: str) -> str:
+    cat = CATEGORY_BY_CODE.get(code)
+    return cat.display_name if cat else code
+
+
+class HistoryStore:
+    """수집 회차, 누적 사용처 마스터(삭제 포함), 지오코딩 실패 이력을 관리하는 SQLite 저장소."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._write_lock = threading.Lock()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=10.0,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.executescript(SCHEMA_SQL)
+            finally:
+                conn.close()
+
+    def mark_interrupted_runs(self, now: Optional[datetime] = None) -> int:
+        """비정상 종료로 running 상태에 남은 이전 회차를 failed로 정리한다."""
+        ts = _now_kst_iso(now)
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cur = conn.execute(
+                        """
+                        UPDATE sync_runs
+                           SET status = 'failed',
+                               finished_at = ?,
+                               error_type = 'InterruptedError',
+                               error_message = '서버 재시작으로 이전 수집 작업이 중단되었습니다.'
+                         WHERE status = 'running'
+                        """,
+                        (ts,),
+                    )
+                    return cur.rowcount
+            finally:
+                conn.close()
+
+    def start_run(
+        self,
+        *,
+        mode: str,
+        trigger_source: str = "scheduler",
+        started_at: Optional[datetime] = None,
+    ) -> int:
+        ts = _now_kst_iso(started_at)
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO sync_runs (started_at, mode, trigger_source, status)
+                        VALUES (?, ?, ?, 'running')
+                        """,
+                        (ts, mode, trigger_source),
+                    )
+                    return int(cur.lastrowid)
+            finally:
+                conn.close()
+
+    def complete_run(
+        self,
+        run_id: int,
+        *,
+        changed: bool,
+        version: str,
+        total_count: int,
+        added_count: int,
+        updated_count: int,
+        removed_count: int,
+        geocoded_count: int,
+        ungeocoded_count: int,
+        elapsed_seconds: float,
+        geocode_stats: GeocodeStats,
+        merged_stores: list[NormalizedStore],
+        added_ids: set[str],
+        updated_ids: set[str],
+        removed_stores: list[NormalizedStore],
+        finished_at: Optional[datetime] = None,
+    ) -> None:
+        ts = _now_kst_iso(finished_at)
+        run_status = "success" if changed else "no_change"
+        store_results = geocode_stats.store_results or {}
+
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE sync_runs
+                           SET finished_at = ?,
+                               status = ?,
+                               version = ?,
+                               total_count = ?,
+                               added_count = ?,
+                               updated_count = ?,
+                               removed_count = ?,
+                               geocoded_count = ?,
+                               ungeocoded_count = ?,
+                               geocode_cache_hits = ?,
+                               geocode_api_calls = ?,
+                               geocode_failed_count = ?,
+                               geocode_fail_rate = ?,
+                               elapsed_seconds = ?,
+                               error_type = NULL,
+                               error_message = NULL
+                         WHERE id = ?
+                        """,
+                        (
+                            ts,
+                            run_status,
+                            version,
+                            total_count,
+                            added_count,
+                            updated_count,
+                            removed_count,
+                            geocoded_count,
+                            ungeocoded_count,
+                            geocode_stats.cache_hits,
+                            geocode_stats.api_calls,
+                            geocode_stats.failed,
+                            round(geocode_stats.fail_rate, 6),
+                            round(elapsed_seconds, 2),
+                            run_id,
+                        ),
+                    )
+
+                    # 기존 마스터 상태 조회 (재등장 복구 및 최초 추가일 보존)
+                    existing_rows = {
+                        row["id"]: dict(row)
+                        for row in conn.execute(
+                            "SELECT id, status, first_seen_at, first_seen_run_id, last_updated_at, last_updated_run_id FROM stores_master"
+                        ).fetchall()
+                    }
+
+                    upsert_rows: list[tuple] = []
+                    change_rows: list[tuple] = []
+
+                    for store in merged_stores:
+                        geo = store_results.get(store.id)
+                        geo_status = _classify_geocode_status(store, geo)
+                        geo_stage = geo.stage if geo else None
+                        geo_matched = geo.matched_query if geo else None
+                        geo_fail_code = geo.fail_reason_code if geo else None
+                        geo_fail_detail = geo.fail_reason_detail if geo else None
+
+                        prev = existing_rows.get(store.id)
+                        is_new_in_master = prev is None
+                        is_revived = prev is not None and prev["status"] == "deleted"
+                        is_added = store.id in added_ids or is_new_in_master or is_revived
+                        is_updated = (not is_added) and (store.id in updated_ids)
+
+                        if is_new_in_master:
+                            first_seen_at = ts
+                            first_seen_run_id = run_id
+                            last_updated_at = None
+                            last_updated_run_id = None
+                        elif is_revived:
+                            first_seen_at = prev["first_seen_at"]
+                            first_seen_run_id = prev["first_seen_run_id"]
+                            last_updated_at = ts
+                            last_updated_run_id = run_id
+                        elif is_updated:
+                            first_seen_at = prev["first_seen_at"]
+                            first_seen_run_id = prev["first_seen_run_id"]
+                            last_updated_at = ts
+                            last_updated_run_id = run_id
+                        else:
+                            first_seen_at = prev["first_seen_at"]
+                            first_seen_run_id = prev["first_seen_run_id"]
+                            last_updated_at = prev["last_updated_at"]
+                            last_updated_run_id = prev["last_updated_run_id"]
+
+                        upsert_rows.append(
+                            (
+                                store.id,
+                                store.source_seq_no,
+                                store.name,
+                                store.category,
+                                store.raw_category,
+                                store.sigungu,
+                                store.address,
+                                store.phone,
+                                store.latitude,
+                                store.longitude,
+                                "active",
+                                geo_status,
+                                geo_stage,
+                                geo_matched,
+                                geo_fail_code,
+                                geo_fail_detail,
+                                first_seen_at,
+                                first_seen_run_id,
+                                last_updated_at,
+                                last_updated_run_id,
+                                None,
+                                None,
+                                ts,
+                                run_id,
+                            )
+                        )
+
+                        if is_added:
+                            change_rows.append(
+                                (
+                                    run_id,
+                                    store.id,
+                                    "added",
+                                    store.name,
+                                    store.category,
+                                    store.raw_category,
+                                    store.sigungu,
+                                    store.address,
+                                    store.phone,
+                                    store.latitude,
+                                    store.longitude,
+                                    geo_status,
+                                    geo_stage,
+                                    geo_fail_code,
+                                    geo_fail_detail,
+                                )
+                            )
+                        elif is_updated:
+                            change_rows.append(
+                                (
+                                    run_id,
+                                    store.id,
+                                    "updated",
+                                    store.name,
+                                    store.category,
+                                    store.raw_category,
+                                    store.sigungu,
+                                    store.address,
+                                    store.phone,
+                                    store.latitude,
+                                    store.longitude,
+                                    geo_status,
+                                    geo_stage,
+                                    geo_fail_code,
+                                    geo_fail_detail,
+                                )
+                            )
+
+                    if upsert_rows:
+                        conn.executemany(
+                            """
+                            INSERT INTO stores_master (
+                                id, source_seq_no, name, category, raw_category,
+                                sigungu, address, phone, latitude, longitude,
+                                status, geocode_status, geocode_stage, geocode_matched_query,
+                                geocode_fail_reason_code, geocode_fail_reason_detail,
+                                first_seen_at, first_seen_run_id,
+                                last_updated_at, last_updated_run_id,
+                                deleted_at, deleted_run_id,
+                                last_seen_at, last_seen_run_id
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                source_seq_no = excluded.source_seq_no,
+                                name = excluded.name,
+                                category = excluded.category,
+                                raw_category = excluded.raw_category,
+                                sigungu = excluded.sigungu,
+                                address = excluded.address,
+                                phone = excluded.phone,
+                                latitude = excluded.latitude,
+                                longitude = excluded.longitude,
+                                status = 'active',
+                                geocode_status = excluded.geocode_status,
+                                geocode_stage = excluded.geocode_stage,
+                                geocode_matched_query = excluded.geocode_matched_query,
+                                geocode_fail_reason_code = excluded.geocode_fail_reason_code,
+                                geocode_fail_reason_detail = excluded.geocode_fail_reason_detail,
+                                last_updated_at = excluded.last_updated_at,
+                                last_updated_run_id = excluded.last_updated_run_id,
+                                deleted_at = NULL,
+                                deleted_run_id = NULL,
+                                last_seen_at = excluded.last_seen_at,
+                                last_seen_run_id = excluded.last_seen_run_id
+                            """,
+                            upsert_rows,
+                        )
+
+                    # 삭제 처리 (기존 active였는데 이번 수집에서 사라진 매장)
+                    active_ids = {s.id for s in merged_stores}
+                    removed_by_id = {s.id: s for s in removed_stores}
+                    for sid, prev in existing_rows.items():
+                        if prev["status"] == "active" and sid not in active_ids and sid not in removed_by_id:
+                            # 번들/DB 불일치 시에도 마스터 정합성 유지
+                            row = conn.execute(
+                                "SELECT * FROM stores_master WHERE id = ?",
+                                (sid,),
+                            ).fetchone()
+                            if row:
+                                removed_by_id[sid] = NormalizedStore(
+                                    id=row["id"],
+                                    source_seq_no=row["source_seq_no"],
+                                    name=row["name"],
+                                    category=row["category"],
+                                    raw_category=row["raw_category"],
+                                    sigungu=row["sigungu"],
+                                    address=row["address"],
+                                    phone=row["phone"],
+                                    latitude=row["latitude"],
+                                    longitude=row["longitude"],
+                                )
+
+                    for removed in removed_by_id.values():
+                        geo_status = (
+                            "geocoded"
+                            if removed.latitude is not None and removed.longitude is not None
+                            else "failed"
+                        )
+                        if removed.id in existing_rows:
+                            conn.execute(
+                                """
+                                UPDATE stores_master
+                                   SET status = 'deleted',
+                                       deleted_at = ?,
+                                       deleted_run_id = ?
+                                 WHERE id = ?
+                                """,
+                                (ts, run_id, removed.id),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                INSERT INTO stores_master (
+                                    id, source_seq_no, name, category, raw_category,
+                                    sigungu, address, phone, latitude, longitude,
+                                    status, geocode_status,
+                                    first_seen_at, first_seen_run_id,
+                                    deleted_at, deleted_run_id,
+                                    last_seen_at, last_seen_run_id
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deleted', ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    removed.id,
+                                    removed.source_seq_no,
+                                    removed.name,
+                                    removed.category,
+                                    removed.raw_category,
+                                    removed.sigungu,
+                                    removed.address,
+                                    removed.phone,
+                                    removed.latitude,
+                                    removed.longitude,
+                                    geo_status,
+                                    ts,
+                                    run_id,
+                                    ts,
+                                    run_id,
+                                    ts,
+                                    run_id,
+                                ),
+                            )
+                        change_rows.append(
+                            (
+                                run_id,
+                                removed.id,
+                                "removed",
+                                removed.name,
+                                removed.category,
+                                removed.raw_category,
+                                removed.sigungu,
+                                removed.address,
+                                removed.phone,
+                                removed.latitude,
+                                removed.longitude,
+                                geo_status,
+                                None,
+                                None,
+                                None,
+                            )
+                        )
+
+                    if change_rows:
+                        conn.executemany(
+                            """
+                            INSERT INTO sync_run_changes (
+                                run_id, store_id, change_type, name, category, raw_category,
+                                sigungu, address, phone, latitude, longitude,
+                                geocode_status, geocode_stage,
+                                geocode_fail_reason_code, geocode_fail_reason_detail
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            change_rows,
+                        )
+
+                    # 지오코딩 실패 상세 기록
+                    failure_rows = [
+                        (
+                            run_id,
+                            rec.store_id,
+                            rec.source_seq_no,
+                            rec.sigungu,
+                            rec.name,
+                            rec.category,
+                            rec.address,
+                            rec.reason_code,
+                            rec.reason_detail,
+                            json.dumps(list(rec.attempted_queries), ensure_ascii=False),
+                            ts,
+                        )
+                        for rec in (geocode_stats.failures or ())
+                    ]
+                    if failure_rows:
+                        conn.executemany(
+                            """
+                            INSERT INTO geocode_failures (
+                                run_id, store_id, source_seq_no, sigungu, name, category,
+                                address, reason_code, reason_detail, attempted_queries, occurred_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            failure_rows,
+                        )
+            finally:
+                conn.close()
+
+    def fail_run(
+        self,
+        run_id: int,
+        *,
+        error_type: str,
+        error_message: str,
+        elapsed_seconds: float,
+        finished_at: Optional[datetime] = None,
+    ) -> None:
+        ts = _now_kst_iso(finished_at)
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE sync_runs
+                           SET finished_at = ?,
+                               status = 'failed',
+                               elapsed_seconds = ?,
+                               error_type = ?,
+                               error_message = ?
+                         WHERE id = ?
+                        """,
+                        (
+                            ts,
+                            round(elapsed_seconds, 2),
+                            error_type,
+                            error_message,
+                            run_id,
+                        ),
+                    )
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # 조회 API (관리자 웹 대시보드용)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _serialize_run(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "startedAt": row["started_at"],
+            "finishedAt": row["finished_at"],
+            "mode": row["mode"],
+            "triggerSource": row["trigger_source"],
+            "status": row["status"],
+            "version": row["version"],
+            "totalCount": row["total_count"],
+            "addedCount": row["added_count"],
+            "updatedCount": row["updated_count"],
+            "removedCount": row["removed_count"],
+            "geocodedCount": row["geocoded_count"],
+            "ungeocodedCount": row["ungeocoded_count"],
+            "geocodeCacheHits": row["geocode_cache_hits"],
+            "geocodeApiCalls": row["geocode_api_calls"],
+            "geocodeFailedCount": row["geocode_failed_count"],
+            "geocodeFailRate": row["geocode_fail_rate"],
+            "elapsedSeconds": row["elapsed_seconds"],
+            "errorType": row["error_type"],
+            "errorMessage": row["error_message"],
+        }
+
+    @staticmethod
+    def _serialize_store(row: sqlite3.Row) -> dict:
+        cat_code = row["category"]
+        reason_code = row["geocode_fail_reason_code"]
+        return {
+            "id": row["id"],
+            "sourceSeqNo": row["source_seq_no"],
+            "name": row["name"],
+            "category": cat_code,
+            "categoryName": _category_display_name(cat_code),
+            "rawCategory": row["raw_category"],
+            "sigungu": row["sigungu"],
+            "address": row["address"],
+            "phone": row["phone"],
+            "latitude": row["latitude"],
+            "longitude": row["longitude"],
+            "status": row["status"],
+            "geocodeStatus": row["geocode_status"],
+            "geocodeStage": row["geocode_stage"],
+            "geocodeMatchedQuery": row["geocode_matched_query"],
+            "geocodeFailReasonCode": reason_code,
+            "geocodeFailReasonLabel": (
+                FAIL_REASON_LABELS.get(reason_code, reason_code) if reason_code else None
+            ),
+            "geocodeFailReasonDetail": row["geocode_fail_reason_detail"],
+            "firstSeenAt": row["first_seen_at"],
+            "firstSeenRunId": row["first_seen_run_id"],
+            "lastUpdatedAt": row["last_updated_at"],
+            "lastUpdatedRunId": row["last_updated_run_id"],
+            "deletedAt": row["deleted_at"],
+            "deletedRunId": row["deleted_run_id"],
+            "lastSeenAt": row["last_seen_at"],
+            "lastSeenRunId": row["last_seen_run_id"],
+        }
+
+    def get_overview_stats(self) -> dict:
+        conn = self._connect()
+        try:
+            master_counts = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_master,
+                    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+                    SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
+                    SUM(CASE WHEN status = 'active' AND geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS active_geocoded,
+                    SUM(CASE WHEN status = 'active' AND geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS active_ungeocoded,
+                    SUM(CASE WHEN status = 'active' AND geocode_status = 'online_url' THEN 1 ELSE 0 END) AS active_online_url
+                FROM stores_master
+                """
+            ).fetchone()
+
+            run_count = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0]
+            latest_run = conn.execute(
+                "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            latest_completed = conn.execute(
+                "SELECT * FROM sync_runs WHERE status IN ('success', 'no_change') ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            latest_failed = conn.execute(
+                "SELECT * FROM sync_runs WHERE status = 'failed' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+
+            active_count = int(master_counts["active_count"] or 0)
+            active_geocoded = int(master_counts["active_geocoded"] or 0)
+            active_ungeocoded = int(master_counts["active_ungeocoded"] or 0)
+            success_rate = (
+                round((active_geocoded / active_count) * 100.0, 2)
+                if active_count > 0
+                else 0.0
+            )
+
+            return {
+                "totalMasterCount": int(master_counts["total_master"] or 0),
+                "activeStoreCount": active_count,
+                "deletedStoreCount": int(master_counts["deleted_count"] or 0),
+                "activeGeocodedCount": active_geocoded,
+                "activeUngeocodedCount": active_ungeocoded,
+                "activeOnlineUrlCount": int(master_counts["active_online_url"] or 0),
+                "geocodeSuccessRate": success_rate,
+                "totalRunCount": int(run_count or 0),
+                "latestRun": self._serialize_run(latest_run) if latest_run else None,
+                "latestCompletedRun": (
+                    self._serialize_run(latest_completed) if latest_completed else None
+                ),
+                "latestFailedRun": (
+                    self._serialize_run(latest_failed) if latest_failed else None
+                ),
+            }
+        finally:
+            conn.close()
+
+    def list_runs(self, *, page: int = 1, page_size: int = 30) -> dict:
+        page = max(1, int(page))
+        page_size = max(1, min(200, int(page_size)))
+        offset = (page - 1) * page_size
+
+        conn = self._connect()
+        try:
+            total = int(conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0])
+            rows = conn.execute(
+                "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ? OFFSET ?",
+                (page_size, offset),
+            ).fetchall()
+            return {
+                "items": [self._serialize_run(r) for r in rows],
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            }
+        finally:
+            conn.close()
+
+    def get_run(self, run_id: int) -> Optional[dict]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM sync_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            return self._serialize_run(row) if row else None
+        finally:
+            conn.close()
+
+    def list_run_changes(
+        self,
+        run_id: int,
+        *,
+        change_type: Optional[str] = None,
+        q: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Optional[dict]:
+        page = max(1, int(page))
+        page_size = max(1, min(200, int(page_size)))
+        offset = (page - 1) * page_size
+
+        conn = self._connect()
+        try:
+            run_row = conn.execute(
+                "SELECT * FROM sync_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if run_row is None:
+                return None
+
+            counts_rows = conn.execute(
+                """
+                SELECT change_type, COUNT(*) AS cnt
+                  FROM sync_run_changes
+                 WHERE run_id = ?
+                 GROUP BY change_type
+                """,
+                (run_id,),
+            ).fetchall()
+            change_counts = {"added": 0, "updated": 0, "removed": 0}
+            for cr in counts_rows:
+                change_counts[str(cr["change_type"])] = int(cr["cnt"])
+
+            where_clauses = ["run_id = ?"]
+            params: list = [run_id]
+
+            if change_type and change_type in ("added", "updated", "removed"):
+                where_clauses.append("change_type = ?")
+                params.append(change_type)
+
+            keyword = (q or "").strip()
+            if keyword:
+                like = f"%{keyword}%"
+                where_clauses.append(
+                    "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR raw_category LIKE ? OR store_id LIKE ?)"
+                )
+                params.extend([like, like, like, like, like])
+
+            where_sql = " AND ".join(where_clauses)
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM sync_run_changes WHERE {where_sql}",
+                    params,
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                f"""
+                SELECT *
+                  FROM sync_run_changes
+                 WHERE {where_sql}
+                 ORDER BY
+                    CASE change_type
+                        WHEN 'added' THEN 1
+                        WHEN 'updated' THEN 2
+                        WHEN 'removed' THEN 3
+                        ELSE 4
+                    END,
+                    sigungu ASC,
+                    name ASC
+                 LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+
+            items = []
+            for r in rows:
+                reason_code = r["geocode_fail_reason_code"]
+                items.append(
+                    {
+                        "id": r["id"],
+                        "runId": r["run_id"],
+                        "storeId": r["store_id"],
+                        "changeType": r["change_type"],
+                        "name": r["name"],
+                        "category": r["category"],
+                        "categoryName": _category_display_name(r["category"]),
+                        "rawCategory": r["raw_category"],
+                        "sigungu": r["sigungu"],
+                        "address": r["address"],
+                        "phone": r["phone"],
+                        "latitude": r["latitude"],
+                        "longitude": r["longitude"],
+                        "geocodeStatus": r["geocode_status"],
+                        "geocodeStage": r["geocode_stage"],
+                        "geocodeFailReasonCode": reason_code,
+                        "geocodeFailReasonLabel": (
+                            FAIL_REASON_LABELS.get(reason_code, reason_code)
+                            if reason_code
+                            else None
+                        ),
+                        "geocodeFailReasonDetail": r["geocode_fail_reason_detail"],
+                    }
+                )
+
+            return {
+                "run": self._serialize_run(run_row),
+                "changeCounts": change_counts,
+                "items": items,
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            }
+        finally:
+            conn.close()
+
+    def list_stores(
+        self,
+        *,
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        category: Optional[str] = None,
+        geocode_status: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict:
+        page = max(1, int(page))
+        page_size = max(1, min(200, int(page_size)))
+        offset = (page - 1) * page_size
+
+        where_clauses: list[str] = []
+        params: list = []
+
+        if status in ("active", "deleted"):
+            where_clauses.append("status = ?")
+            params.append(status)
+        if sigungu and sigungu.strip():
+            where_clauses.append("sigungu = ?")
+            params.append(sigungu.strip())
+        if category and category.strip():
+            where_clauses.append("category = ?")
+            params.append(category.strip())
+        if geocode_status and geocode_status.strip():
+            gs = geocode_status.strip()
+            if gs == "ungeocoded":
+                where_clauses.append("geocode_status != 'geocoded'")
+            elif gs in ("geocoded", "failed", "online_url", "transient_error", "noop"):
+                where_clauses.append("geocode_status = ?")
+                params.append(gs)
+
+        keyword = (q or "").strip()
+        if keyword:
+            like = f"%{keyword}%"
+            where_clauses.append(
+                "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR raw_category LIKE ? OR phone LIKE ? OR id LIKE ?)"
+            )
+            params.extend([like, like, like, like, like, like])
+
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        conn = self._connect()
+        try:
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM stores_master {where_sql}",
+                    params,
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                f"""
+                SELECT *
+                  FROM stores_master
+                  {where_sql}
+                 ORDER BY
+                    CASE status WHEN 'active' THEN 0 ELSE 1 END,
+                    COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
+                    sigungu ASC,
+                    name ASC
+                 LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            return {
+                "items": [self._serialize_store(r) for r in rows],
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            }
+        finally:
+            conn.close()
+
+    def get_store_detail(self, store_id: str) -> Optional[dict]:
+        """우측 슬라이드 상세 드로어용 매장 전체 정보 + 생애주기 타임라인 + 최근 지오코딩 실패 상세."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM stores_master WHERE id = ?",
+                (store_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            history_rows = conn.execute(
+                """
+                SELECT c.run_id, c.change_type, c.name, c.category, c.address,
+                       c.geocode_status, c.geocode_fail_reason_code,
+                       r.started_at, r.finished_at, r.mode, r.version
+                  FROM sync_run_changes c
+                  JOIN sync_runs r ON r.id = c.run_id
+                 WHERE c.store_id = ?
+                 ORDER BY c.run_id DESC, c.id DESC
+                 LIMIT 50
+                """,
+                (store_id,),
+            ).fetchall()
+
+            latest_failure_row = conn.execute(
+                """
+                SELECT *
+                  FROM geocode_failures
+                 WHERE store_id = ?
+                 ORDER BY run_id DESC, id DESC
+                 LIMIT 1
+                """,
+                (store_id,),
+            ).fetchone()
+
+            latest_failure = None
+            if latest_failure_row is not None:
+                try:
+                    attempted = json.loads(latest_failure_row["attempted_queries"] or "[]")
+                except json.JSONDecodeError:
+                    attempted = []
+                rcode = latest_failure_row["reason_code"]
+                latest_failure = {
+                    "runId": latest_failure_row["run_id"],
+                    "reasonCode": rcode,
+                    "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
+                    "reasonDetail": latest_failure_row["reason_detail"],
+                    "attemptedQueries": attempted,
+                    "occurredAt": latest_failure_row["occurred_at"],
+                }
+
+            timeline = [
+                {
+                    "runId": h["run_id"],
+                    "changeType": h["change_type"],
+                    "startedAt": h["started_at"],
+                    "finishedAt": h["finished_at"],
+                    "mode": h["mode"],
+                    "version": h["version"],
+                    "name": h["name"],
+                    "category": h["category"],
+                    "categoryName": _category_display_name(h["category"]),
+                    "address": h["address"],
+                    "geocodeStatus": h["geocode_status"],
+                }
+                for h in history_rows
+            ]
+
+            return {
+                "store": self._serialize_store(row),
+                "timeline": timeline,
+                "latestGeocodeFailure": latest_failure,
+            }
+        finally:
+            conn.close()
+
+    def _resolve_failure_run_id(
+        self,
+        conn: sqlite3.Connection,
+        run_id: Optional[int],
+    ) -> Optional[int]:
+        if run_id is not None:
+            return int(run_id)
+        row = conn.execute(
+            """
+            SELECT id
+              FROM sync_runs
+             WHERE status IN ('success', 'no_change')
+             ORDER BY id DESC
+             LIMIT 1
+            """
+        ).fetchone()
+        return int(row["id"]) if row else None
+
+    def list_geocode_failures(
+        self,
+        *,
+        run_id: Optional[int] = None,
+        reason_code: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        q: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+        _enforce_page_limit: bool = True,
+    ) -> dict:
+        page = max(1, int(page))
+        if _enforce_page_limit:
+            page_size = max(1, min(200, int(page_size)))
+        else:
+            page_size = max(1, int(page_size))
+        offset = (page - 1) * page_size
+
+        conn = self._connect()
+        try:
+            target_run_id = self._resolve_failure_run_id(conn, run_id)
+            if target_run_id is None:
+                return {
+                    "runId": None,
+                    "run": None,
+                    "summaryByReason": [],
+                    "items": [],
+                    "total": 0,
+                    "page": page,
+                    "pageSize": page_size,
+                }
+
+            run_row = conn.execute(
+                "SELECT * FROM sync_runs WHERE id = ?",
+                (target_run_id,),
+            ).fetchone()
+
+            summary_rows = conn.execute(
+                """
+                SELECT reason_code, COUNT(*) AS cnt
+                  FROM geocode_failures
+                 WHERE run_id = ?
+                 GROUP BY reason_code
+                 ORDER BY cnt DESC, reason_code ASC
+                """,
+                (target_run_id,),
+            ).fetchall()
+            summary = [
+                {
+                    "reasonCode": sr["reason_code"],
+                    "reasonLabel": FAIL_REASON_LABELS.get(sr["reason_code"], sr["reason_code"]),
+                    "count": int(sr["cnt"]),
+                }
+                for sr in summary_rows
+            ]
+
+            where_clauses = ["run_id = ?"]
+            params: list = [target_run_id]
+
+            if reason_code and reason_code.strip():
+                where_clauses.append("reason_code = ?")
+                params.append(reason_code.strip())
+            if sigungu and sigungu.strip():
+                where_clauses.append("sigungu = ?")
+                params.append(sigungu.strip())
+
+            keyword = (q or "").strip()
+            if keyword:
+                like = f"%{keyword}%"
+                where_clauses.append(
+                    "(name LIKE ? OR address LIKE ? OR sigungu LIKE ? OR reason_detail LIKE ? OR store_id LIKE ?)"
+                )
+                params.extend([like, like, like, like, like])
+
+            where_sql = " AND ".join(where_clauses)
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM geocode_failures WHERE {where_sql}",
+                    params,
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                f"""
+                SELECT *
+                  FROM geocode_failures
+                 WHERE {where_sql}
+                 ORDER BY reason_code ASC, sigungu ASC, name ASC
+                 LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+
+            items = []
+            for r in rows:
+                try:
+                    attempted = json.loads(r["attempted_queries"] or "[]")
+                except json.JSONDecodeError:
+                    attempted = []
+                rcode = r["reason_code"]
+                items.append(
+                    {
+                        "id": r["id"],
+                        "runId": r["run_id"],
+                        "storeId": r["store_id"],
+                        "sourceSeqNo": r["source_seq_no"],
+                        "sigungu": r["sigungu"],
+                        "name": r["name"],
+                        "category": r["category"],
+                        "categoryName": _category_display_name(r["category"]),
+                        "address": r["address"],
+                        "reasonCode": rcode,
+                        "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
+                        "reasonDetail": r["reason_detail"],
+                        "attemptedQueries": attempted,
+                        "occurredAt": r["occurred_at"],
+                    }
+                )
+
+            return {
+                "runId": target_run_id,
+                "run": self._serialize_run(run_row) if run_row else None,
+                "summaryByReason": summary,
+                "items": items,
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            }
+        finally:
+            conn.close()
+
+    def export_geocode_failures_csv(
+        self,
+        *,
+        run_id: Optional[int] = None,
+        reason_code: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        q: Optional[str] = None,
+    ) -> tuple[Optional[int], str]:
+        """지오코딩 실패 목록을 UTF-8 BOM CSV 문자열로 내보낸다."""
+        result = self.list_geocode_failures(
+            run_id=run_id,
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+            page=1,
+            page_size=500000,
+            _enforce_page_limit=False,
+        )
+        buf = io.StringIO()
+        buf.write("\ufeff")
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "runId",
+                "storeId",
+                "sourceSeqNo",
+                "sigungu",
+                "name",
+                "category",
+                "address",
+                "reasonCode",
+                "reasonLabel",
+                "reasonDetail",
+                "attemptedQueries",
+                "occurredAt",
+            ]
+        )
+        for item in result["items"]:
+            writer.writerow(
+                [
+                    item["runId"],
+                    item["storeId"],
+                    item["sourceSeqNo"],
+                    item["sigungu"],
+                    item["name"],
+                    item["categoryName"],
+                    item["address"],
+                    item["reasonCode"],
+                    item["reasonLabel"],
+                    item["reasonDetail"],
+                    " | ".join(item["attemptedQueries"]),
+                    item["occurredAt"],
+                ]
+            )
+        return result["runId"], buf.getvalue()

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from pipeline.builder import (
     KST,
@@ -22,6 +23,9 @@ from pipeline.geocoder import GeocodeStats, StoreGeocoder
 from pipeline.jge_fetcher import JgeFetcher, JgeFetchError
 from pipeline.normalizer import NormalizedStore, normalize_records
 from pipeline.notifier import BaseNotifier, NoOpNotifier
+
+if TYPE_CHECKING:
+    from pipeline.history_store import HistoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,19 @@ class SyncState:
         self._dataset_version: Optional[str] = None
         self._total_count: int = 0
         self._geocoded_count: int = 0
+        self._ungeocoded_count: int = 0
+        self._next_sync_at: Optional[str] = None
+        self._interval_hours: float = 168.0
+        self._geocoder_provider: str = "kakao"
+        self._last_run_mode: Optional[str] = None
+        self._last_run_elapsed_seconds: Optional[float] = None
+        self._last_run_changed: Optional[bool] = None
+        self._last_added_count: int = 0
+        self._last_updated_count: int = 0
+        self._last_removed_count: int = 0
+        self._last_geocode_api_calls: int = 0
+        self._last_geocode_cache_hits: int = 0
+        self._last_geocode_failed: int = 0
         self._refresh_from_disk_locked(initial=True)
 
     def _current_manifest_mtime_ns(self) -> Optional[int]:
@@ -77,6 +94,9 @@ class SyncState:
         self._dataset_version = existing.get("version")
         self._total_count = int(existing.get("totalCount", 0))
         self._geocoded_count = int(existing.get("geocodedCount", 0))
+        self._ungeocoded_count = int(
+            existing.get("ungeocodedCount", max(0, self._total_count - self._geocoded_count))
+        )
         if initial:
             self._last_sync_at = existing.get("generatedAt")
             self._last_sync_status = "ready"
@@ -84,11 +104,35 @@ class SyncState:
             self._last_sync_at = existing.get("generatedAt")
             self._last_sync_status = "ready"
 
+    def set_schedule_meta(
+        self,
+        *,
+        interval_hours: Optional[float] = None,
+        geocoder_provider: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            if interval_hours is not None:
+                self._interval_hours = float(interval_hours)
+            if geocoder_provider is not None:
+                self._geocoder_provider = geocoder_provider
+
+    def set_next_sync_at(self, next_at: Optional[datetime]) -> None:
+        with self._lock:
+            self._next_sync_at = (
+                next_at.astimezone(KST).isoformat(timespec="seconds")
+                if next_at is not None
+                else None
+            )
+
     def mark_started(self) -> None:
         with self._lock:
             self._sync_in_progress = True
 
-    def mark_succeeded(self, manifest: dict) -> None:
+    def mark_succeeded(
+        self,
+        manifest: dict,
+        outcome: Optional[SyncRunOutcome] = None,
+    ) -> None:
         with self._lock:
             self._sync_in_progress = False
             self._last_sync_at = datetime.now(KST).isoformat(timespec="seconds")
@@ -97,7 +141,23 @@ class SyncState:
             self._dataset_version = manifest.get("version")
             self._total_count = int(manifest.get("totalCount", 0))
             self._geocoded_count = int(manifest.get("geocodedCount", 0))
+            self._ungeocoded_count = int(
+                manifest.get(
+                    "ungeocodedCount",
+                    max(0, self._total_count - self._geocoded_count),
+                )
+            )
             self._manifest_mtime_ns = self._current_manifest_mtime_ns()
+            if outcome is not None:
+                self._last_run_mode = outcome.mode
+                self._last_run_elapsed_seconds = round(outcome.elapsed_seconds, 2)
+                self._last_run_changed = outcome.changed
+                self._last_added_count = outcome.added_count
+                self._last_updated_count = outcome.updated_count
+                self._last_removed_count = outcome.removed_count
+                self._last_geocode_api_calls = outcome.geocode_stats.api_calls
+                self._last_geocode_cache_hits = outcome.geocode_stats.cache_hits
+                self._last_geocode_failed = outcome.geocode_stats.failed
 
     def mark_failed(self, error_message: str) -> None:
         with self._lock:
@@ -118,6 +178,33 @@ class SyncState:
                 "datasetVersion": self._dataset_version,
                 "totalCount": self._total_count,
                 "geocodedCount": self._geocoded_count,
+            }
+
+    def admin_snapshot(self) -> dict:
+        with self._lock:
+            if not self._sync_in_progress:
+                self._refresh_from_disk_locked(initial=False)
+            return {
+                "syncInProgress": self._sync_in_progress,
+                "lastSyncAt": self._last_sync_at,
+                "lastSyncStatus": self._last_sync_status,
+                "lastError": self._last_error,
+                "datasetVersion": self._dataset_version,
+                "totalCount": self._total_count,
+                "geocodedCount": self._geocoded_count,
+                "ungeocodedCount": self._ungeocoded_count,
+                "nextSyncAt": self._next_sync_at,
+                "intervalHours": self._interval_hours,
+                "geocoderProvider": self._geocoder_provider,
+                "lastRunMode": self._last_run_mode,
+                "lastRunElapsedSeconds": self._last_run_elapsed_seconds,
+                "lastRunChanged": self._last_run_changed,
+                "lastAddedCount": self._last_added_count,
+                "lastUpdatedCount": self._last_updated_count,
+                "lastRemovedCount": self._last_removed_count,
+                "lastGeocodeApiCalls": self._last_geocode_api_calls,
+                "lastGeocodeCacheHits": self._last_geocode_cache_hits,
+                "lastGeocodeFailed": self._last_geocode_failed,
             }
 
 
@@ -148,6 +235,8 @@ def execute_sync(
     geocode_fail_rate_threshold: float = 0.10,
     max_pages: Optional[int] = None,
     min_retention_ratio: float = 0.50,
+    history_store: Optional["HistoryStore"] = None,
+    trigger_source: str = "scheduler",
 ) -> SyncRunOutcome:
     """공식 12개 카테고리 전체 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
     started_at = time.monotonic()
@@ -161,9 +250,14 @@ def execute_sync(
         str(existing_manifest.get("version", "")) if existing_manifest else "none"
     )
 
+    run_id: Optional[int] = None
+    if history_store is not None:
+        run_id = history_store.start_run(mode=mode, trigger_source=trigger_source)
+
     logger.info(
-        "데이터 수집 시작 (모드=%s, 기존건수=%d, 기존버전=%s)",
+        "데이터 수집 시작 (모드=%s, 트리거=%s, 기존건수=%d, 기존버전=%s)",
         _mode_label(mode),
+        trigger_source,
         len(existing_stores),
         existing_version or "none",
     )
@@ -205,8 +299,10 @@ def execute_sync(
 
         merged_stores = normalized
         new_ids = {s.id for s in merged_stores}
-        added_count = sum(1 for sid in new_ids if sid not in prev_by_id)
-        removed_count = sum(1 for sid in prev_by_id if sid not in new_ids)
+        added_ids = {sid for sid in new_ids if sid not in prev_by_id}
+        removed_stores = [prev_by_id[sid] for sid in prev_by_id if sid not in new_ids]
+        added_count = len(added_ids)
+        removed_count = len(removed_stores)
 
         prev_total = len(existing_stores)
         prev_geocoded = int(existing_manifest.get("geocodedCount", 0)) if existing_manifest else 0
@@ -225,6 +321,24 @@ def execute_sync(
             kept_version = str(existing_manifest.get("version", ""))
             kept_total = int(existing_manifest.get("totalCount", prev_total))
             kept_ungeocoded = int(existing_manifest.get("ungeocodedCount", 0))
+            if history_store is not None and run_id is not None:
+                history_store.complete_run(
+                    run_id,
+                    changed=False,
+                    version=kept_version,
+                    total_count=kept_total,
+                    added_count=0,
+                    updated_count=0,
+                    removed_count=0,
+                    geocoded_count=prev_geocoded,
+                    ungeocoded_count=kept_ungeocoded,
+                    elapsed_seconds=elapsed,
+                    geocode_stats=geocode_stats,
+                    merged_stores=merged_stores,
+                    added_ids=set(),
+                    updated_ids=set(),
+                    removed_stores=[],
+                )
             logger.info(
                 "데이터 수집 종료 - 변동 없음 (모드=%s, 신규=+0, 삭제=-0, 수정=0, 증감=0, 전체=%d, 위치확인=%d, 미확인=%d, 캐시적중=%d, API호출=%d, 지오코딩실패=%d, 버전=%s, 소요=%.1f초)",
                 _mode_label(mode),
@@ -251,12 +365,13 @@ def execute_sync(
                 updated_count=0,
             )
 
-        updated_count = sum(
-            1
+        updated_ids = {
+            s.id
             for s in merged_stores
             if s.id in prev_by_id
             and _stores_fingerprint([s]) != _stores_fingerprint([prev_by_id[s.id]])
-        )
+        }
+        updated_count = len(updated_ids)
 
         artifact: BuildArtifact = build_atomic_bundle(
             merged_stores,
@@ -279,6 +394,24 @@ def execute_sync(
             removed_count=removed_count,
             updated_count=updated_count,
         )
+        if history_store is not None and run_id is not None:
+            history_store.complete_run(
+                run_id,
+                changed=True,
+                version=outcome.version,
+                total_count=outcome.total_count,
+                added_count=outcome.added_count,
+                updated_count=outcome.updated_count,
+                removed_count=outcome.removed_count,
+                geocoded_count=outcome.geocoded_count,
+                ungeocoded_count=outcome.ungeocoded_count,
+                elapsed_seconds=elapsed,
+                geocode_stats=geocode_stats,
+                merged_stores=merged_stores,
+                added_ids=added_ids,
+                updated_ids=updated_ids,
+                removed_stores=removed_stores,
+            )
         delta = outcome.total_count - prev_total
         delta_str = f"+{delta}" if delta >= 0 else str(delta)
         logger.info(
@@ -343,6 +476,16 @@ def execute_sync(
         return outcome
     except Exception as exc:
         elapsed = time.monotonic() - started_at
+        if history_store is not None and run_id is not None:
+            try:
+                history_store.fail_run(
+                    run_id,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                    elapsed_seconds=elapsed,
+                )
+            except Exception:
+                logger.exception("수집 실패 이력 DB 기록 중 추가 오류가 발생했습니다.")
         err_msg = (
             f"[전남학생교육수당 데이터 수집 오류]\n"
             f"모드: {_mode_label(mode)}\n"
@@ -387,27 +530,53 @@ class BackgroundSyncScheduler:
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._run_count = 0
+        self.state.set_schedule_meta(interval_hours=self.interval_seconds / 3600.0)
 
-    def trigger_once(self) -> Optional[SyncRunOutcome]:
-        if not self._run_lock.acquire(blocking=False):
-            logger.info("이미 동기화가 진행 중이어서 이번 실행을 건너뜁니다.")
-            return None
+    def _invoke_sync_fn(self, trigger_source: str) -> SyncRunOutcome:
+        sig = inspect.signature(self.sync_fn)
+        if "trigger_source" in sig.parameters:
+            return self.sync_fn(trigger_source=trigger_source)  # type: ignore[call-arg]
+        return self.sync_fn()
 
+    def _run_with_lock_held(self, trigger_source: str) -> Optional[SyncRunOutcome]:
         self.state.mark_started()
         try:
-            outcome = self.sync_fn()
+            outcome = self._invoke_sync_fn(trigger_source)
             manifest = load_existing_manifest(self.public_dir) or {
                 "version": outcome.version,
                 "totalCount": outcome.total_count,
                 "geocodedCount": outcome.geocoded_count,
+                "ungeocodedCount": outcome.ungeocoded_count,
             }
-            self.state.mark_succeeded(manifest)
+            self.state.mark_succeeded(manifest, outcome=outcome)
             return outcome
         except Exception as exc:
             self.state.mark_failed(f"{type(exc).__name__}: {exc}")
             return None
         finally:
             self._run_lock.release()
+
+    def trigger_once(self, trigger_source: str = "scheduler") -> Optional[SyncRunOutcome]:
+        if not self._run_lock.acquire(blocking=False):
+            logger.info("이미 동기화가 진행 중이어서 이번 실행을 건너뜁니다.")
+            return None
+        return self._run_with_lock_held(trigger_source)
+
+    def trigger_async(self, trigger_source: str = "admin") -> bool:
+        """관리자 대시보드 등에서 백그라운드로 즉시 수집을 실행한다. 이미 실행 중이면 False."""
+        if not self._run_lock.acquire(blocking=False):
+            logger.info("이미 동기화가 진행 중이어서 수동 즉시 수집 요청을 건너뜁니다.")
+            return False
+
+        def _worker() -> None:
+            self._run_with_lock_held(trigger_source)
+
+        threading.Thread(
+            target=_worker,
+            name=f"edumap-sync-{trigger_source}",
+            daemon=True,
+        ).start()
+        return True
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -449,8 +618,10 @@ class BackgroundSyncScheduler:
     def _loop(self) -> None:
         if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
             logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
-            self.trigger_once()
+            self.state.set_next_sync_at(None)
+            self.trigger_once(trigger_source="scheduler")
             wait_seconds = self.interval_seconds
+            self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
                 "다음 정기 전체 재동기화까지 대기: %.1f시간",
                 wait_seconds / 3600.0,
@@ -463,13 +634,16 @@ class BackgroundSyncScheduler:
                     self.interval_seconds / 3600.0,
                 )
                 self._run_count += 1
-                self.trigger_once()
+                self.state.set_next_sync_at(None)
+                self.trigger_once(trigger_source="scheduler")
                 wait_seconds = self.interval_seconds
+                self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
                     "다음 정기 전체 재동기화까지 대기: %.1f시간",
                     wait_seconds / 3600.0,
                 )
             else:
+                self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
                     "다음 정기 전체 재동기화까지 남은 대기 시간: %.1f시간",
                     wait_seconds / 3600.0,
@@ -478,8 +652,10 @@ class BackgroundSyncScheduler:
         while not self._stop_event.wait(wait_seconds):
             self._run_count += 1
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
-            self.trigger_once()
+            self.state.set_next_sync_at(None)
+            self.trigger_once(trigger_source="scheduler")
             wait_seconds = self.interval_seconds
+            self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
                 "다음 정기 전체 재동기화까지 대기: %.1f시간",
                 wait_seconds / 3600.0,

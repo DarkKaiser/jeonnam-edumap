@@ -9,6 +9,7 @@ pipeline {
         CONTAINER_NAME = "jeonnam-edumap-server"
         HOST_DATA_DIR = "/usr/local/docker/jeonnam-edumap"
         SERVICE_PORT = "18080"
+        ADMIN_PORT = "18081"
         NOTIFY_SERVER_HOST_MAP = "api.darkkaiser.com:192.168.219.110"
     }
 
@@ -160,6 +161,7 @@ pipeline {
                                       -e TZ=Asia/Seoul \\
                                       -v ${env.HOST_DATA_DIR}:/data \\
                                       -p ${env.SERVICE_PORT}:18080 \\
+                                      -p ${env.ADMIN_PORT}:18081 \\
                                       --add-host=${env.NOTIFY_SERVER_HOST_MAP} \\
                                       --restart="always" \\
                                       ${env.DOCKER_IMAGE_NAME}:latest

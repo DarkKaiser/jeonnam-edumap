@@ -71,7 +71,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -g 1000 appuser && \
     useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
-    mkdir -p /docker-entrypoint/dist /data/cache /data/public /data/logs && \
+    mkdir -p /docker-entrypoint/dist /data/cache /data/public /data/logs /data/history && \
     chown -R appuser:appuser /app /docker-entrypoint /data
 
 # 런타임 의존성만 설치
@@ -89,7 +89,7 @@ USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://localhost:${SERVER_PORT:-18080}/health || exit 1
 
-EXPOSE 18080
+EXPOSE 18080 18081
 
 ENTRYPOINT ["/docker-entrypoint/docker-entrypoint.sh"]
 CMD ["python", "-m", "pipeline.server"]

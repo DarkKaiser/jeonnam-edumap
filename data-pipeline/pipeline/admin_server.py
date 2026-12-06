@@ -1,0 +1,642 @@
+"""전용 내부 포트(:18081) 기반 관리자 웹 대시보드 HTTP 서버."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import deque
+from datetime import datetime
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional
+from urllib.parse import parse_qs, urlsplit
+
+from pipeline.admin_auth import SESSION_COOKIE_NAME, AdminAuthenticator, AdminSession
+from pipeline.builder import KST
+from pipeline.categories import (
+    JEONNAM_22_SIGUNGU,
+    OFFICIAL_CATEGORIES,
+    OTHER_CATEGORY,
+)
+from pipeline.geocoder import FAIL_REASON_LABELS
+from pipeline.history_store import HistoryStore
+from pipeline.scheduler import BackgroundSyncScheduler, SyncState
+
+logger = logging.getLogger(__name__)
+
+_RUN_CHANGES_PATH_RE = re.compile(r"^/api/runs/(\d+)/changes$")
+_STORE_DETAIL_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})$")
+_SAFE_LOG_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+MAX_REQUEST_BODY_BYTES = 64 * 1024  # 64KB
+
+
+class AdminHTTPServer(ThreadingHTTPServer):
+    """내부 전용 포트에서 대시보드 UI 및 관리 API를 제공하는 스레드 안전 HTTP 서버."""
+
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        history_store: HistoryStore,
+        sync_state: SyncState,
+        build_meta: dict,
+        authenticator: AdminAuthenticator,
+        log_dir: Path,
+        scheduler: Optional[BackgroundSyncScheduler] = None,
+        ui_dir: Optional[Path] = None,
+    ) -> None:
+        self.history_store = history_store
+        self.sync_state = sync_state
+        self.build_meta = build_meta
+        self.authenticator = authenticator
+        self.log_dir = log_dir
+        self.scheduler = scheduler
+        self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
+        super().__init__(server_address, AdminRequestHandler)
+
+
+class AdminRequestHandler(BaseHTTPRequestHandler):
+    """세션 인증 및 CSRF 검증을 수행하는 관리자 대시보드 요청 핸들러."""
+
+    server: AdminHTTPServer  # type: ignore[assignment]
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        path = urlsplit(getattr(self, "path", "") or "").path
+        if path in ("/api/overview", "/static/styles.css", "/static/app.js"):
+            logger.debug("[admin] %s - %s", self.address_string(), format % args)
+            return
+        logger.info("[admin] %s - %s", self.address_string(), format % args)
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    # ------------------------------------------------------------------
+    # 인증 / 쿠키 / 응답 헬퍼
+    # ------------------------------------------------------------------
+
+    def _extract_session_token(self) -> Optional[str]:
+        raw_cookie = self.headers.get("Cookie")
+        if not raw_cookie:
+            return None
+        cookie = SimpleCookie()
+        try:
+            cookie.load(raw_cookie)
+        except Exception:
+            return None
+        morsel = cookie.get(SESSION_COOKIE_NAME)
+        return morsel.value if morsel else None
+
+    def _current_session(self) -> Optional[AdminSession]:
+        return self.server.authenticator.sessions.get_session(
+            self._extract_session_token()
+        )
+
+    def _build_session_cookie_header(self, token: str, max_age: int) -> str:
+        parts = [
+            f"{SESSION_COOKIE_NAME}={token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Strict",
+            f"Max-Age={max_age}",
+        ]
+        if self.server.authenticator.config.cookie_secure:
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _send_common_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+
+    def _send_bytes(
+        self,
+        status: HTTPStatus,
+        body: bytes,
+        content_type: str,
+        *,
+        extra_headers: Optional[list[tuple[str, str]]] = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self._send_common_security_headers()
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        payload: dict,
+        *,
+        extra_headers: Optional[list[tuple[str, str]]] = None,
+    ) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(
+            status,
+            raw,
+            "application/json; charset=utf-8",
+            extra_headers=extra_headers,
+        )
+
+    def _send_redirect(self, location: str) -> None:
+        self.send_response(HTTPStatus.FOUND)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self._send_common_security_headers()
+        self.end_headers()
+
+    def _read_json_body(self) -> Optional[dict]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+            return None
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _query_int(
+        params: dict[str, list[str]],
+        name: str,
+        default: int,
+        *,
+        minimum: int = 1,
+        maximum: int = 5000,
+    ) -> int:
+        vals = params.get(name)
+        if not vals or not vals[0].strip():
+            return default
+        try:
+            val = int(vals[0].strip())
+        except ValueError:
+            return default
+        return max(minimum, min(maximum, val))
+
+    @staticmethod
+    def _query_opt_int(
+        params: dict[str, list[str]],
+        name: str,
+    ) -> Optional[int]:
+        vals = params.get(name)
+        if not vals or not vals[0].strip():
+            return None
+        try:
+            return int(vals[0].strip())
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _query_str(params: dict[str, list[str]], name: str) -> Optional[str]:
+        vals = params.get(name)
+        if not vals:
+            return None
+        v = vals[0].strip()
+        return v or None
+
+    def _serve_ui_file(self, filename: str, content_type: str) -> None:
+        target = self.server.ui_dir / filename
+        if not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "ui_asset_not_found"})
+            return
+        self._send_bytes(HTTPStatus.OK, target.read_bytes(), content_type)
+
+    # ------------------------------------------------------------------
+    # 라우팅
+    # ------------------------------------------------------------------
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            params = parse_qs(parsed.query, keep_blank_values=False)
+
+            # 1. 인증 불필요 경로 (정적 리소스 & 로그인)
+            if method == "GET" and path in _STATIC_ASSETS:
+                fname, ctype = _STATIC_ASSETS[path]
+                self._serve_ui_file(fname, ctype)
+                return
+
+            if method == "GET" and path == "/login":
+                if self._current_session() is not None:
+                    self._send_redirect("/")
+                    return
+                self._serve_ui_file("login.html", "text/html; charset=utf-8")
+                return
+
+            if method == "POST" and path == "/api/auth/login":
+                self._handle_login()
+                return
+
+            # 2. 이하 모든 경로는 세션 인증 필수
+            session = self._current_session()
+            if session is None:
+                if path.startswith("/api/"):
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"error": "unauthorized", "message": "로그인이 필요합니다."},
+                    )
+                else:
+                    self._send_redirect("/login")
+                return
+
+            # 상태 변경 POST 요청은 CSRF 토큰 검증 필수
+            if method == "POST":
+                csrf_header = self.headers.get("X-CSRF-Token")
+                if not self.server.authenticator.sessions.verify_csrf(session, csrf_header):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "invalid_csrf", "message": "보안 토큰(CSRF)이 유효하지 않습니다."},
+                    )
+                    return
+
+            if method == "GET" and path in ("/", "/index.html"):
+                self._serve_ui_file("index.html", "text/html; charset=utf-8")
+                return
+
+            if method == "GET" and path == "/api/auth/me":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "authenticated": True,
+                        "username": session.username,
+                        "csrfToken": session.csrf_token,
+                    },
+                )
+                return
+
+            if method == "POST" and path == "/api/auth/logout":
+                self.server.authenticator.sessions.revoke_session(session.token)
+                expired_cookie = self._build_session_cookie_header("", max_age=0)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True},
+                    extra_headers=[("Set-Cookie", expired_cookie)],
+                )
+                return
+
+            if method == "GET" and path == "/api/overview":
+                self._handle_overview(session)
+                return
+
+            if method == "GET" and path == "/api/runs":
+                page = self._query_int(params, "page", 1, maximum=10000)
+                page_size = self._query_int(params, "page_size", 30, maximum=200)
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.server.history_store.list_runs(page=page, page_size=page_size),
+                )
+                return
+
+            run_changes_match = _RUN_CHANGES_PATH_RE.match(path) if method == "GET" else None
+            if run_changes_match:
+                run_id = int(run_changes_match.group(1))
+                result = self.server.history_store.list_run_changes(
+                    run_id,
+                    change_type=self._query_str(params, "change_type"),
+                    q=self._query_str(params, "q"),
+                    page=self._query_int(params, "page", 1, maximum=10000),
+                    page_size=self._query_int(params, "page_size", 50, maximum=200),
+                )
+                if result is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "run_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if method == "GET" and path == "/api/stores":
+                result = self.server.history_store.list_stores(
+                    q=self._query_str(params, "q"),
+                    status=self._query_str(params, "status"),
+                    sigungu=self._query_str(params, "sigungu"),
+                    category=self._query_str(params, "category"),
+                    geocode_status=self._query_str(params, "geocode_status"),
+                    page=self._query_int(params, "page", 1, maximum=10000),
+                    page_size=self._query_int(params, "page_size", 50, maximum=200),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            store_detail_match = _STORE_DETAIL_PATH_RE.match(path) if method == "GET" else None
+            if store_detail_match:
+                store_id = store_detail_match.group(1)
+                detail = self.server.history_store.get_store_detail(store_id)
+                if detail is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "store_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, detail)
+                return
+
+            if method == "GET" and path == "/api/geocode-failures":
+                result = self.server.history_store.list_geocode_failures(
+                    run_id=self._query_opt_int(params, "run_id"),
+                    reason_code=self._query_str(params, "reason_code"),
+                    sigungu=self._query_str(params, "sigungu"),
+                    q=self._query_str(params, "q"),
+                    page=self._query_int(params, "page", 1, maximum=10000),
+                    page_size=self._query_int(params, "page_size", 50, maximum=200),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if method == "GET" and path == "/api/geocode-failures/export.csv":
+                target_run_id, csv_text = self.server.history_store.export_geocode_failures_csv(
+                    run_id=self._query_opt_int(params, "run_id"),
+                    reason_code=self._query_str(params, "reason_code"),
+                    sigungu=self._query_str(params, "sigungu"),
+                    q=self._query_str(params, "q"),
+                )
+                fname = (
+                    f"geocode_failures_run_{target_run_id}.csv"
+                    if target_run_id is not None
+                    else "geocode_failures.csv"
+                )
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    csv_text.encode("utf-8"),
+                    "text/csv; charset=utf-8",
+                    extra_headers=[
+                        ("Content-Disposition", f'attachment; filename="{fname}"'),
+                    ],
+                )
+                return
+
+            if method == "GET" and path == "/api/logs":
+                self._handle_list_logs()
+                return
+
+            if method == "GET" and path == "/api/logs/content":
+                self._handle_read_log(params)
+                return
+
+            if method == "GET" and path == "/api/logs/download":
+                self._handle_download_log(params)
+                return
+
+            if method == "POST" and path == "/api/sync/trigger":
+                self._handle_trigger_sync(session)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            logger.debug("[admin] 클라이언트 연결 종료 (path=%s)", self.path)
+        except Exception as exc:
+            logger.exception("[admin] 요청 처리 중 오류 발생 (path=%s): %s", self.path, exc)
+            try:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "internal_server_error"},
+                )
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------
+    # 개별 핸들러
+    # ------------------------------------------------------------------
+
+    def _handle_login(self) -> None:
+        body = self._read_json_body()
+        if body is None:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_json", "message": "잘못된 요청 형식입니다."},
+            )
+            return
+
+        username = str(body.get("username") or "")
+        password = str(body.get("password") or "")
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+
+        result = self.server.authenticator.authenticate(username, password, client_ip)
+        if not result.ok or result.session is None:
+            status = HTTPStatus.TOO_MANY_REQUESTS if result.locked else HTTPStatus.UNAUTHORIZED
+            payload = {
+                "ok": False,
+                "error": "locked" if result.locked else "invalid_credentials",
+                "message": result.error_message,
+                "retryAfterSeconds": result.retry_after_seconds,
+            }
+            extra = (
+                [("Retry-After", str(result.retry_after_seconds))]
+                if result.locked and result.retry_after_seconds > 0
+                else None
+            )
+            self._send_json(status, payload, extra_headers=extra)
+            return
+
+        cookie_header = self._build_session_cookie_header(
+            result.session.token,
+            max_age=self.server.authenticator.config.session_ttl_seconds,
+        )
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "username": result.session.username,
+                "csrfToken": result.session.csrf_token,
+            },
+            extra_headers=[("Set-Cookie", cookie_header)],
+        )
+
+    def _handle_overview(self, session: AdminSession) -> None:
+        sync_snap = self.server.sync_state.admin_snapshot()
+        hist_stats = self.server.history_store.get_overview_stats()
+
+        if sync_snap["syncInProgress"]:
+            server_status = "running"
+        elif sync_snap["lastSyncStatus"] == "failed":
+            server_status = "error"
+        elif sync_snap["lastSyncStatus"] in ("success", "ready"):
+            server_status = "ok"
+        else:
+            server_status = "idle"
+
+        categories = [
+            {"code": c.code, "displayName": c.display_name}
+            for c in (*OFFICIAL_CATEGORIES, OTHER_CATEGORY)
+        ]
+        sigungus = [*JEONNAM_22_SIGUNGU, "전남 외"]
+
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "serverTime": datetime.now(KST).isoformat(timespec="seconds"),
+                "serverStatus": server_status,
+                "user": {
+                    "username": session.username,
+                    "csrfToken": session.csrf_token,
+                },
+                "buildMeta": self.server.build_meta,
+                "sync": sync_snap,
+                "history": hist_stats,
+                "canTriggerSync": self.server.scheduler is not None,
+                "categories": categories,
+                "sigungus": sigungus,
+                "failReasons": FAIL_REASON_LABELS,
+            },
+        )
+
+    def _handle_trigger_sync(self, session: AdminSession) -> None:
+        if self.server.scheduler is None:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": "scheduler_unavailable", "message": "스케줄러가 활성화되어 있지 않습니다."},
+            )
+            return
+
+        started = self.server.scheduler.trigger_async(trigger_source="admin")
+        if not started:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "sync_already_running", "message": "이미 데이터 수집이 진행 중입니다."},
+            )
+            return
+
+        logger.info("관리자 대시보드에서 즉시 수집 실행 요청됨 (user=%s)", session.username)
+        self._send_json(
+            HTTPStatus.ACCEPTED,
+            {"ok": True, "message": "백그라운드 즉시 수집을 시작했습니다."},
+        )
+
+    def _resolve_safe_log_file(self, filename: Optional[str]) -> Optional[Path]:
+        if not filename or not _SAFE_LOG_FILENAME_RE.match(filename):
+            return None
+        if "/" in filename or "\\" in filename or ".." in filename:
+            return None
+        base_dir = self.server.log_dir.resolve()
+        candidate = (base_dir / filename).resolve()
+        try:
+            candidate.relative_to(base_dir)
+        except ValueError:
+            return None
+        if not candidate.is_file():
+            return None
+        return candidate
+
+    def _handle_list_logs(self) -> None:
+        log_dir = self.server.log_dir
+        files: list[dict] = []
+        if log_dir.is_dir():
+            for entry in log_dir.iterdir():
+                if not entry.is_file():
+                    continue
+                if not _SAFE_LOG_FILENAME_RE.match(entry.name):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                is_active = entry.name.endswith(".log")
+                is_error = "error" in entry.name.lower()
+                files.append(
+                    {
+                        "name": entry.name,
+                        "size": st.st_size,
+                        "modifiedAt": datetime.fromtimestamp(st.st_mtime, tz=KST).isoformat(
+                            timespec="seconds"
+                        ),
+                        "isActive": is_active,
+                        "isError": is_error,
+                    }
+                )
+        # 활성 로그 파일 최상단, 이후 최근 수정순 정렬
+        files.sort(key=lambda f: (0 if f["isActive"] else 1, f["modifiedAt"]), reverse=False)
+        active_files = sorted(
+            [f for f in files if f["isActive"]],
+            key=lambda f: f["name"],
+        )
+        rotated_files = sorted(
+            [f for f in files if not f["isActive"]],
+            key=lambda f: f["modifiedAt"],
+            reverse=True,
+        )
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "logDir": str(log_dir),
+                "files": [*active_files, *rotated_files],
+            },
+        )
+
+    def _handle_read_log(self, params: dict[str, list[str]]) -> None:
+        filename = self._query_str(params, "file")
+        target = self._resolve_safe_log_file(filename)
+        if target is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "log_file_not_found"})
+            return
+
+        max_lines = self._query_int(params, "lines", 200, minimum=10, maximum=2000)
+        keyword = (self._query_str(params, "q") or "").lower()
+
+        matched: deque[str] = deque(maxlen=max_lines)
+        total_lines = 0
+        matched_total = 0
+        try:
+            with target.open("r", encoding="utf-8", errors="replace") as fp:
+                for raw_line in fp:
+                    total_lines += 1
+                    line = raw_line.rstrip("\r\n")
+                    if keyword and keyword not in line.lower():
+                        continue
+                    matched_total += 1
+                    matched.append(line)
+            st = target.stat()
+        except OSError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "log_read_failed", "message": str(exc)},
+            )
+            return
+
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "file": target.name,
+                "size": st.st_size,
+                "modifiedAt": datetime.fromtimestamp(st.st_mtime, tz=KST).isoformat(
+                    timespec="seconds"
+                ),
+                "totalLines": total_lines,
+                "matchedLines": matched_total,
+                "returnedLines": len(matched),
+                "lines": list(matched),
+            },
+        )
+
+    def _handle_download_log(self, params: dict[str, list[str]]) -> None:
+        filename = self._query_str(params, "file")
+        target = self._resolve_safe_log_file(filename)
+        if target is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "log_file_not_found"})
+            return
+        self._send_bytes(
+            HTTPStatus.OK,
+            target.read_bytes(),
+            "text/plain; charset=utf-8",
+            extra_headers=[
+                ("Content-Disposition", f'attachment; filename="{target.name}"'),
+            ],
+        )

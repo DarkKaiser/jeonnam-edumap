@@ -9,11 +9,18 @@ from typing import Optional
 import pytest
 
 from pipeline.geocoder import (
+    FAIL_REASON_EMPTY_ADDRESS,
+    FAIL_REASON_NO_RESULT,
+    FAIL_REASON_NOOP_GEOCODER,
+    FAIL_REASON_ONLINE_URL,
+    FAIL_REASON_OUT_OF_BOUNDS,
+    FAIL_REASON_TRANSIENT_ERROR,
     BaseGeocoderClient,
     GeocodeCache,
     GeocoderAuthError,
     GeocoderTransientError,
     KakaoGeocoderClient,
+    NoOpGeocoderClient,
     StoreGeocoder,
     build_fallback_address_queries,
     is_valid_coordinate,
@@ -251,3 +258,53 @@ def test_transient_error_not_cached_and_retry_failed_cache_recovers(tmp_path: Pa
     assert stats_retry.failed == 1
     assert store.latitude == pytest.approx(34.9506)
     assert client.calls == 1
+
+
+def test_geocode_failure_reason_codes_and_extended_csv(tmp_path: Path):
+    """실패 사유 코드(EMPTY/ONLINE_URL/OUT_OF_BOUNDS/TRANSIENT/NO_RESULT/NOOP) 및 CSV 컬럼을 검증한다."""
+
+    class MixedClient(BaseGeocoderClient):
+        def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+            if "범위이탈" in query:
+                return (37.5665, 126.9780)  # 여수시인데 서울 좌표 반환
+            if "일시오류" in query:
+                raise GeocoderTransientError("HTTP 503")
+            return None
+
+    failed_csv = tmp_path / "failed_geocodes.csv"
+    stores = [
+        NormalizedStore("f1", 1, "빈주소매장", "EDUCATION", "서점", "여수시", ""),
+        NormalizedStore("f2", 2, "온라인매장", "ARTS_EXPERIENCE", "예매", "전남 외", "https://example.com"),
+        NormalizedStore("f3", 3, "범위이탈매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 범위이탈로 1"),
+        NormalizedStore("f4", 4, "일시오류매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 일시오류로 1"),
+        NormalizedStore("f5", 5, "결과없음매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 없는길 999"),
+    ]
+    geocoder = StoreGeocoder(
+        client=MixedClient(),
+        cache=GeocodeCache(tmp_path / "cache.json"),
+        failed_csv_path=failed_csv,
+        request_delay_seconds=0.0,
+    )
+    stats = geocoder.geocode_all(stores)
+    by_id = {rec.store_id: rec for rec in stats.failures}
+    assert by_id["f1"].reason_code == FAIL_REASON_EMPTY_ADDRESS
+    assert by_id["f2"].reason_code == FAIL_REASON_ONLINE_URL
+    assert by_id["f3"].reason_code == FAIL_REASON_OUT_OF_BOUNDS
+    assert by_id["f4"].reason_code == FAIL_REASON_TRANSIENT_ERROR
+    assert by_id["f5"].reason_code == FAIL_REASON_NO_RESULT
+    assert len(by_id["f5"].attempted_queries) >= 2
+
+    csv_text = failed_csv.read_text(encoding="utf-8-sig")
+    assert "reasonCode,reasonDetail,attemptedQueries" in csv_text
+    assert FAIL_REASON_OUT_OF_BOUNDS in csv_text
+
+    # NoOpGeocoderClient 는 NOOP_GEOCODER 로 분류되고 영속 캐시에 오염 저장되지 않음
+    noop_cache = GeocodeCache(tmp_path / "noop_cache.json")
+    noop_store = NormalizedStore("f6", 6, "노옵매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1")
+    noop_stats = StoreGeocoder(
+        client=NoOpGeocoderClient(),
+        cache=noop_cache,
+        request_delay_seconds=0.0,
+    ).geocode_all([noop_store])
+    assert noop_stats.failures[0].reason_code == FAIL_REASON_NOOP_GEOCODER
+    assert noop_cache.get(f"{noop_store.sigungu}|{noop_store.address}|{noop_store.name}") is None

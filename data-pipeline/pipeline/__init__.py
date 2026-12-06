@@ -8,6 +8,9 @@ __all__ = [
     "builder",
     "notifier",
     "logging_config",
+    "history_store",
+    "admin_auth",
+    "admin_server",
     "scheduler",
     "server",
 ]

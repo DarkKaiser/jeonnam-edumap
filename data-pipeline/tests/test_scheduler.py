@@ -12,6 +12,7 @@ import pytest
 
 from pipeline.builder import KST, build_atomic_bundle, load_existing_stores
 from pipeline.geocoder import BaseGeocoderClient, GeocodeCache, StoreGeocoder
+from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import DomStructureError, JgeFetcher, JgeFetchError, RawStoreRecord
 from pipeline.normalizer import NormalizedStore
 from pipeline.notifier import BaseNotifier
@@ -422,3 +423,30 @@ def test_execute_sync_emits_start_finish_change_counts_and_error_logs(
             r.levelno == logging.ERROR and "지오코딩 실패율 임계치 초과" in r.message
             for r in caplog.records
         )
+
+
+def test_execute_sync_records_to_history_store_for_changed_unchanged_and_failed(tmp_path: Path):
+    """execute_sync 실행 결과가 HistoryStore에 최초·무변경·실패까지 정확히 누적 기록된다."""
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+
+    batch1 = [RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동")]
+    batch2 = [RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동")]
+
+    fetcher = FakeFetcher([batch1, batch2])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+
+    execute_sync(fetcher, geocoder, public_dir, history_store=history, trigger_source="scheduler")
+    execute_sync(fetcher, geocoder, public_dir, history_store=history, trigger_source="admin")
+    with pytest.raises(DomStructureError):
+        execute_sync(FakeFetcher([], fail=True), geocoder, public_dir, history_store=history, trigger_source="cli")
+
+    runs = history.list_runs()["items"]
+    assert len(runs) == 3
+    assert [r["status"] for r in runs] == ["failed", "no_change", "success"]
+    assert [r["triggerSource"] for r in runs] == ["cli", "admin", "scheduler"]

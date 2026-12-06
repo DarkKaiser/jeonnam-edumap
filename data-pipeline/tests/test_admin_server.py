@@ -1,0 +1,244 @@
+"""admin_server.py 통합 테스트."""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import requests
+
+from pipeline.admin_auth import AdminAuthConfig, AdminAuthenticator
+from pipeline.admin_server import AdminHTTPServer
+from pipeline.builder import KST
+from pipeline.geocoder import (
+    FAIL_REASON_NO_RESULT,
+    GeocodeFailureRecord,
+    GeocodeResult,
+    GeocodeStats,
+)
+from pipeline.history_store import HistoryStore
+from pipeline.normalizer import NormalizedStore
+from pipeline.scheduler import BackgroundSyncScheduler, SyncRunOutcome, SyncState
+
+
+def _seed_history(history: HistoryStore) -> int:
+    s1 = NormalizedStore(
+        id="st01",
+        source_seq_no=1,
+        name="여수중앙서점",
+        category="EDUCATION",
+        raw_category="서점",
+        sigungu="여수시",
+        address="전남광주통합특별시 여수시 중앙로 1",
+        latitude=34.7604,
+        longitude=127.6622,
+    )
+    s2 = NormalizedStore(
+        id="st02",
+        source_seq_no=2,
+        name="목포미확인학원",
+        category="CAREER_APTITUDE",
+        raw_category="학원",
+        sigungu="목포시",
+        address="전남광주통합특별시 목포시 알수없는길",
+        latitude=None,
+        longitude=None,
+    )
+    stats = GeocodeStats(
+        total=2,
+        cache_hits=0,
+        api_calls=4,
+        succeeded=1,
+        failed=1,
+        failures=(
+            GeocodeFailureRecord(
+                store_id="st02",
+                source_seq_no=2,
+                sigungu="목포시",
+                name="목포미확인학원",
+                category="CAREER_APTITUDE",
+                address=s2.address,
+                reason_code=FAIL_REASON_NO_RESULT,
+                reason_detail="폴백 검색 결과 없음",
+                attempted_queries=("stage1_official:전남광주통합특별시 목포시 알수없는길",),
+            ),
+        ),
+        store_results={
+            "st01": GeocodeResult(34.7604, 127.6622, matched_query="여수시 중앙로 1", stage="stage1_official"),
+            "st02": GeocodeResult(
+                None,
+                None,
+                stage="failed",
+                fail_reason_code=FAIL_REASON_NO_RESULT,
+                fail_reason_detail="폴백 검색 결과 없음",
+                attempted_queries=("stage1_official:전남광주통합특별시 목포시 알수없는길",),
+            ),
+        },
+    )
+    run_id = history.start_run(mode="initial", trigger_source="scheduler", started_at=datetime(2026, 12, 6, 9, 0, tzinfo=KST))
+    history.complete_run(
+        run_id,
+        changed=True,
+        version="20261206-090000-2",
+        total_count=2,
+        added_count=2,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=1,
+        elapsed_seconds=4.5,
+        geocode_stats=stats,
+        merged_stores=[s1, s2],
+        added_ids={"st01", "st02"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=datetime(2026, 12, 6, 9, 0, 5, tzinfo=KST),
+    )
+    return run_id
+
+
+def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
+    public_dir = tmp_path / "public"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "jeonnam-edumap-server.log").write_text(
+        "2026-12-06 09:00:00 [INFO] pipeline.server: 서버 시작\n"
+        "2026-12-06 09:00:05 [ERROR] pipeline.scheduler: 테스트 에러\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "secret.txt").write_text("do-not-expose", encoding="utf-8")
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    run_id = _seed_history(history)
+
+    sync_state = SyncState(public_dir)
+    sync_started = threading.Event()
+    release_sync = threading.Event()
+
+    def _fake_sync(trigger_source: str = "admin") -> SyncRunOutcome:
+        sync_started.set()
+        release_sync.wait(timeout=3.0)
+        return SyncRunOutcome(
+            mode="full",
+            changed=False,
+            added_count=0,
+            total_count=2,
+            geocoded_count=1,
+            ungeocoded_count=1,
+            version="20261206-090000-2",
+            elapsed_seconds=0.1,
+            geocode_stats=GeocodeStats(total=2, cache_hits=2, api_calls=0, succeeded=1, failed=1),
+        )
+
+    scheduler = BackgroundSyncScheduler(
+        sync_fn=_fake_sync,
+        state=sync_state,
+        public_dir=public_dir,
+    )
+    authenticator = AdminAuthenticator(
+        AdminAuthConfig(
+            username="admin",
+            password="test-password",
+            max_failed_attempts=5,
+            lockout_seconds=60,
+        )
+    )
+
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=sync_state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.2.0", "gitCommit": "abc", "buildNumber": "12"},
+        authenticator=authenticator,
+        log_dir=log_dir,
+        scheduler=scheduler,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        # 1. 미인증 접근 차단
+        r_root = http.get(f"{base}/", allow_redirects=False, timeout=5)
+        assert r_root.status_code == 302
+        assert r_root.headers["Location"] == "/login"
+        assert http.get(f"{base}/api/overview", timeout=5).status_code == 401
+        assert http.get(f"{base}/login", timeout=5).status_code == 200
+        assert http.get(f"{base}/static/styles.css", timeout=5).status_code == 200
+
+        # 2. 로그인 실패 -> 성공
+        r_bad = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "wrong"}, timeout=5)
+        assert r_bad.status_code == 401
+
+        r_ok = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "test-password"}, timeout=5)
+        assert r_ok.status_code == 200
+        csrf = r_ok.json()["csrfToken"]
+        assert "HttpOnly" in r_ok.headers["Set-Cookie"]
+        assert "SameSite=Strict" in r_ok.headers["Set-Cookie"]
+
+        # 3. 대시보드 HTML 및 핵심 API 검증
+        assert http.get(f"{base}/", timeout=5).status_code == 200
+        ov = http.get(f"{base}/api/overview", timeout=5).json()
+        assert ov["history"]["activeStoreCount"] == 2
+        assert ov["canTriggerSync"] is True
+
+        runs = http.get(f"{base}/api/runs", timeout=5).json()
+        assert runs["total"] == 1
+        assert runs["items"][0]["id"] == run_id
+
+        changes = http.get(f"{base}/api/runs/{run_id}/changes?change_type=added", timeout=5).json()
+        assert changes["total"] == 2
+
+        stores = http.get(f"{base}/api/stores?q=여수중앙", timeout=5).json()
+        assert stores["total"] == 1
+        assert stores["items"][0]["id"] == "st01"
+
+        detail = http.get(f"{base}/api/stores/st02", timeout=5).json()
+        assert detail["store"]["name"] == "목포미확인학원"
+        assert detail["latestGeocodeFailure"]["reasonCode"] == FAIL_REASON_NO_RESULT
+
+        fails = http.get(f"{base}/api/geocode-failures", timeout=5).json()
+        assert fails["total"] == 1
+        assert fails["items"][0]["storeId"] == "st02"
+
+        csv_resp = http.get(f"{base}/api/geocode-failures/export.csv", timeout=5)
+        assert csv_resp.status_code == 200
+        assert "목포미확인학원" in csv_resp.content.decode("utf-8-sig")
+
+        # 4. 서버 로그 뷰어 + 경로 순회 차단
+        logs_list = http.get(f"{base}/api/logs", timeout=5).json()
+        assert any(f["name"] == "jeonnam-edumap-server.log" for f in logs_list["files"])
+
+        log_content = http.get(f"{base}/api/logs/content?file=jeonnam-edumap-server.log&q=ERROR", timeout=5).json()
+        assert log_content["matchedLines"] == 1
+        assert "테스트 에러" in log_content["lines"][0]
+
+        assert http.get(f"{base}/api/logs/content?file=../secret.txt", timeout=5).status_code == 404
+        assert http.get(f"{base}/api/logs/download?file=jeonnam-edumap-server.log", timeout=5).status_code == 200
+
+        # 5. 수동 즉시 수집 실행 (CSRF 검사 + 중복 실행 409)
+        assert http.post(f"{base}/api/sync/trigger", timeout=5).status_code == 403
+        r_trig1 = http.post(f"{base}/api/sync/trigger", headers={"X-CSRF-Token": csrf}, timeout=5)
+        assert r_trig1.status_code == 202
+        assert sync_started.wait(timeout=2.0)
+
+        r_trig2 = http.post(f"{base}/api/sync/trigger", headers={"X-CSRF-Token": csrf}, timeout=5)
+        assert r_trig2.status_code == 409
+        release_sync.set()
+        time.sleep(0.05)
+
+        # 6. 로그아웃 후 재접근 차단
+        r_logout = http.post(f"{base}/api/auth/logout", headers={"X-CSRF-Token": csrf}, timeout=5)
+        assert r_logout.status_code == 200
+        assert http.get(f"{base}/api/overview", timeout=5).status_code == 401
+    finally:
+        release_sync.set()
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
