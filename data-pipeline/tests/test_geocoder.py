@@ -23,6 +23,7 @@ from pipeline.geocoder import (
     NoOpGeocoderClient,
     StoreGeocoder,
     build_fallback_address_queries,
+    extract_building_keyword,
     is_valid_coordinate,
 )
 from pipeline.normalizer import NormalizedStore
@@ -308,3 +309,73 @@ def test_geocode_failure_reason_codes_and_extended_csv(tmp_path: Path):
     ).geocode_all([noop_store])
     assert noop_stats.failures[0].reason_code == FAIL_REASON_NOOP_GEOCODER
     assert noop_cache.get(f"{noop_store.sigungu}|{noop_store.address}|{noop_store.name}") is None
+
+
+def test_road_core_beongil_typos_and_building_keyword_fallback(tmp_path: Path):
+    """~번길/길 도로명 추출, 실측 읍면·도로명 오타 보정 및 아파트명 키워드 폴백을 검증한다."""
+    # 1. ~번길 / ~길 뒷부분 건물번호까지 온전 추출
+    q_beongil = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 목포시 텃골로13번길 70 2-2305", "목포시"
+        )
+    )
+    assert q_beongil["stage3_core_road"] == "목포시 텃골로13번길 70"
+
+    q_gil = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 영광군 영광읍 천년로11길 14 2,3층", "영광군"
+        )
+    )
+    assert q_gil["stage3_core_road"] == "영광군 영광읍 천년로11길 14"
+
+    # 2. 실측 오타 보정 (상향읍 -> 삼향읍, 웅천 중앙로 -> 웅천중앙로)
+    q_typo1 = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 무안군 상향읍 남악5로 72번길18-1 2층", "무안군"
+        )
+    )
+    assert q_typo1["stage3_core_road"] == "무안군 삼향읍 남악5로 72번길18-1"
+
+    q_typo2 = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 여수시 웅천 중앙로 71, 2층", "여수시"
+        )
+    )
+    assert q_typo2["stage3_core_road"] == "여수시 웅천중앙로 71"
+
+    # 3. 아파트명 기반 키워드 추출 및 3단계 보조 폴백 성공
+    assert (
+        extract_building_keyword("전남광주통합특별시 광양시 마동 금광블루빌아파트 상가202호")
+        == "광양시 마동 금광블루빌아파트"
+    )
+    assert (
+        extract_building_keyword("전남광주통합특별시 목포시 용해동 포미타운103동106호")
+        == "목포시 용해동 포미타운"
+    )
+
+    class BuildingKeywordClient(BaseGeocoderClient):
+        def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+            return None
+
+        def geocode_keyword(self, keyword: str) -> Optional[tuple[float, float]]:
+            if keyword == "광양시 마동 금광블루빌아파트":
+                return (34.9407, 127.6959)
+            return None
+
+    apt_store = NormalizedStore(
+        id="apt1",
+        source_seq_no=1,
+        name="어린음악대마동원음악학원",
+        category="CAREER_APTITUDE",
+        raw_category="학원",
+        sigungu="광양시",
+        address="전남광주통합특별시 광양시 마동 금광블루빌아파트 상가202호",
+    )
+    stats = StoreGeocoder(
+        client=BuildingKeywordClient(),
+        cache=GeocodeCache(tmp_path / "apt_cache.json"),
+        request_delay_seconds=0.0,
+    ).geocode_all([apt_store])
+    assert stats.succeeded == 1
+    assert stats.store_results["apt1"].stage == "stage3_building_keyword"
+    assert apt_store.latitude == pytest.approx(34.9407)

@@ -30,11 +30,23 @@ _FLOOR_UNIT_RE = re.compile(
     r"(?:\b지하\s*\d+층|\b[Bb]?\d+(?:,\d+)*층|\b\d+(?:,\d+)*호|\b\d+동\s*\d+호|외\s*\d+필지|외\s*\d+-\d+).*$"
 )
 _ROAD_CORE_RE = re.compile(
-    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9\s]+?(?:로|길)\s*\d+(?:-\d+)?)"
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9\s]+?(?:(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)"
 )
 # 지번 주소 핵심 추출 (예: '순천시 덕월동 15-25', '함평군 함평읍 수호리 130-2')
 _LOT_CORE_RE = re.compile(
     r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9]+(?:동|리|가)\s+(?:산\s*)?\d+(?:-\d+)?)"
+)
+# 도로명/지번 누락 아파트·상가 건물명 키워드 추출용 정규식
+_BUILDING_KEYWORD_RE = re.compile(
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면|동|리)){0,2}\s+[가-힣A-Za-z0-9]+(?:\s*\d+차)?(?:아파트|타운|빌라|프라자|빌딩|플레이스|카운티))"
+)
+# 지오코딩 폴백 단계 전용 실측 오타 보정 (원본 주소/안정 해시 ID는 변경하지 않음)
+_KNOWN_ADDRESS_TYPOS: tuple[tuple[str, str], ...] = (
+    ("무안군 상향읍", "무안군 삼향읍"),
+    ("강진군 성전명", "강진군 성전면"),
+    ("여수시 웅천 중앙로", "여수시 웅천중앙로"),
+    ("무안군 일로읍 오룡교율고", "무안군 일로읍 오룡교육로"),
+    ("진도군 진동남동1길", "진도군 진도읍 남동1길"),
 )
 _TONG_BAN_RE = re.compile(r"\s+\d+/\d+\b.*$")
 _URL_RE = re.compile(r"^https?://", re.I)
@@ -122,6 +134,29 @@ def is_valid_coordinate(latitude: float, longitude: float, sigungu: str) -> bool
     )
 
 
+def _apply_known_address_typos(text: str) -> str:
+    fixed = text
+    for wrong, right in _KNOWN_ADDRESS_TYPOS:
+        if wrong in fixed:
+            fixed = fixed.replace(wrong, right)
+    return fixed
+
+
+def extract_building_keyword(address: str) -> Optional[str]:
+    """도로명/지번 검색 실패 시 주소에서 '시군 + 읍면동 + 아파트/건물명' 키워드를 추출한다."""
+    cleaned = re.sub(r"\s+", " ", (address or "").strip())
+    if not cleaned:
+        return None
+    stripped = _PAREN_RE.sub(" ", cleaned)
+    if stripped.startswith(OFFICIAL_METRO_PREFIX):
+        stripped = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
+    stripped = _apply_known_address_typos(stripped)
+    match = _BUILDING_KEYWORD_RE.search(stripped)
+    if not match:
+        return None
+    return re.sub(r"\s+", " ", match.group(1).strip())
+
+
 def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str, str]]:
     """3단계 폴백 주소 쿼리 목록 (stage_name, query)을 순서대로 생성한다."""
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
@@ -145,7 +180,7 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
         legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
         _add("stage2_legacy_prefix", legacy)
 
-    # 3차: 괄호·쉼표 뒤 복수지번·통반(15/1)·층/호수 꼬리표 제거된 핵심 도로명/지번 주소
+    # 3차: 괄호·쉼표 뒤 복수지번·통반(15/1)·층/호수 꼬리표 제거 + 실측 오타 보정된 핵심 도로명/지번 주소
     stripped = _PAREN_RE.sub(" ", cleaned)
     stripped = stripped.split(",", 1)[0]
     stripped = _TONG_BAN_RE.sub("", stripped)
@@ -154,6 +189,7 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
         stripped_no_metro = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
     else:
         stripped_no_metro = stripped
+    stripped_no_metro = _apply_known_address_typos(stripped_no_metro)
 
     road_match = _ROAD_CORE_RE.search(stripped_no_metro)
     if road_match:
@@ -491,6 +527,38 @@ class StoreGeocoder:
                     )
                 if out_of_bounds_sample is None:
                     out_of_bounds_sample = ("stage3_keyword", keyword, coords[0], coords[1])
+
+        # 3단계 보조 폴백: 주소 내 아파트/건물명 기반 키워드 검색 (도로명·지번 누락 아파트 상가 대응)
+        bldg_keyword = extract_building_keyword(store.address)
+        if bldg_keyword and bldg_keyword != keyword:
+            attempted_queries.append(f"stage3_building_keyword:{bldg_keyword}")
+            api_calls += 1
+            try:
+                coords = self.client.geocode_keyword(bldg_keyword)
+            except GeocoderTransientError as exc:
+                transient_error_message = str(exc)
+                coords = None
+            if self.request_delay_seconds > 0:
+                time.sleep(self.request_delay_seconds)
+            if coords:
+                if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                    return (
+                        GeocodeResult(
+                            latitude=round(coords[0], 6),
+                            longitude=round(coords[1], 6),
+                            matched_query=bldg_keyword,
+                            stage="stage3_building_keyword",
+                            attempted_queries=tuple(attempted_queries),
+                        ),
+                        api_calls,
+                    )
+                if out_of_bounds_sample is None:
+                    out_of_bounds_sample = (
+                        "stage3_building_keyword",
+                        bldg_keyword,
+                        coords[0],
+                        coords[1],
+                    )
 
         if transient_error_message is not None:
             return (

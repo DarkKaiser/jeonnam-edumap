@@ -170,6 +170,7 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert http.get(f"{base}/api/overview", timeout=5).status_code == 401
         assert http.get(f"{base}/login", timeout=5).status_code == 200
         assert http.get(f"{base}/static/styles.css", timeout=5).status_code == 200
+        assert http.get(f"{base}/favicon.ico", timeout=5).status_code == 204
 
         # 2. 로그인 실패 -> 성공
         r_bad = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "wrong"}, timeout=5)

@@ -73,7 +73,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
-        if path in ("/api/overview", "/static/styles.css", "/static/app.js"):
+        if path in ("/api/overview", "/static/styles.css", "/static/app.js", "/favicon.ico"):
             logger.debug("[admin] %s - %s", self.address_string(), format % args)
             return
         logger.info("[admin] %s - %s", self.address_string(), format % args)
@@ -235,7 +235,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             path = parsed.path
             params = parse_qs(parsed.query, keep_blank_values=False)
 
-            # 1. 인증 불필요 경로 (정적 리소스 & 로그인)
+            # 1. 인증 불필요 경로 (파비콘, 정적 리소스 & 로그인)
+            if method == "GET" and path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self._send_common_security_headers()
+                self.end_headers()
+                return
+
             if method == "GET" and path in _STATIC_ASSETS:
                 fname, ctype = _STATIC_ASSETS[path]
                 self._serve_ui_file(fname, ctype)
