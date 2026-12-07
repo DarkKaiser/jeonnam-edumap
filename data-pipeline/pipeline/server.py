@@ -624,6 +624,17 @@ def main() -> None:
                 "ADMIN_PASSWORD 또는 ADMIN_PASSWORD_HASH가 설정되지 않아 관리자 대시보드(:%d) 로그인은 잠금 상태로 기동됩니다.",
                 admin_port,
             )
+        def _create_single_geocoder() -> StoreGeocoder:
+            geo_client = build_geocoder_client_from_env()
+            cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
+            return StoreGeocoder(
+                client=geo_client,
+                cache=cache,
+                request_delay_seconds=0.05,
+                retry_failed_cache=True,
+                failed_cache_retry_days=0,
+            )
+
         authenticator = AdminAuthenticator(auth_config)
         admin_httpd = AdminHTTPServer(
             server_address=(admin_host, admin_port),
@@ -633,6 +644,9 @@ def main() -> None:
             authenticator=authenticator,
             log_dir=effective_log_dir,
             scheduler=scheduler,
+            public_dir=public_dir,
+            notifier=notifier,
+            geocoder_factory=_create_single_geocoder,
         )
         admin_thread = threading.Thread(
             target=admin_httpd.serve_forever,

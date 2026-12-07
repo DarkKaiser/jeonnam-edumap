@@ -5,27 +5,37 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import socket
 import threading
+import time
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from pipeline.admin_auth import SESSION_COOKIE_NAME, AdminAuthenticator, AdminSession
-from pipeline.builder import KST
+from pipeline.builder import KST, build_atomic_bundle, load_existing_manifest
 from pipeline.categories import (
     JEONNAM_22_SIGUNGU,
     OFFICIAL_CATEGORIES,
     OTHER_CATEGORY,
 )
-from pipeline.geocoder import FAIL_REASON_LABELS
+from pipeline.geocoder import (
+    FAIL_REASON_LABELS,
+    GeocoderAuthError,
+    GeocoderError,
+    GeocoderQuotaError,
+    GeocoderTransientError,
+    StoreGeocoder,
+)
 from pipeline.history_store import HistoryStore
+from pipeline.notifier import BaseNotifier, NoOpNotifier
 from pipeline.scheduler import (
     BackgroundSyncScheduler,
     SyncAlreadyRunningError,
@@ -37,11 +47,28 @@ logger = logging.getLogger(__name__)
 
 _RUN_CHANGES_PATH_RE = re.compile(r"^/api/runs/(\d{1,12})/changes$")
 _STORE_DETAIL_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})$")
+_STORE_MANUAL_COORDS_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})/manual-coords$")
+_STORE_MANUAL_COORDS_DELETE_PATH_RE = re.compile(
+    r"^/api/stores/([A-Za-z0-9_-]{1,64})/manual-coords/delete$"
+)
+_STORE_GEOCODE_RETRY_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})/geocode-retry$")
 # 로그 파일 화이트리스트: *.log 및 일자/용량 로테이션 파일(*.log.YYYY-MM-DD, *.log.YYYY-MM-DD.N, *.log.N)만 허용
 _SAFE_LOG_FILENAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.log(?:\.\d{4}-\d{2}-\d{2}(?:\.\d{1,4})?|\.\d{1,4})?$"
 )
 _ERROR_LOG_FILENAME_RE = re.compile(r"(?:^|[.-])error\.log(?:\.|$)", re.IGNORECASE)
+_LOG_ERROR_LINE_RE = re.compile(
+    r"\[(?:ERROR|CRITICAL)\]|Traceback \(most recent call last\)",
+    re.IGNORECASE,
+)
+_LOG_WARN_LINE_RE = re.compile(
+    r"\[(?:WARN|WARNING|ERROR|CRITICAL)\]|Traceback \(most recent call last\)",
+    re.IGNORECASE,
+)
+_KOREA_LAT_MIN = 33.0
+_KOREA_LAT_MAX = 39.0
+_KOREA_LNG_MIN = 124.0
+_KOREA_LNG_MAX = 132.0
 _MAX_SQLITE_INT = (1 << 63) - 1
 _LOG_TAIL_CHUNK_BYTES = 64 * 1024  # 대용량 로그 역방향 tail 읽기 청크 크기(64KB)
 _MAX_LOG_SEARCH_BYTES = 20 * 1024 * 1024  # 키워드 검색 최대 스캔 바이트 상한(20MB)
@@ -95,6 +122,10 @@ class AdminHTTPServer(ThreadingHTTPServer):
         scheduler: Optional[BackgroundSyncScheduler] = None,
         ui_dir: Optional[Path] = None,
         sync_lock_path: Optional[Path] = None,
+        public_dir: Optional[Path] = None,
+        notifier: Optional[BaseNotifier] = None,
+        geocoder_factory: Optional[Callable[[], StoreGeocoder]] = None,
+        notify_test_cooldown_seconds: float = 10.0,
         max_workers: int = DEFAULT_ADMIN_MAX_WORKERS,
     ) -> None:
         self.history_store = history_store
@@ -104,6 +135,16 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.log_dir = log_dir
         self.scheduler = scheduler
         self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
+        self.public_dir: Optional[Path] = (
+            public_dir
+            if public_dir is not None
+            else (scheduler.public_dir if scheduler is not None else None)
+        )
+        self.notifier = notifier
+        self.geocoder_factory = geocoder_factory
+        self.notify_test_cooldown_seconds = max(0.0, float(notify_test_cooldown_seconds))
+        self._notify_test_lock = threading.Lock()
+        self._last_notify_test_monotonic: float = 0.0
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
         self._reject_semaphore = threading.BoundedSemaphore(16)
@@ -116,6 +157,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
             self.sync_lock_path: Optional[Path] = sync_lock_path
         elif scheduler is not None:
             self.sync_lock_path = scheduler.public_dir.parent / ".sync.lock"
+        elif self.public_dir is not None:
+            self.sync_lock_path = self.public_dir.parent / ".sync.lock"
         else:
             self.sync_lock_path = None
         super().__init__(server_address, AdminRequestHandler)
@@ -584,6 +627,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 self._handle_overview(session)
                 return
 
+            if method == "GET" and path == "/api/stats/distribution":
+                self._send_json(HTTPStatus.OK, self.server.history_store.get_distribution_stats())
+                return
+
             if method == "GET" and path == "/api/runs":
                 page = self._query_int(params, "page", 1, maximum=10000)
                 page_size = self._query_int(params, "page_size", 30, maximum=200)
@@ -625,10 +672,15 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     sigungu=self._query_str(params, "sigungu"),
                     category=self._query_str(params, "category"),
                     geocode_status=self._query_str(params, "geocode_status"),
+                    sort=self._query_str(params, "sort"),
                     page=self._query_int(params, "page", 1, maximum=10000),
                     page_size=self._query_int(params, "page_size", 50, maximum=200),
                 )
                 self._send_json(HTTPStatus.OK, result)
+                return
+
+            if method == "GET" and path == "/api/stores/export.csv":
+                self._handle_export_stores_csv(params)
                 return
 
             store_detail_match = _STORE_DETAIL_PATH_RE.match(path) if method == "GET" else None
@@ -639,6 +691,28 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "store_not_found"})
                     return
                 self._send_json(HTTPStatus.OK, detail)
+                return
+
+            manual_coords_match = (
+                _STORE_MANUAL_COORDS_PATH_RE.match(path) if method == "POST" else None
+            )
+            if manual_coords_match:
+                self._handle_set_manual_coords(session, manual_coords_match.group(1))
+                return
+
+            manual_coords_del_match = (
+                _STORE_MANUAL_COORDS_DELETE_PATH_RE.match(path) if method == "POST" else None
+            )
+            if manual_coords_del_match:
+                self._drain_optional_post_body()
+                self._handle_delete_manual_coords(session, manual_coords_del_match.group(1))
+                return
+
+            geocode_retry_match = (
+                _STORE_GEOCODE_RETRY_PATH_RE.match(path) if method == "POST" else None
+            )
+            if geocode_retry_match:
+                self._handle_geocode_retry(session, geocode_retry_match.group(1))
                 return
 
             if method == "GET" and path == "/api/geocode-failures":
@@ -672,6 +746,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             if method == "POST" and path == "/api/sync/trigger":
                 self._drain_optional_post_body()
                 self._handle_trigger_sync(session)
+                return
+
+            if method == "POST" and path == "/api/notify/test":
+                self._drain_optional_post_body()
+                self._handle_notify_test(session)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -882,6 +961,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 "sync": sync_snap,
                 "history": hist_stats,
                 "canTriggerSync": self.server.scheduler is not None,
+                "canTestNotify": bool(
+                    self.server.notifier is not None
+                    and not isinstance(self.server.notifier, NoOpNotifier)
+                ),
+                "canGeocodeRetry": self.server.geocoder_factory is not None,
                 "categories": categories,
                 "sigungus": sigungus,
                 "failReasons": FAIL_REASON_LABELS,
@@ -929,9 +1013,429 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             {"ok": True, "message": "백그라운드 즉시 수집을 시작했습니다."},
         )
 
+    def _acquire_bundle_lock(self) -> tuple[Optional[SyncProcessLock], Optional[str]]:
+        """수동 좌표 반영·단건 지오코딩 재빌드 전 수집 작업과의 충돌을 방지한다."""
+        if (
+            self.server.scheduler is not None
+            and self.server.scheduler.is_running_locally()
+        ) or self.server.sync_state.snapshot().get("syncInProgress"):
+            return None, "데이터 수집이 진행 중입니다. 수집이 완료된 후 다시 시도해 주세요."
+        if self.server.sync_lock_path is None:
+            return None, None
+        lock = SyncProcessLock(self.server.sync_lock_path)
+        try:
+            lock.acquire(retry_attempts=1)
+        except SyncAlreadyRunningError:
+            return None, "다른 수집 프로세스가 실행 중입니다. 완료 후 다시 시도해 주세요."
+        return lock, None
+
+    def _rebuild_bundle_if_configured(self) -> tuple[bool, Optional[str]]:
+        """현재 active 사용처 마스터로 정적 번들(stores.json.gz / manifest.json)을 즉시 원자적 재빌드한다."""
+        public_dir = self.server.public_dir
+        if public_dir is None:
+            return False, None
+        active_stores = self.server.history_store.list_active_normalized_stores()
+        if not active_stores:
+            return False, None
+        existing_manifest = load_existing_manifest(public_dir)
+        source_total = (
+            existing_manifest.get("sourceTotalCount")
+            if isinstance(existing_manifest, dict)
+            else None
+        )
+        artifact = build_atomic_bundle(
+            active_stores,
+            public_dir,
+            source_total_count=source_total if isinstance(source_total, int) else None,
+        )
+        self.server.sync_state.refresh_bundle_manifest(artifact.manifest)
+        return True, str(artifact.manifest.get("version") or "")
+
+    def _handle_set_manual_coords(self, session: AdminSession, store_id: str) -> None:
+        body = self._read_json_body()
+        if body is None:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_json", "message": "잘못된 요청 형식입니다."},
+            )
+            return
+
+        raw_lat = body.get("latitude")
+        raw_lng = body.get("longitude")
+        try:
+            lat = float(raw_lat)
+            lng = float(raw_lng)
+        except (TypeError, ValueError):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_coordinates", "message": "위도와 경도를 올바른 숫자로 입력해 주세요."},
+            )
+            return
+        if not (math.isfinite(lat) and math.isfinite(lng)):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_coordinates", "message": "유효한 위도·경도 숫자가 아닙니다."},
+            )
+            return
+        if not (_KOREA_LAT_MIN <= lat <= _KOREA_LAT_MAX and _KOREA_LNG_MIN <= lng <= _KOREA_LNG_MAX):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "coordinates_out_of_range",
+                    "message": (
+                        f"대한민국 유효 좌표 범위(위도 {_KOREA_LAT_MIN}~{_KOREA_LAT_MAX}, "
+                        f"경도 {_KOREA_LNG_MIN}~{_KOREA_LNG_MAX})를 벗어났습니다."
+                    ),
+                },
+            )
+            return
+
+        memo = str(body.get("memo") or "").strip()
+
+        lock, conflict_msg = self._acquire_bundle_lock()
+        if conflict_msg is not None:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "sync_in_progress", "message": conflict_msg},
+            )
+            return
+
+        try:
+            detail = self.server.history_store.set_manual_coordinate(
+                store_id,
+                lat,
+                lng,
+                memo=memo,
+                updated_by=session.username,
+            )
+            if detail is None:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
+                )
+                return
+            rebuilt, version = self._rebuild_bundle_if_configured()
+        finally:
+            if lock is not None:
+                lock.release()
+
+        logger.info(
+            "관리자 수동 좌표 저장 완료 (user=%s, store_id=%s, lat=%.6f, lng=%.6f, bundleRebuilt=%s)",
+            session.username,
+            store_id,
+            lat,
+            lng,
+            rebuilt,
+        )
+        msg = (
+            f"수동 좌표를 저장하고 앱 배포 번들({version})에 즉시 반영했습니다."
+            if rebuilt
+            else "수동 좌표를 저장했습니다."
+        )
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "message": msg,
+                "detail": detail,
+                "bundleRebuilt": rebuilt,
+                "datasetVersion": version,
+            },
+        )
+
+    def _handle_delete_manual_coords(self, session: AdminSession, store_id: str) -> None:
+        lock, conflict_msg = self._acquire_bundle_lock()
+        if conflict_msg is not None:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "sync_in_progress", "message": conflict_msg},
+            )
+            return
+
+        try:
+            detail = self.server.history_store.clear_manual_coordinate(store_id)
+            if detail is None:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
+                )
+                return
+            rebuilt, version = self._rebuild_bundle_if_configured()
+        finally:
+            if lock is not None:
+                lock.release()
+
+        logger.info(
+            "관리자 수동 좌표 해제 완료 (user=%s, store_id=%s, bundleRebuilt=%s)",
+            session.username,
+            store_id,
+            rebuilt,
+        )
+        msg = (
+            f"수동 좌표 지정을 해제하고 앱 배포 번들({version})을 갱신했습니다."
+            if rebuilt
+            else "수동 좌표 지정을 해제했습니다."
+        )
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "message": msg,
+                "detail": detail,
+                "bundleRebuilt": rebuilt,
+                "datasetVersion": version,
+            },
+        )
+
+    def _handle_geocode_retry(self, session: AdminSession, store_id: str) -> None:
+        body = self._read_json_body()
+        if body is None:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_json", "message": "잘못된 요청 형식입니다."},
+            )
+            return
+
+        if self.server.geocoder_factory is None:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {
+                    "error": "geocoder_unavailable",
+                    "message": "단건 지오코딩 재시도 기능이 활성화되어 있지 않습니다.",
+                },
+            )
+            return
+
+        store = self.server.history_store.get_normalized_store(store_id)
+        if store is None:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
+            )
+            return
+
+        custom_query = str(body.get("customQuery") or "").strip()
+        should_apply = bool(body.get("apply", True))
+
+        geocoder = self.server.geocoder_factory()
+        try:
+            if custom_query:
+                result, api_calls = geocoder.geocode_custom_query(store, custom_query)
+            else:
+                result, api_calls = geocoder.geocode_store(store)
+        except GeocoderAuthError as exc:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {"error": "geocoder_auth_error", "message": f"지오코딩 API 인증 오류: {exc}"},
+            )
+            return
+        except GeocoderQuotaError as exc:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "geocoder_quota_error", "message": f"지오코딩 API 호출 한도 초과: {exc}"},
+            )
+            return
+        except (GeocoderTransientError, GeocoderError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {"error": "geocoder_error", "message": f"지오코딩 처리 오류: {exc}"},
+            )
+            return
+        finally:
+            try:
+                geocoder.client.close()
+            except Exception:
+                pass
+
+        matched = result.latitude is not None and result.longitude is not None
+        applied = False
+        rebuilt = False
+        version: Optional[str] = None
+        detail: Optional[dict] = None
+
+        if matched and should_apply:
+            lock, conflict_msg = self._acquire_bundle_lock()
+            if conflict_msg is not None:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": "sync_in_progress", "message": conflict_msg},
+                )
+                return
+            try:
+                detail = self.server.history_store.apply_single_geocode_result(store_id, result)
+                try:
+                    cache_key = geocoder._cache_key(store)
+                    geocoder.cache.put(cache_key, result)
+                    geocoder.cache.save()
+                except Exception:
+                    logger.debug("[admin] 단건 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
+                rebuilt, version = self._rebuild_bundle_if_configured()
+                applied = True
+            finally:
+                if lock is not None:
+                    lock.release()
+
+        logger.info(
+            "관리자 단건 지오코딩 실행 (user=%s, store_id=%s, custom=%s, matched=%s, applied=%s, apiCalls=%d)",
+            session.username,
+            store_id,
+            bool(custom_query),
+            matched,
+            applied,
+            api_calls,
+        )
+
+        rcode = result.fail_reason_code
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "matched": matched,
+                "applied": applied,
+                "apiCalls": api_calls,
+                "latitude": result.latitude,
+                "longitude": result.longitude,
+                "stage": result.stage,
+                "matchedQuery": result.matched_query,
+                "reasonCode": rcode,
+                "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode) if rcode else None,
+                "reasonDetail": result.fail_reason_detail,
+                "attemptedQueries": list(result.attempted_queries),
+                "detail": detail,
+                "bundleRebuilt": rebuilt,
+                "datasetVersion": version,
+                "message": (
+                    (
+                        f"좌표를 찾아 앱 배포 번들({version})에 즉시 반영했습니다."
+                        if rebuilt
+                        else "좌표를 찾아 즉시 반영했습니다."
+                    )
+                    if applied
+                    else (
+                        "좌표를 찾았습니다."
+                        if matched
+                        else (result.fail_reason_detail or "일치하는 좌표를 찾지 못했습니다.")
+                    )
+                ),
+            },
+        )
+
+    def _handle_notify_test(self, session: AdminSession) -> None:
+        notifier = self.server.notifier
+        if notifier is None or isinstance(notifier, NoOpNotifier):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "notifier_not_configured",
+                    "message": "NOTIFY_API_URL / NOTIFY_APP_KEY가 설정되지 않아 알림 테스트를 보낼 수 없습니다.",
+                },
+            )
+            return
+
+        now_mono = time.monotonic()
+        with self.server._notify_test_lock:
+            elapsed = now_mono - self.server._last_notify_test_monotonic
+            cooldown = self.server.notify_test_cooldown_seconds
+            if self.server._last_notify_test_monotonic > 0 and elapsed < cooldown:
+                retry_after = max(1, int(math.ceil(cooldown - elapsed)))
+                self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {
+                        "error": "cooldown_active",
+                        "message": f"테스트 알림은 {retry_after}초 후에 다시 보낼 수 있습니다.",
+                        "retryAfterSeconds": retry_after,
+                    },
+                    extra_headers=[("Retry-After", str(retry_after))],
+                )
+                return
+            self.server._last_notify_test_monotonic = now_mono
+
+        now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+        version = str(self.server.build_meta.get("version") or "dev")
+        test_msg = (
+            f"[전남학생교육수당 관리자 테스트 알림]\n"
+            f"요청자: {session.username}\n"
+            f"시각: {now_str} (KST)\n"
+            f"서버 버전: {version}"
+        )
+        ok = False
+        try:
+            ok = bool(notifier.notify(test_msg))
+        except Exception as exc:
+            logger.warning("[admin] 테스트 알림 발송 중 예외: %s", exc)
+            ok = False
+
+        if not ok:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {
+                    "ok": False,
+                    "error": "notify_send_failed",
+                    "message": "notify-server 전송에 실패했습니다. 서버 로그와 NOTIFY_API_URL 설정을 확인해 주세요.",
+                },
+            )
+            return
+
+        logger.info("관리자 테스트 알림 발송 성공 (user=%s)", session.username)
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "message": "텔레그램 테스트 알림을 정상 발송했습니다.",
+            },
+        )
+
+    def _stream_csv_response(self, filename: str, chunks) -> None:
+        headers_sent = False
+        try:
+            req_ver = str(getattr(self, "request_version", "HTTP/1.1") or "HTTP/1.1")
+            use_chunked = req_ver >= "HTTP/1.1"
+            if not use_chunked:
+                self.close_connection = True
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            if use_chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self._send_common_security_headers()
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            headers_sent = True
+
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                if use_chunked:
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                else:
+                    self.wfile.write(chunk)
+            if use_chunked:
+                self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except Exception:
+            if headers_sent:
+                self.close_connection = True
+            raise
+
+    def _handle_export_stores_csv(self, params: dict[str, list[str]]) -> None:
+        """현재 필터·정렬 기준 전체 사용처 CSV를 chunked 스트리밍으로 내보낸다."""
+        date_tag = datetime.now(KST).strftime("%Y%m%d")
+        fname = f"edumap_stores_{date_tag}.csv"
+        with self.server.history_store.open_stores_csv_stream(
+            q=self._query_str(params, "q"),
+            status=self._query_str(params, "status"),
+            sigungu=self._query_str(params, "sigungu"),
+            category=self._query_str(params, "category"),
+            geocode_status=self._query_str(params, "geocode_status"),
+            sort=self._query_str(params, "sort"),
+        ) as chunks:
+            self._stream_csv_response(fname, chunks)
+
     def _handle_export_failures_csv(self, params: dict[str, list[str]]) -> None:
         """지오코딩 실패 CSV를 HTTP/1.1 chunked 스트리밍으로 전송해 대용량 내보내기 시 메모리 피크를 억제한다."""
-        headers_sent = False
         with self.server.history_store.open_geocode_failures_csv_stream(
             run_id=self._query_opt_int(params, "run_id"),
             reason_code=self._query_str(params, "reason_code"),
@@ -943,38 +1447,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 if target_run_id is not None
                 else "geocode_failures.csv"
             )
-            try:
-                req_ver = str(getattr(self, "request_version", "HTTP/1.1") or "HTTP/1.1")
-                use_chunked = req_ver >= "HTTP/1.1"
-                if not use_chunked:
-                    self.close_connection = True
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/csv; charset=utf-8")
-                if use_chunked:
-                    self.send_header("Transfer-Encoding", "chunked")
-                if self.close_connection:
-                    self.send_header("Connection", "close")
-                self._send_common_security_headers()
-                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
-                self.end_headers()
-                headers_sent = True
-
-                for chunk in chunks:
-                    if not chunk:
-                        continue
-                    if use_chunked:
-                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
-                        self.wfile.write(chunk)
-                        self.wfile.write(b"\r\n")
-                    else:
-                        self.wfile.write(chunk)
-                if use_chunked:
-                    self.wfile.write(b"0\r\n\r\n")
-                self.wfile.flush()
-            except Exception:
-                if headers_sent:
-                    self.close_connection = True
-                raise
+            self._stream_csv_response(fname, chunks)
 
     def _resolve_safe_log_file(self, filename: Optional[str]) -> Optional[Path]:
         if not filename or not _SAFE_LOG_FILENAME_RE.match(filename):
@@ -1109,13 +1582,21 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
         max_lines = self._query_int(params, "lines", 200, minimum=10, maximum=2000)
         keyword = (self._query_str(params, "q") or "").lower()
+        level_filter = (self._query_str(params, "level") or "all").strip().lower()
+        if level_filter not in ("all", "warn", "error"):
+            level_filter = "all"
+        level_re = (
+            _LOG_ERROR_LINE_RE
+            if level_filter == "error"
+            else (_LOG_WARN_LINE_RE if level_filter == "warn" else None)
+        )
 
         lines: list[str]
         total_lines: Optional[int]
         matched_total: Optional[int]
         tail_scanned_only = False
         try:
-            if not keyword:
+            if not keyword and level_re is None:
                 with target.open("rb") as fp:
                     st = os.fstat(fp.fileno())
                     lines, total_lines, matched_total, tail_scanned_only = (
@@ -1135,7 +1616,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     for raw_bytes in fp:
                         scanned_total += 1
                         line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                        if keyword not in line.lower():
+                        if level_re is not None and not level_re.search(line):
+                            continue
+                        if keyword and keyword not in line.lower():
                             continue
                         scanned_matched += 1
                         matched.append(line)

@@ -113,6 +113,15 @@ CREATE TABLE IF NOT EXISTS geocode_failures (
     occurred_at TEXT NOT NULL,
     FOREIGN KEY (run_id) REFERENCES sync_runs(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS manual_coordinates (
+    store_id TEXT PRIMARY KEY,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    memo TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT 'admin',
+    updated_at TEXT NOT NULL
+);
 """
 
 SCHEMA_INDEXES_SQL = """
@@ -301,6 +310,145 @@ class _GeocodeFailuresCsvStream(Iterator[bytes]):
         self.close()
 
 
+_STORES_CSV_HEADER = [
+    "id",
+    "sourceSeqNo",
+    "name",
+    "category",
+    "categoryName",
+    "rawCategory",
+    "sigungu",
+    "address",
+    "phone",
+    "latitude",
+    "longitude",
+    "status",
+    "geocodeStatus",
+    "geocodeStage",
+    "firstSeenAt",
+    "lastUpdatedAt",
+    "deletedAt",
+    "lastSeenAt",
+]
+
+
+def _encode_stores_csv_header() -> bytes:
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    csv.writer(buf).writerow(_STORES_CSV_HEADER)
+    return buf.getvalue().encode("utf-8")
+
+
+class _StoresCsvStream(Iterator[bytes]):
+    """단일 WAL 읽기 스냅샷을 유지하며 전체 사용처 목록을 CSV 청크 단위로 스트리밍한다."""
+
+    def __init__(
+        self,
+        *,
+        conn: Optional[sqlite3.Connection],
+        cursor: Optional[sqlite3.Cursor],
+        active_last_seen: Optional[tuple[str, int]],
+        chunk_rows: int,
+    ) -> None:
+        self._conn = conn
+        self._cursor = cursor
+        self._active_last_seen = active_last_seen
+        self._chunk_rows = chunk_rows
+        self._header_sent = False
+        self._closed = False
+
+    def __iter__(self) -> "_StoresCsvStream":
+        return self
+
+    def __next__(self) -> bytes:
+        if self._closed:
+            raise StopIteration
+        if not self._header_sent:
+            self._header_sent = True
+            if self._cursor is None:
+                self.close()
+            return _encode_stores_csv_header()
+
+        if self._cursor is None:
+            self.close()
+            raise StopIteration
+
+        try:
+            rows = self._cursor.fetchmany(self._chunk_rows)
+            if not rows:
+                self.close()
+                raise StopIteration
+
+            chunk_buf = io.StringIO()
+            chunk_writer = csv.writer(chunk_buf)
+            for r in rows:
+                last_seen_at = r["last_seen_at"]
+                last_seen_run_id = r["last_seen_run_id"]
+                if r["status"] == "active" and self._active_last_seen is not None:
+                    latest_at, latest_run_id = self._active_last_seen
+                    if last_seen_run_id is None or latest_run_id >= int(last_seen_run_id):
+                        last_seen_at = latest_at
+                chunk_writer.writerow(
+                    [
+                        _sanitize_csv_cell(r["id"]),
+                        r["source_seq_no"],
+                        _sanitize_csv_cell(r["name"]),
+                        _sanitize_csv_cell(r["category"]),
+                        _sanitize_csv_cell(_category_display_name(r["category"])),
+                        _sanitize_csv_cell(r["raw_category"]),
+                        _sanitize_csv_cell(r["sigungu"]),
+                        _sanitize_csv_cell(r["address"]),
+                        _sanitize_csv_cell(r["phone"] or ""),
+                        "" if r["latitude"] is None else r["latitude"],
+                        "" if r["longitude"] is None else r["longitude"],
+                        _sanitize_csv_cell(r["status"]),
+                        _sanitize_csv_cell(r["geocode_status"]),
+                        _sanitize_csv_cell(r["geocode_stage"] or ""),
+                        r["first_seen_at"] or "",
+                        r["last_updated_at"] or "",
+                        r["deleted_at"] or "",
+                        last_seen_at or "",
+                    ]
+                )
+            return chunk_buf.getvalue().encode("utf-8")
+        except StopIteration:
+            raise
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        cur, self._cursor = self._cursor, None
+        conn, self._conn = self._conn, None
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "_StoresCsvStream":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+
 class HistoryStore:
     """수집 회차, 누적 사용처 마스터(삭제 포함), 지오코딩 실패 이력을 관리하는 SQLite 저장소."""
 
@@ -416,6 +564,16 @@ class HistoryStore:
                 geo_stage = prev["geocode_stage"]
             if prev.get("geocode_matched_query"):
                 geo_matched = prev["geocode_matched_query"]
+
+        if (
+            prev is not None
+            and geo_status == "geocoded"
+            and geo_stage == "manual"
+            and prev.get("geocode_stage") == "manual"
+            and prev.get("geocode_matched_query")
+            and (not geo_matched or geo_matched == "수동 지정")
+        ):
+            geo_matched = prev["geocode_matched_query"]
 
         return geo_status, geo_stage, geo_matched, geo_fail_code, geo_fail_detail
 
@@ -1356,6 +1514,7 @@ class HistoryStore:
             "status": row["status"],
             "geocodeStatus": row["geocode_status"],
             "geocodeStage": row["geocode_stage"],
+            "isManualCoordinate": bool(row["geocode_stage"] == "manual"),
             "geocodeMatchedQuery": row["geocode_matched_query"],
             "geocodeFailReasonCode": reason_code,
             "geocodeFailReasonLabel": (
@@ -1389,6 +1548,79 @@ class HistoryStore:
         finally:
             conn.close()
 
+    @staticmethod
+    def _query_distribution_locked(conn: sqlite3.Connection) -> dict:
+        """활성 매장(active) 기준 시·군별 / 업종별 분포 통계를 집계한다."""
+        sigungu_rows = conn.execute(
+            """
+            SELECT sigungu,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS geocoded,
+                   SUM(CASE WHEN geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS ungeocoded
+              FROM stores_master
+             WHERE status = 'active'
+             GROUP BY sigungu
+             ORDER BY total DESC, sigungu ASC
+            """
+        ).fetchall()
+        by_sigungu = []
+        for r in sigungu_rows:
+            total = int(r["total"] or 0)
+            geocoded = int(r["geocoded"] or 0)
+            ungeocoded = int(r["ungeocoded"] or 0)
+            by_sigungu.append(
+                {
+                    "name": str(r["sigungu"]),
+                    "total": total,
+                    "geocoded": geocoded,
+                    "ungeocoded": ungeocoded,
+                    "rate": round((geocoded / total) * 100.0, 1) if total > 0 else 0.0,
+                }
+            )
+
+        category_rows = conn.execute(
+            """
+            SELECT category,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS geocoded,
+                   SUM(CASE WHEN geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS ungeocoded
+              FROM stores_master
+             WHERE status = 'active'
+             GROUP BY category
+             ORDER BY total DESC, category ASC
+            """
+        ).fetchall()
+        by_category = []
+        for r in category_rows:
+            code = str(r["category"])
+            total = int(r["total"] or 0)
+            geocoded = int(r["geocoded"] or 0)
+            ungeocoded = int(r["ungeocoded"] or 0)
+            by_category.append(
+                {
+                    "code": code,
+                    "name": _category_display_name(code),
+                    "total": total,
+                    "geocoded": geocoded,
+                    "ungeocoded": ungeocoded,
+                    "rate": round((geocoded / total) * 100.0, 1) if total > 0 else 0.0,
+                }
+            )
+
+        return {
+            "bySigungu": by_sigungu,
+            "byCategory": by_category,
+        }
+
+    def get_distribution_stats(self) -> dict:
+        """활성 사용처의 시·군별·업종별 분포 통계를 반환한다."""
+        conn = self._connect(autocommit=True)
+        try:
+            with self._read_transaction(conn):
+                return self._query_distribution_locked(conn)
+        finally:
+            conn.close()
+
     def get_overview_stats(self) -> dict:
         conn = self._connect(autocommit=True)
         try:
@@ -1405,6 +1637,11 @@ class HistoryStore:
                     FROM stores_master
                     """
                 ).fetchone()
+
+                manual_count = int(
+                    conn.execute("SELECT COUNT(*) FROM manual_coordinates").fetchone()[0] or 0
+                )
+                distribution = self._query_distribution_locked(conn)
 
                 run_count = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0]
                 latest_run = conn.execute(
@@ -1433,8 +1670,10 @@ class HistoryStore:
                     "activeGeocodedCount": active_geocoded,
                     "activeUngeocodedCount": active_ungeocoded,
                     "activeOnlineUrlCount": int(master_counts["active_online_url"] or 0),
+                    "manualCoordinateCount": manual_count,
                     "geocodeSuccessRate": success_rate,
                     "totalRunCount": int(run_count or 0),
+                    "distribution": distribution,
                     "latestRun": self._serialize_run(latest_run) if latest_run else None,
                     "latestCompletedRun": (
                         self._serialize_run(latest_completed) if latest_completed else None
@@ -1606,21 +1845,16 @@ class HistoryStore:
         finally:
             conn.close()
 
-    def list_stores(
-        self,
+    @staticmethod
+    def _build_stores_where_and_order(
         *,
         q: Optional[str] = None,
         status: Optional[str] = None,
         sigungu: Optional[str] = None,
         category: Optional[str] = None,
         geocode_status: Optional[str] = None,
-        page: int = 1,
-        page_size: int = 50,
-    ) -> dict:
-        page = max(1, int(page))
-        page_size = max(1, min(200, int(page_size)))
-        offset = (page - 1) * page_size
-
+        sort: Optional[str] = None,
+    ) -> tuple[str, list, str]:
         where_clauses: list[str] = []
         params: list = []
 
@@ -1637,6 +1871,8 @@ class HistoryStore:
             gs = geocode_status.strip()
             if gs == "ungeocoded":
                 where_clauses.append("geocode_status != 'geocoded'")
+            elif gs == "manual":
+                where_clauses.append("geocode_stage = 'manual'")
             elif gs in ("geocoded", "failed", "online_url", "transient_error", "noop"):
                 where_clauses.append("geocode_status = ?")
                 params.append(gs)
@@ -1650,6 +1886,46 @@ class HistoryStore:
             params.extend([like, like, like, like, like, like])
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        sort_key = (sort or "recent").strip().lower()
+        if sort_key == "updated":
+            order_sql = (
+                "status ASC, COALESCE(last_updated_at, first_seen_at) DESC, sigungu ASC, name ASC"
+            )
+        elif sort_key == "first_seen":
+            order_sql = "status ASC, first_seen_at DESC, sigungu ASC, name ASC"
+        elif sort_key == "name":
+            order_sql = "status ASC, name ASC, sigungu ASC"
+        else:
+            order_sql = (
+                "status ASC, COALESCE(deleted_at, last_updated_at, first_seen_at) DESC, sigungu ASC, name ASC"
+            )
+        return where_sql, params, order_sql
+
+    def list_stores(
+        self,
+        *,
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        category: Optional[str] = None,
+        geocode_status: Optional[str] = None,
+        sort: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict:
+        page = max(1, int(page))
+        page_size = max(1, min(200, int(page_size)))
+        offset = (page - 1) * page_size
+
+        where_sql, params, order_sql = self._build_stores_where_and_order(
+            q=q,
+            status=status,
+            sigungu=sigungu,
+            category=category,
+            geocode_status=geocode_status,
+            sort=sort,
+        )
 
         conn = self._connect(autocommit=True)
         try:
@@ -1666,11 +1942,7 @@ class HistoryStore:
                     SELECT *
                       FROM stores_master
                       {where_sql}
-                     ORDER BY
-                        status ASC,
-                        COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
-                        sigungu ASC,
-                        name ASC
+                     ORDER BY {order_sql}
                      LIMIT ? OFFSET ?
                     """,
                     [*params, page_size, offset],
@@ -1686,6 +1958,105 @@ class HistoryStore:
                 }
         finally:
             conn.close()
+
+    def iter_stores_csv_chunks(
+        self,
+        *,
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        category: Optional[str] = None,
+        geocode_status: Optional[str] = None,
+        sort: Optional[str] = None,
+        batch_size: int = 500,
+    ) -> _StoresCsvStream:
+        """현재 필터·정렬 조건에 맞는 전체 사용처를 단일 WAL 스냅샷 커서 청크(UTF-8 BOM)로 스트리밍한다."""
+        chunk_rows = max(50, int(batch_size))
+        where_sql, params, order_sql = self._build_stores_where_and_order(
+            q=q,
+            status=status,
+            sigungu=sigungu,
+            category=category,
+            geocode_status=geocode_status,
+            sort=sort,
+        )
+        conn = self._connect(autocommit=True)
+        try:
+            conn.execute("BEGIN DEFERRED")
+            active_last_seen = self._get_latest_completed_seen(conn)
+            cursor = conn.execute(
+                f"""
+                SELECT id, source_seq_no, name, category, raw_category, sigungu,
+                       address, phone, latitude, longitude, status,
+                       geocode_status, geocode_stage,
+                       first_seen_at, last_updated_at, deleted_at,
+                       last_seen_at, last_seen_run_id
+                  FROM stores_master
+                  {where_sql}
+                 ORDER BY {order_sql}
+                """,
+                params,
+            )
+            return _StoresCsvStream(
+                conn=conn,
+                cursor=cursor,
+                active_last_seen=active_last_seen,
+                chunk_rows=chunk_rows,
+            )
+        except Exception:
+            try:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                pass
+            conn.close()
+            raise
+
+    @contextmanager
+    def open_stores_csv_stream(
+        self,
+        *,
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        category: Optional[str] = None,
+        geocode_status: Optional[str] = None,
+        sort: Optional[str] = None,
+        batch_size: int = 500,
+    ) -> Iterator[_StoresCsvStream]:
+        stream = self.iter_stores_csv_chunks(
+            q=q,
+            status=status,
+            sigungu=sigungu,
+            category=category,
+            geocode_status=geocode_status,
+            sort=sort,
+            batch_size=batch_size,
+        )
+        try:
+            yield stream
+        finally:
+            stream.close()
+
+    def export_stores_csv(
+        self,
+        *,
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        category: Optional[str] = None,
+        geocode_status: Optional[str] = None,
+        sort: Optional[str] = None,
+    ) -> str:
+        with self.open_stores_csv_stream(
+            q=q,
+            status=status,
+            sigungu=sigungu,
+            category=category,
+            geocode_status=geocode_status,
+            sort=sort,
+        ) as chunks:
+            return b"".join(chunks).decode("utf-8")
 
     def get_store_detail(self, store_id: str) -> Optional[dict]:
         """우측 슬라이드 상세 드로어용 매장 전체 정보 + 생애주기 타임라인 + 최근 지오코딩 실패 상세."""
@@ -1798,11 +2169,382 @@ class HistoryStore:
                     for h in history_rows
                 ]
 
+                manual_row = conn.execute(
+                    "SELECT * FROM manual_coordinates WHERE store_id = ?",
+                    (store_id,),
+                ).fetchone()
+                manual_coord = (
+                    {
+                        "storeId": manual_row["store_id"],
+                        "latitude": manual_row["latitude"],
+                        "longitude": manual_row["longitude"],
+                        "memo": manual_row["memo"],
+                        "updatedBy": manual_row["updated_by"],
+                        "updatedAt": manual_row["updated_at"],
+                    }
+                    if manual_row is not None
+                    else None
+                )
+
                 return {
                     "store": self._serialize_store(row, active_last_seen=active_last_seen),
                     "timeline": timeline,
                     "latestGeocodeFailure": latest_failure,
+                    "manualCoordinate": manual_coord,
                 }
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # 수동 좌표 영구 저장소 & 단건 지오코딩 즉시 반영
+    # ------------------------------------------------------------------
+
+    def get_manual_coordinates_map(self) -> dict[str, dict]:
+        """영구 저장된 모든 수동 좌표 매핑을 반환한다({store_id: {...}})."""
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT * FROM manual_coordinates").fetchall()
+            return {
+                str(r["store_id"]): {
+                    "storeId": str(r["store_id"]),
+                    "latitude": float(r["latitude"]),
+                    "longitude": float(r["longitude"]),
+                    "memo": str(r["memo"] or ""),
+                    "updatedBy": str(r["updated_by"] or "admin"),
+                    "updatedAt": str(r["updated_at"]),
+                }
+                for r in rows
+            }
+        finally:
+            conn.close()
+
+    def get_manual_coordinate(self, store_id: str) -> Optional[dict]:
+        conn = self._connect()
+        try:
+            r = conn.execute(
+                "SELECT * FROM manual_coordinates WHERE store_id = ?",
+                (store_id,),
+            ).fetchone()
+            if r is None:
+                return None
+            return {
+                "storeId": str(r["store_id"]),
+                "latitude": float(r["latitude"]),
+                "longitude": float(r["longitude"]),
+                "memo": str(r["memo"] or ""),
+                "updatedBy": str(r["updated_by"] or "admin"),
+                "updatedAt": str(r["updated_at"]),
+            }
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _resolve_latest_failure_for_store_locked(
+        conn: sqlite3.Connection,
+        store_id: str,
+    ) -> None:
+        """최신 완료 회차의 지오코딩 실패 목록에서 해당 store_id를 안전하게 해소(제거)한다.
+
+        failure_ref_run_id로 과거 회차와 공유 중일 때는 과거 회차 이력을 훼손하지 않도록
+        최신 회차 전용 행으로 복사(copy-on-write)한 뒤 해당 매장을 제거한다.
+        """
+        latest_run = conn.execute(
+            """
+            SELECT id, total_count, failure_ref_run_id, failures_pruned
+              FROM sync_runs
+             WHERE status IN ('success', 'no_change')
+             ORDER BY id DESC
+             LIMIT 1
+            """
+        ).fetchone()
+        if latest_run is None or latest_run["failures_pruned"]:
+            return
+
+        latest_run_id = int(latest_run["id"])
+        ref_run_id = (
+            int(latest_run["failure_ref_run_id"])
+            if latest_run["failure_ref_run_id"] is not None
+            else None
+        )
+        source_run_id = ref_run_id if ref_run_id is not None else latest_run_id
+
+        exists = conn.execute(
+            "SELECT 1 FROM geocode_failures WHERE run_id = ? AND store_id = ? LIMIT 1",
+            (source_run_id, store_id),
+        ).fetchone()
+        if exists is None:
+            return
+
+        if ref_run_id is not None:
+            # 참조 공유 중이면 해당 store_id를 제외한 실패 목록을 최신 회차로 복제 분리
+            conn.execute(
+                """
+                INSERT INTO geocode_failures (
+                    run_id, store_id, source_seq_no, sigungu, name, category,
+                    address, reason_code, reason_detail, attempted_queries, occurred_at
+                )
+                SELECT ?, store_id, source_seq_no, sigungu, name, category,
+                       address, reason_code, reason_detail, attempted_queries, occurred_at
+                  FROM geocode_failures
+                 WHERE run_id = ?
+                   AND store_id != ?
+                """,
+                (latest_run_id, source_run_id, store_id),
+            )
+            conn.execute(
+                "UPDATE sync_runs SET failure_ref_run_id = NULL WHERE id = ?",
+                (latest_run_id,),
+            )
+        else:
+            # 다른 회차가 최신 회차를 참조 중일 가능성은 없지만(항상 id < run_id 참조), 안전 삭제
+            conn.execute(
+                "DELETE FROM geocode_failures WHERE run_id = ? AND store_id = ?",
+                (latest_run_id, store_id),
+            )
+
+        remaining_failures = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM geocode_failures WHERE run_id = ?",
+                (latest_run_id,),
+            ).fetchone()[0]
+            or 0
+        )
+        active_counts = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS active_total,
+                SUM(CASE WHEN geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS active_geo,
+                SUM(CASE WHEN geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS active_ungeo
+              FROM stores_master
+             WHERE status = 'active'
+            """
+        ).fetchone()
+        active_total = int(active_counts["active_total"] or 0)
+        active_geo = int(active_counts["active_geo"] or 0)
+        active_ungeo = int(active_counts["active_ungeo"] or 0)
+        fail_rate = round(remaining_failures / active_total, 6) if active_total > 0 else 0.0
+        conn.execute(
+            """
+            UPDATE sync_runs
+               SET geocoded_count = ?,
+                   ungeocoded_count = ?,
+                   geocode_failed_count = ?,
+                   geocode_fail_rate = ?
+             WHERE id = ?
+            """,
+            (active_geo, active_ungeo, remaining_failures, fail_rate, latest_run_id),
+        )
+
+    def set_manual_coordinate(
+        self,
+        store_id: str,
+        latitude: float,
+        longitude: float,
+        *,
+        memo: str = "",
+        updated_by: str = "admin",
+        now: Optional[datetime] = None,
+    ) -> Optional[dict]:
+        """매장에 수동 좌표를 영구 등록하고 마스터 및 최신 실패 이력에 즉시 반영한다."""
+        ts = _now_kst_iso(now)
+        lat = round(float(latitude), 6)
+        lng = round(float(longitude), 6)
+        cleaned_memo = (memo or "").strip()[:300]
+        actor = (updated_by or "admin").strip()[:64] or "admin"
+        matched_label = cleaned_memo if cleaned_memo else "수동 지정"
+
+        with self._write_lock:
+            conn = self._connect(autocommit=True)
+            try:
+                with self._write_transaction(conn):
+                    exists = conn.execute(
+                        "SELECT id FROM stores_master WHERE id = ?",
+                        (store_id,),
+                    ).fetchone()
+                    if exists is None:
+                        return None
+
+                    conn.execute(
+                        """
+                        INSERT INTO manual_coordinates (
+                            store_id, latitude, longitude, memo, updated_by, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(store_id) DO UPDATE SET
+                            latitude = excluded.latitude,
+                            longitude = excluded.longitude,
+                            memo = excluded.memo,
+                            updated_by = excluded.updated_by,
+                            updated_at = excluded.updated_at
+                        """,
+                        (store_id, lat, lng, cleaned_memo, actor, ts),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE stores_master
+                           SET latitude = ?,
+                               longitude = ?,
+                               geocode_status = 'geocoded',
+                               geocode_stage = 'manual',
+                               geocode_matched_query = ?,
+                               geocode_fail_reason_code = NULL,
+                               geocode_fail_reason_detail = NULL,
+                               last_updated_at = ?
+                         WHERE id = ?
+                        """,
+                        (lat, lng, matched_label, ts, store_id),
+                    )
+                    self._resolve_latest_failure_for_store_locked(conn, store_id)
+            finally:
+                conn.close()
+        return self.get_store_detail(store_id)
+
+    def clear_manual_coordinate(
+        self,
+        store_id: str,
+        *,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict]:
+        """매장의 수동 좌표 지정을 해제한다. 수동 단계로 적용 중이던 좌표도 미확인 상태로 전환한다."""
+        ts = _now_kst_iso(now)
+        with self._write_lock:
+            conn = self._connect(autocommit=True)
+            try:
+                with self._write_transaction(conn):
+                    row = conn.execute(
+                        "SELECT id, geocode_stage FROM stores_master WHERE id = ?",
+                        (store_id,),
+                    ).fetchone()
+                    if row is None:
+                        return None
+
+                    conn.execute(
+                        "DELETE FROM manual_coordinates WHERE store_id = ?",
+                        (store_id,),
+                    )
+                    if row["geocode_stage"] == "manual":
+                        conn.execute(
+                            """
+                            UPDATE stores_master
+                               SET latitude = NULL,
+                                   longitude = NULL,
+                                   geocode_status = 'failed',
+                                   geocode_stage = 'manual_cleared',
+                                   geocode_matched_query = NULL,
+                                   geocode_fail_reason_code = 'no_result',
+                                   geocode_fail_reason_detail = '수동 지정 좌표가 해제되었습니다. 자동 재시도 또는 다음 수집에서 재변환됩니다.',
+                                   last_updated_at = ?
+                             WHERE id = ?
+                            """,
+                            (ts, store_id),
+                        )
+            finally:
+                conn.close()
+        return self.get_store_detail(store_id)
+
+    def apply_single_geocode_result(
+        self,
+        store_id: str,
+        result: GeocodeResult,
+        *,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict]:
+        """단건 지오코딩 재시도 또는 커스텀 쿼리 검색 성공 좌표를 즉시 마스터에 반영한다."""
+        if result.latitude is None or result.longitude is None:
+            return self.get_store_detail(store_id)
+        ts = _now_kst_iso(now)
+        lat = round(float(result.latitude), 6)
+        lng = round(float(result.longitude), 6)
+        stage = result.stage or "single_retry"
+        matched_query = result.matched_query
+
+        with self._write_lock:
+            conn = self._connect(autocommit=True)
+            try:
+                with self._write_transaction(conn):
+                    exists = conn.execute(
+                        "SELECT id FROM stores_master WHERE id = ?",
+                        (store_id,),
+                    ).fetchone()
+                    if exists is None:
+                        return None
+
+                    # 자동/커스텀 검색으로 명시 덮어쓰기 시 기존 수동 override 해제
+                    conn.execute(
+                        "DELETE FROM manual_coordinates WHERE store_id = ?",
+                        (store_id,),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE stores_master
+                           SET latitude = ?,
+                               longitude = ?,
+                               geocode_status = 'geocoded',
+                               geocode_stage = ?,
+                               geocode_matched_query = ?,
+                               geocode_fail_reason_code = NULL,
+                               geocode_fail_reason_detail = NULL,
+                               last_updated_at = ?
+                         WHERE id = ?
+                        """,
+                        (lat, lng, stage, matched_query, ts, store_id),
+                    )
+                    self._resolve_latest_failure_for_store_locked(conn, store_id)
+            finally:
+                conn.close()
+        return self.get_store_detail(store_id)
+
+    def get_normalized_store(self, store_id: str) -> Optional[NormalizedStore]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM stores_master WHERE id = ?",
+                (store_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return NormalizedStore(
+                id=str(row["id"]),
+                source_seq_no=int(row["source_seq_no"] or 0),
+                name=str(row["name"]),
+                category=str(row["category"]),
+                raw_category=str(row["raw_category"] or ""),
+                sigungu=str(row["sigungu"]),
+                address=str(row["address"] or ""),
+                phone=row["phone"],
+                latitude=row["latitude"],
+                longitude=row["longitude"],
+            )
+        finally:
+            conn.close()
+
+    def list_active_normalized_stores(self) -> list[NormalizedStore]:
+        """현재 active 상태의 모든 매장을 번들 즉시 재빌드용 NormalizedStore 리스트로 반환한다."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, source_seq_no, name, category, raw_category,
+                       sigungu, address, phone, latitude, longitude
+                  FROM stores_master
+                 WHERE status = 'active'
+                 ORDER BY sigungu ASC, name ASC, id ASC
+                """
+            ).fetchall()
+            return [
+                NormalizedStore(
+                    id=str(row["id"]),
+                    source_seq_no=int(row["source_seq_no"] or 0),
+                    name=str(row["name"]),
+                    category=str(row["category"]),
+                    raw_category=str(row["raw_category"] or ""),
+                    sigungu=str(row["sigungu"]),
+                    address=str(row["address"] or ""),
+                    phone=row["phone"],
+                    latitude=row["latitude"],
+                    longitude=row["longitude"],
+                )
+                for row in rows
+            ]
         finally:
             conn.close()
 

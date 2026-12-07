@@ -367,6 +367,24 @@ class SyncState:
                 self._last_geocode_cache_hits = outcome.geocode_stats.cache_hits
                 self._last_geocode_failed = outcome.geocode_stats.failed
 
+    def refresh_bundle_manifest(self, manifest: Optional[dict] = None) -> None:
+        """수동 좌표 반영 등 즉시 번들 재빌드 직후 SyncState의 번들 통계를 즉시 동기화한다."""
+        with self._lock:
+            if manifest is not None:
+                self._dataset_version = manifest.get("version")
+                self._total_count = int(manifest.get("totalCount", 0))
+                self._geocoded_count = int(manifest.get("geocodedCount", 0))
+                self._ungeocoded_count = int(
+                    manifest.get(
+                        "ungeocodedCount",
+                        max(0, self._total_count - self._geocoded_count),
+                    )
+                )
+                self._manifest_mtime_ns = self._current_manifest_mtime_ns()
+            else:
+                self._manifest_mtime_ns = None
+                self._refresh_from_disk_locked(initial=False)
+
     def mark_failed(self, error_message: str) -> None:
         with self._lock:
             self._sync_in_progress = False
@@ -629,9 +647,19 @@ def _execute_sync_locked(
                 f"불완전 번들 배포를 차단합니다."
             )
 
+        # 관리자 영구 수동 좌표 조회 (자동 수집 시 덮어쓰기 방지)
+        manual_coordinates: dict[str, tuple[float, float]] = {}
+        if history_store is not None and hasattr(history_store, "get_manual_coordinates_map"):
+            raw_manual = history_store.get_manual_coordinates_map()
+            for sid, info in raw_manual.items():
+                manual_coordinates[sid] = (float(info["latitude"]), float(info["longitude"]))
+
         # 기존 좌표를 동일 ID·동일 주소 기준으로 재활용해 불필요한 API 재호출 방지
         prev_by_id = {s.id: s for s in existing_stores}
         for s in normalized:
+            if s.id in manual_coordinates:
+                s.latitude, s.longitude = manual_coordinates[s.id]
+                continue
             prev = prev_by_id.get(s.id)
             if (
                 prev
@@ -652,7 +680,7 @@ def _execute_sync_locked(
         prev_total = len(existing_stores)
         prev_geocoded = int(existing_manifest.get("geocodedCount", 0)) if existing_manifest else 0
 
-        # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상)
+        # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상; 수동 좌표는 최우선 유지)
         _report_progress("geocoding", 0, len(merged_stores), "좌표 변환(지오코딩) 중")
         geo_sig = inspect.signature(geocoder.geocode_all)
         geo_kwargs: dict[str, object] = {}
@@ -662,6 +690,8 @@ def _execute_sync_locked(
             )
         if "prune_stale" in geo_sig.parameters:
             geo_kwargs["prune_stale"] = max_pages is None
+        if "manual_coordinates" in geo_sig.parameters and manual_coordinates:
+            geo_kwargs["manual_coordinates"] = manual_coordinates
         geocode_stats = geocoder.geocode_all(merged_stores, **geo_kwargs)  # type: ignore[arg-type]
 
         # 실제 지오코더 활성 상태에서 대규모 수집 전건(100건 이상)의 좌표 변환이 0건이면 잘못된 번들 배포 차단

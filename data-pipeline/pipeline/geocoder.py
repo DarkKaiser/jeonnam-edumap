@@ -1992,6 +1992,164 @@ class StoreGeocoder:
             api_calls,
         )
 
+    def geocode_custom_query(
+        self,
+        store: NormalizedStore,
+        query: str,
+    ) -> tuple[GeocodeResult, int]:
+        """관리자가 입력한 커스텀 주소/상호 쿼리로 단건 좌표를 조회한다. (결과, API 호출 횟수) 반환."""
+        cleaned = re.sub(r"\s+", " ", (query or "").strip())
+        if not cleaned:
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="empty_address",
+                    fail_reason_code=FAIL_REASON_EMPTY_ADDRESS,
+                    fail_reason_detail="검색할 주소 또는 상호를 입력해 주세요.",
+                ),
+                0,
+            )
+        if isinstance(self.client, NoOpGeocoderClient):
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="noop",
+                    fail_reason_code=FAIL_REASON_NOOP_GEOCODER,
+                    fail_reason_detail="지오코딩 공급자가 비활성화(none) 또는 API 키 미설정 상태입니다.",
+                ),
+                0,
+            )
+
+        api_calls = 0
+        attempted_queries: list[str] = []
+        out_of_bounds_sample: Optional[tuple[str, str, float, float]] = None
+        outside_region = (
+            extract_outside_region(cleaned)
+            if store.sigungu == "전남 외"
+            else None
+        )
+        expected_sido: Optional[str] = (
+            outside_region[0]
+            if outside_region
+            else ("전남" if store.sigungu != "전남 외" else None)
+        )
+        expected_sigungu: Optional[str] = (
+            outside_region[1] if outside_region else store.sigungu
+        )
+
+        # 1단계: 커스텀 주소 검색
+        self._check_cancelled()
+        attempted_queries.append(f"custom_address:{cleaned}")
+        api_calls += 1
+        try:
+            if self._address_accepts_sigungu and self._address_accepts_sido:
+                coords = self.client.geocode_address(
+                    cleaned,
+                    expected_sigungu=expected_sigungu,
+                    expected_sido=expected_sido,
+                )
+            elif self._address_accepts_sigungu:
+                coords = self.client.geocode_address(cleaned, expected_sigungu=store.sigungu)
+            else:
+                coords = self.client.geocode_address(cleaned)
+        except GeocoderTransientError as exc:
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="transient_error",
+                    fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+                    fail_reason_detail=f"지오코딩 API 일시 오류: {exc}",
+                    attempted_queries=tuple(attempted_queries),
+                ),
+                api_calls,
+            )
+        if coords:
+            if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                return (
+                    GeocodeResult(
+                        latitude=round(coords[0], 6),
+                        longitude=round(coords[1], 6),
+                        matched_query=cleaned,
+                        stage="custom_query",
+                        attempted_queries=tuple(attempted_queries),
+                    ),
+                    api_calls,
+                )
+            out_of_bounds_sample = ("custom_address", cleaned, coords[0], coords[1])
+
+        # 2단계: 키워드 검색 지원 시 커스텀 키워드 검색
+        if self._supports_keyword:
+            self._check_cancelled()
+            attempted_queries.append(f"custom_keyword:{cleaned}")
+            api_calls += 1
+            try:
+                kw_kwargs: dict[str, object] = {}
+                if self._keyword_accepts_sigungu:
+                    kw_kwargs["expected_sigungu"] = (
+                        expected_sigungu if self._keyword_accepts_sido else store.sigungu
+                    )
+                if self._keyword_accepts_sido:
+                    kw_kwargs["expected_sido"] = expected_sido
+                coords = self.client.geocode_keyword(cleaned, **kw_kwargs)  # type: ignore[arg-type]
+            except GeocoderTransientError as exc:
+                return (
+                    GeocodeResult(
+                        latitude=None,
+                        longitude=None,
+                        stage="transient_error",
+                        fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+                        fail_reason_detail=f"지오코딩 API 일시 오류: {exc}",
+                        attempted_queries=tuple(attempted_queries),
+                    ),
+                    api_calls,
+                )
+            if coords:
+                if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                    return (
+                        GeocodeResult(
+                            latitude=round(coords[0], 6),
+                            longitude=round(coords[1], 6),
+                            matched_query=cleaned,
+                            stage="custom_query",
+                            attempted_queries=tuple(attempted_queries),
+                        ),
+                        api_calls,
+                    )
+                if out_of_bounds_sample is None:
+                    out_of_bounds_sample = ("custom_keyword", cleaned, coords[0], coords[1])
+
+        if out_of_bounds_sample is not None:
+            ob_stage, ob_query, ob_lat, ob_lng = out_of_bounds_sample
+            return (
+                GeocodeResult(
+                    latitude=None,
+                    longitude=None,
+                    stage="out_of_bounds",
+                    fail_reason_code=FAIL_REASON_OUT_OF_BOUNDS,
+                    fail_reason_detail=(
+                        f"반환 좌표({ob_lat:.5f}, {ob_lng:.5f})가 '{store.sigungu}' 유효 범위를 벗어남 "
+                        f"({ob_stage}: {ob_query})"
+                    ),
+                    attempted_queries=tuple(attempted_queries),
+                ),
+                api_calls,
+            )
+
+        return (
+            GeocodeResult(
+                latitude=None,
+                longitude=None,
+                stage="failed",
+                fail_reason_code=FAIL_REASON_NO_RESULT,
+                fail_reason_detail=f"커스텀 쿼리('{cleaned}') 검색 결과가 없습니다.",
+                attempted_queries=tuple(attempted_queries),
+            ),
+            api_calls,
+        )
+
     @staticmethod
     def _build_failure_record(
         store: NormalizedStore,
@@ -2036,6 +2194,7 @@ class StoreGeocoder:
         *,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         prune_stale: bool = True,
+        manual_coordinates: Optional[dict[str, tuple[float, float]]] = None,
     ) -> GeocodeStats:
         """전체 가맹점 목록을 지오코딩하고 100건마다 캐시를 원자적으로 저장한다."""
         cache_hits = 0
@@ -2049,6 +2208,7 @@ class StoreGeocoder:
         completed_all = False
         total_stores = len(stores)
         processed_count = 0
+        manual_map = manual_coordinates or {}
         if progress_callback is not None:
             progress_callback(0, total_stores)
         # 동일 주소(같은 건물·상가) 다수 매장의 중복 주소 API 호출을 줄이기 위한 세션 내 주소 캐시
@@ -2087,6 +2247,27 @@ class StoreGeocoder:
                 self._check_cancelled()
                 key = self._cache_key(store)
                 addr_key = (store.sigungu, (store.address or "").strip())
+
+                # 0. 관리자가 영구 지정한 수동 좌표는 캐시·기존 번들·API보다 최우선 적용(자동 수집 덮어쓰기 방지)
+                manual_pair = manual_map.get(store.id)
+                if manual_pair is not None:
+                    m_lat = round(float(manual_pair[0]), 6)
+                    m_lng = round(float(manual_pair[1]), 6)
+                    store.latitude = m_lat
+                    store.longitude = m_lng
+                    cache_hits += 1
+                    succeeded += 1
+                    store_results[store.id] = GeocodeResult(
+                        latitude=m_lat,
+                        longitude=m_lng,
+                        matched_query="수동 지정",
+                        stage="manual",
+                    )
+                    processed_count += 1
+                    if progress_callback is not None and (processed_count % 50 == 0 or processed_count == total_stores):
+                        progress_callback(processed_count, total_stores)
+                    continue
+
                 # 이미 유효한 좌표를 가진 레코드는 유지 (예: 전체 재동기화 시 기존 유효 좌표 재활용)
                 if (
                     store.latitude is not None

@@ -27,6 +27,9 @@
       <button id="btn-trigger-sync" class="btn btn-primary" type="button">
         지금 즉시 수집 실행
       </button>
+      <button id="btn-test-notify" class="btn btn-secondary" type="button" title="텔레그램(notify-server) 테스트 알림 발송">
+        알림 테스트
+      </button>
       <button id="btn-refresh-all" class="btn btn-ghost" type="button" title="데이터 새로고침">
         새로고침
       </button>
@@ -41,6 +44,21 @@
   <main class="container">
     <!-- 상단 알림 토스트 -->
     <div id="toast-banner" class="toast hidden" role="status"></div>
+
+    <!-- 수집 진행 중 전용 프로그레스 배너 -->
+    <section id="sync-progress-banner" class="sync-banner hidden" aria-live="polite">
+      <div class="sync-banner-top">
+        <div class="sync-banner-left">
+          <span class="sync-banner-dot" aria-hidden="true"></span>
+          <strong id="sync-progress-title">데이터 수집 진행 중</strong>
+          <span class="sync-banner-detail" id="sync-progress-detail">단계 정보를 확인하는 중...</span>
+        </div>
+        <div class="sync-banner-count" id="sync-progress-count">진행 중</div>
+      </div>
+      <div class="sync-banner-bar">
+        <div class="sync-banner-fill indeterminate" id="sync-progress-fill"></div>
+      </div>
+    </section>
 
     <!-- 공통 상단 KPI 상태 바 -->
     <section class="kpi-grid" aria-label="서버 상태 요약">
@@ -72,6 +90,28 @@
         <div class="kpi-sub" id="kpi-geo-sub">전체 0건 중 성공 0 · 실패 0</div>
         <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 수집 이력 없음</div>
       </article>
+    </section>
+
+    <!-- 시·군별 / 업종별 분포 요약 (접이식, 클릭 시 전체 사용처 필터 점프) -->
+    <section class="panel-card dist-card" id="distribution-section" aria-label="사용처 분포 요약">
+      <div class="dist-header">
+        <div class="dist-header-left">
+          <h2 class="dist-title">사용처 분포 현황</h2>
+          <span class="muted-count" id="dist-summary-meta">활성 사용처 기준 · 항목 클릭 시 해당 필터로 이동</span>
+        </div>
+        <div class="dist-header-actions">
+          <div class="segmented" id="dist-mode-switch">
+            <button type="button" class="seg-btn active" data-dist-mode="sigungu">시·군별</button>
+            <button type="button" class="seg-btn" data-dist-mode="category">업종별</button>
+          </div>
+          <button id="btn-toggle-distribution" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">
+            펼치기 ▾
+          </button>
+        </div>
+      </div>
+      <div id="distribution-body" class="dist-body hidden">
+        <div id="distribution-grid" class="dist-grid"></div>
+      </div>
     </section>
 
     <!-- 메인 탭 네비게이션 -->
@@ -168,6 +208,11 @@
             <h2>누적 전체 사용처 (삭제 포함)</h2>
             <div class="panel-subtitle" id="stores-total-label">총 0건</div>
           </div>
+          <div class="panel-header-actions">
+            <button id="btn-export-stores-csv" class="btn btn-secondary btn-sm" type="button">
+              CSV 다운로드
+            </button>
+          </div>
         </div>
 
         <div class="toolbar wrap">
@@ -191,11 +236,18 @@
           <select id="stores-filter-geocode" class="select">
             <option value="">지오코딩: 전체</option>
             <option value="geocoded">변환성공</option>
+            <option value="manual">└ 수동 지정</option>
             <option value="ungeocoded">변환실패</option>
             <option value="failed">└ 주소·범위 실패</option>
             <option value="online_url">└ 온라인 URL</option>
             <option value="transient_error">└ 일시 오류</option>
             <option value="noop">└ 미사용(none)</option>
+          </select>
+          <select id="stores-sort" class="select" aria-label="정렬 기준">
+            <option value="recent" selected>정렬: 최근 변동순</option>
+            <option value="updated">정렬: 최근 수정순</option>
+            <option value="first_seen">정렬: 최초 등록순</option>
+            <option value="name">정렬: 상호 가나다순</option>
           </select>
           <button id="stores-filter-reset" class="btn btn-ghost" type="button">초기화</button>
           <div class="toolbar-page-size">
@@ -316,7 +368,14 @@
               <h2 id="selected-log-title">로그 파일을 선택하세요</h2>
               <div class="panel-subtitle" id="selected-log-meta"></div>
             </div>
-            <div class="log-actions">
+            <div class="log-actions panel-header-actions">
+              <button id="btn-log-follow" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" title="3초마다 로그를 자동으로 새로고침합니다">
+                <span class="follow-dot" aria-hidden="true"></span>
+                실시간 추적
+              </button>
+              <button id="btn-copy-log" class="btn btn-ghost btn-sm" type="button" disabled>
+                복사
+              </button>
               <button id="btn-download-log" class="btn btn-secondary btn-sm" type="button" disabled>
                 다운로드
               </button>
@@ -324,6 +383,11 @@
           </div>
 
           <div class="toolbar wrap">
+            <div class="segmented" id="log-level-filter" aria-label="로그 레벨 필터">
+              <button type="button" class="seg-btn active" data-level="all">전체</button>
+              <button type="button" class="seg-btn" data-level="warn">WARN+</button>
+              <button type="button" class="seg-btn" data-level="error">ERROR</button>
+            </div>
             <select id="log-lines-select" class="select">
               <option value="100">최근 100줄</option>
               <option value="200" selected>최근 200줄</option>
