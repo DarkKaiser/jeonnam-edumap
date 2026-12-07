@@ -18,7 +18,11 @@ from typing import Callable, Iterable, Optional
 
 import requests
 
-from pipeline.normalizer import OFFICIAL_METRO_PREFIX, NormalizedStore
+from pipeline.normalizer import (
+    OFFICIAL_METRO_PREFIX,
+    NormalizedStore,
+    _strip_metro_prefixes,
+)
 
 _KST = timezone(timedelta(hours=9))
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -591,12 +595,13 @@ def extract_outside_region(address: str) -> Optional[tuple[str, Optional[str]]]:
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
     if not cleaned:
         return None
-    if cleaned.startswith(OFFICIAL_METRO_PREFIX):
-        rest = cleaned[len(OFFICIAL_METRO_PREFIX) :].strip()
-        gu_match = _GWANGJU_5GU_RE.match(rest)
+    stripped = _strip_metro_prefixes(cleaned)
+    if stripped != cleaned:
+        gu_match = _GWANGJU_5GU_RE.match(stripped)
         if gu_match:
             return ("광주", gu_match.group(1))
-        return None
+        # '전남광주통합특별시 광주광역시 북구 ...' / '전남광주통합특별시 서울특별시 ...' 혼합 오기입 주소 지원
+        cleaned = stripped
     for pattern, sido_short in _OUTSIDE_SIDO_RULES:
         m = pattern.match(cleaned)
         if m:
@@ -649,14 +654,18 @@ def build_fallback_address_queries(
     # 1차: 정규화된 공식 주소 (전남광주통합특별시 ...)
     _add("stage1_official", cleaned)
 
-    # 2차: 구 광역 접두사 변환 (광주 5개 구는 '광주광역시', 전남 시·군은 '전라남도')
+    # 2차: 구 광역 접두사 변환 (광주 5개 구는 '광주광역시', 타 광역시·도 혼합 오기입은 접두사 제거, 전남 시·군은 '전라남도')
     is_gwangju_5gu_metro = False
-    if cleaned.startswith(OFFICIAL_METRO_PREFIX):
-        after_metro = cleaned[len(OFFICIAL_METRO_PREFIX) :].strip()
+    is_mixed_outside_metro = False
+    after_metro = _strip_metro_prefixes(cleaned)
+    if after_metro != cleaned:
         if _GWANGJU_5GU_RE.match(after_metro):
             is_gwangju_5gu_metro = True
             _add("stage2_legacy_prefix", f"광주광역시 {after_metro}")
-        else:
+        elif any(pattern.match(after_metro) for pattern, _ in _OUTSIDE_SIDO_RULES):
+            is_mixed_outside_metro = True
+            _add("stage2_legacy_prefix", after_metro)
+        elif cleaned.startswith(OFFICIAL_METRO_PREFIX):
             legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
             _add("stage2_legacy_prefix", legacy)
 
@@ -665,12 +674,18 @@ def build_fallback_address_queries(
     stripped = stripped.split(",", 1)[0]
     stripped = _TONG_BAN_RE.sub("", stripped)
     stripped = _FLOOR_UNIT_RE.sub("", stripped).strip()
-    if stripped.startswith(OFFICIAL_METRO_PREFIX):
-        after_stripped = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
+    after_stripped = _strip_metro_prefixes(stripped)
+    if after_stripped != stripped:
         if is_gwangju_5gu_metro or _GWANGJU_5GU_RE.match(after_stripped):
             stripped_no_metro = f"광주광역시 {after_stripped}"
-        else:
+        elif is_mixed_outside_metro or any(
+            pattern.match(after_stripped) for pattern, _ in _OUTSIDE_SIDO_RULES
+        ):
             stripped_no_metro = after_stripped
+        elif stripped.startswith(OFFICIAL_METRO_PREFIX):
+            stripped_no_metro = after_stripped
+        else:
+            stripped_no_metro = stripped
     else:
         stripped_no_metro = stripped
     stripped_no_metro = _apply_known_address_typos(stripped_no_metro, extra_typos=extra_typos)
@@ -1612,6 +1627,7 @@ class StoreGeocoder:
         retry_failed_cache: bool = False,
         failed_cache_retry_days: int = 0,
         max_consecutive_transient_errors: int = 10,
+        max_total_transient_errors: int = 50,
         address_typos_path: Optional[Path] = None,
         stop_event: Optional[threading.Event] = None,
     ) -> None:
@@ -1623,6 +1639,7 @@ class StoreGeocoder:
         self.retry_failed_cache = retry_failed_cache
         self.failed_cache_retry_days = max(0, int(failed_cache_retry_days))
         self.max_consecutive_transient_errors = max(0, int(max_consecutive_transient_errors))
+        self.max_total_transient_errors = max(0, int(max_total_transient_errors))
         self.stop_event = stop_event
         if stop_event is not None and hasattr(client, "stop_event") and getattr(client, "stop_event") is None:
             setattr(client, "stop_event", stop_event)
@@ -1981,6 +1998,7 @@ class StoreGeocoder:
         store_results: dict[str, GeocodeResult] = {}
         processed_since_checkpoint = 0
         consecutive_transient_errors = 0
+        total_transient_errors = 0
         completed_all = False
         total_stores = len(stores)
         processed_count = 0
@@ -2003,6 +2021,19 @@ class StoreGeocoder:
                 and is_valid_coordinate(cached.latitude, cached.longitude, store.sigungu)
             ):
                 address_stage_cache[addr_key] = cached
+            elif (
+                store.latitude is not None
+                and store.longitude is not None
+                and is_valid_coordinate(store.latitude, store.longitude, store.sigungu)
+                and cached is not None
+                and cached.stage in _ADDRESS_ONLY_STAGES
+            ):
+                address_stage_cache[addr_key] = GeocodeResult(
+                    latitude=store.latitude,
+                    longitude=store.longitude,
+                    matched_query=cached.matched_query,
+                    stage=cached.stage,
+                )
 
         try:
             for store in stores:
@@ -2043,7 +2074,18 @@ class StoreGeocoder:
                     continue
 
                 cached = self.cache.get(key)
-                if cached is not None and self._should_use_cached_entry(key, cached, store.sigungu):
+                # 1. 유효 좌표 성공 캐시 또는 비위치 고정(online_url/empty_address) 캐시는 최우선 재활용
+                if (
+                    cached is not None
+                    and (
+                        (
+                            cached.latitude is not None
+                            and cached.longitude is not None
+                            and is_valid_coordinate(cached.latitude, cached.longitude, store.sigungu)
+                        )
+                        or cached.stage in ("online_url", "empty_address")
+                    )
+                ):
                     cache_hits += 1
                     store.latitude = cached.latitude
                     store.longitude = cached.longitude
@@ -2069,7 +2111,7 @@ class StoreGeocoder:
                         progress_callback(processed_count, total_stores)
                     continue
 
-                # 같은 배치 내 동일 주소의 주소 검색 성공 결과가 있으면 API 재호출 없이 즉시 재활용
+                # 2. 같은 배치 내 동일 주소의 주소 검색 성공 결과가 있으면 실패 캐시 쿨다운보다 우선 재활용해 즉시 복구
                 addr_cached = address_stage_cache.get(addr_key) if addr_key[1] else None
                 if addr_cached is not None and addr_cached.latitude is not None and addr_cached.longitude is not None:
                     cache_hits += 1
@@ -2082,6 +2124,27 @@ class StoreGeocoder:
                     if processed_since_checkpoint >= self.checkpoint_every:
                         self.cache.save()
                         processed_since_checkpoint = 0
+                    processed_count += 1
+                    if progress_callback is not None and (processed_count % 50 == 0 or processed_count == total_stores):
+                        progress_callback(processed_count, total_stores)
+                    continue
+
+                # 3. 동일 건물 주소 캐시에도 없으면 실패 캐시 쿨다운 정책에 따라 실패 재사용 여부 결정
+                if cached is not None and self._should_use_cached_entry(key, cached, store.sigungu):
+                    cache_hits += 1
+                    store.latitude = None
+                    store.longitude = None
+                    fail_rec = self._build_failure_record(store, cached)
+                    failed_records.append(fail_rec)
+                    store_results[store.id] = GeocodeResult(
+                        latitude=None,
+                        longitude=None,
+                        matched_query=cached.matched_query,
+                        stage=cached.stage,
+                        fail_reason_code=fail_rec.reason_code,
+                        fail_reason_detail=fail_rec.reason_detail,
+                        attempted_queries=fail_rec.attempted_queries,
+                    )
                     processed_count += 1
                     if progress_callback is not None and (processed_count % 50 == 0 or processed_count == total_stores):
                         progress_callback(processed_count, total_stores)
@@ -2106,6 +2169,7 @@ class StoreGeocoder:
 
                 if result.stage == "transient_error":
                     consecutive_transient_errors += 1
+                    total_transient_errors += 1
                     failed_records.append(self._build_failure_record(store, result))
                     if (
                         self.max_consecutive_transient_errors > 0
@@ -2117,6 +2181,18 @@ class StoreGeocoder:
                         )
                         raise GeocoderTransientError(
                             f"지오코딩 API 연속 일시 오류({consecutive_transient_errors}회)로 "
+                            f"수집을 조기 중단합니다: {result.fail_reason_detail}"
+                        )
+                    if (
+                        self.max_total_transient_errors > 0
+                        and total_transient_errors >= self.max_total_transient_errors
+                    ):
+                        logger.error(
+                            "지오코딩 API 누적 일시 오류 %d회 도달로 회로 차단기(Circuit Breaker)를 작동합니다.",
+                            total_transient_errors,
+                        )
+                        raise GeocoderTransientError(
+                            f"지오코딩 API 누적 일시 오류({total_transient_errors}회)로 "
                             f"수집을 조기 중단합니다: {result.fail_reason_detail}"
                         )
                 else:

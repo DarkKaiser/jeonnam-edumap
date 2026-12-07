@@ -175,6 +175,132 @@ def _sanitize_csv_cell(value: object) -> object:
     return value
 
 
+_GEOCODE_FAILURES_CSV_HEADER = [
+    "runId",
+    "storeId",
+    "sourceSeqNo",
+    "sigungu",
+    "name",
+    "category",
+    "address",
+    "reasonCode",
+    "reasonLabel",
+    "reasonDetail",
+    "attemptedQueries",
+    "occurredAt",
+]
+
+
+def _encode_geocode_failures_csv_header() -> bytes:
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    csv.writer(buf).writerow(_GEOCODE_FAILURES_CSV_HEADER)
+    return buf.getvalue().encode("utf-8")
+
+
+class _GeocodeFailuresCsvStream(Iterator[bytes]):
+    """단일 WAL 읽기 스냅샷을 유지하며 미시작·중단 시에도 커넥션 누수를 차단하는 CSV 청크 이터레이터."""
+
+    def __init__(
+        self,
+        *,
+        conn: Optional[sqlite3.Connection],
+        cursor: Optional[sqlite3.Cursor],
+        target_run_id: Optional[int],
+        chunk_rows: int,
+    ) -> None:
+        self._conn = conn
+        self._cursor = cursor
+        self._target_run_id = target_run_id
+        self._chunk_rows = chunk_rows
+        self._header_sent = False
+        self._closed = False
+
+    def __iter__(self) -> "_GeocodeFailuresCsvStream":
+        return self
+
+    def __next__(self) -> bytes:
+        if self._closed:
+            raise StopIteration
+        if not self._header_sent:
+            self._header_sent = True
+            if self._cursor is None:
+                self.close()
+            return _encode_geocode_failures_csv_header()
+
+        if self._cursor is None:
+            self.close()
+            raise StopIteration
+
+        try:
+            rows = self._cursor.fetchmany(self._chunk_rows)
+            if not rows:
+                self.close()
+                raise StopIteration
+
+            chunk_buf = io.StringIO()
+            chunk_writer = csv.writer(chunk_buf)
+            for r in rows:
+                try:
+                    attempted = json.loads(r["attempted_queries"] or "[]")
+                except json.JSONDecodeError:
+                    attempted = []
+                rcode = r["reason_code"]
+                chunk_writer.writerow(
+                    [
+                        self._target_run_id,
+                        _sanitize_csv_cell(r["store_id"]),
+                        r["source_seq_no"],
+                        _sanitize_csv_cell(r["sigungu"]),
+                        _sanitize_csv_cell(r["name"]),
+                        _sanitize_csv_cell(_category_display_name(r["category"])),
+                        _sanitize_csv_cell(r["address"]),
+                        _sanitize_csv_cell(rcode),
+                        _sanitize_csv_cell(FAIL_REASON_LABELS.get(rcode, rcode)),
+                        _sanitize_csv_cell(r["reason_detail"]),
+                        _sanitize_csv_cell(" | ".join(str(x) for x in attempted)),
+                        r["occurred_at"],
+                    ]
+                )
+            return chunk_buf.getvalue().encode("utf-8")
+        except StopIteration:
+            raise
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        cur, self._cursor = self._cursor, None
+        conn, self._conn = self._conn, None
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "_GeocodeFailuresCsvStream":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+
 class HistoryStore:
     """수집 회차, 누적 사용처 마스터(삭제 포함), 지오코딩 실패 이력을 관리하는 SQLite 저장소."""
 
@@ -877,6 +1003,9 @@ class HistoryStore:
                         for removed in removed_by_id.values():
                             prev_removed = existing_rows.get(removed.id)
                             if prev_removed is not None:
+                                # 번들/DB 불일치 시 이미 삭제된 매장의 deleted_at 덮어쓰기 및 중복 removed 이력 차단
+                                if prev_removed["status"] == "deleted":
+                                    continue
                                 geo_status = str(prev_removed["geocode_status"])
                                 geo_stage = prev_removed["geocode_stage"]
                                 geo_fail_code = prev_removed["geocode_fail_reason_code"]
@@ -1014,7 +1143,7 @@ class HistoryStore:
                                 ),
                             )
 
-                    # 지오코딩 실패 상세 기록 (no_change 회차에서 직전 완료 회차와 실패 집합이 100% 동일하면 참조 포인터로 중복 INSERT 방지)
+                    # 지오코딩 실패 상세 기록 (직전 완료 회차와 실패 집합이 100% 동일하면 changed 여부와 무관하게 참조 포인터로 중복 INSERT 방지)
                     failure_rows = [
                         (
                             run_id,
@@ -1033,46 +1162,45 @@ class HistoryStore:
                     ]
                     if failure_rows:
                         reused_ref_id: Optional[int] = None
-                        if not changed:
-                            prev_completed = conn.execute(
+                        prev_completed = conn.execute(
+                            """
+                            SELECT id, failure_ref_run_id, failures_pruned
+                              FROM sync_runs
+                             WHERE id < ?
+                               AND status IN ('success', 'no_change')
+                             ORDER BY id DESC
+                             LIMIT 1
+                            """,
+                            (run_id,),
+                        ).fetchone()
+                        if prev_completed is not None and not prev_completed["failures_pruned"]:
+                            prev_source_id = (
+                                int(prev_completed["failure_ref_run_id"])
+                                if prev_completed["failure_ref_run_id"] is not None
+                                else int(prev_completed["id"])
+                            )
+                            prev_failure_rows = conn.execute(
                                 """
-                                SELECT id, failure_ref_run_id, failures_pruned
-                                  FROM sync_runs
-                                 WHERE id < ?
-                                   AND status IN ('success', 'no_change')
-                                 ORDER BY id DESC
-                                 LIMIT 1
+                                SELECT store_id, reason_code, reason_detail, attempted_queries
+                                  FROM geocode_failures
+                                 WHERE run_id = ?
                                 """,
-                                (run_id,),
-                            ).fetchone()
-                            if prev_completed is not None and not prev_completed["failures_pruned"]:
-                                prev_source_id = (
-                                    int(prev_completed["failure_ref_run_id"])
-                                    if prev_completed["failure_ref_run_id"] is not None
-                                    else int(prev_completed["id"])
+                                (prev_source_id,),
+                            ).fetchall()
+                            cur_sig = self._failure_records_signature(
+                                (r[1], r[7], r[8], r[9]) for r in failure_rows
+                            )
+                            prev_sig = self._failure_records_signature(
+                                (
+                                    str(r["store_id"]),
+                                    str(r["reason_code"]),
+                                    str(r["reason_detail"]),
+                                    str(r["attempted_queries"]),
                                 )
-                                prev_failure_rows = conn.execute(
-                                    """
-                                    SELECT store_id, reason_code, reason_detail, attempted_queries
-                                      FROM geocode_failures
-                                     WHERE run_id = ?
-                                    """,
-                                    (prev_source_id,),
-                                ).fetchall()
-                                cur_sig = self._failure_records_signature(
-                                    (r[1], r[7], r[8], r[9]) for r in failure_rows
-                                )
-                                prev_sig = self._failure_records_signature(
-                                    (
-                                        str(r["store_id"]),
-                                        str(r["reason_code"]),
-                                        str(r["reason_detail"]),
-                                        str(r["attempted_queries"]),
-                                    )
-                                    for r in prev_failure_rows
-                                )
-                                if prev_failure_rows and cur_sig == prev_sig:
-                                    reused_ref_id = prev_source_id
+                                for r in prev_failure_rows
+                            )
+                            if prev_failure_rows and cur_sig == prev_sig:
+                                reused_ref_id = prev_source_id
 
                         if reused_ref_id is not None:
                             conn.execute(
@@ -1572,16 +1700,51 @@ class HistoryStore:
 
                 latest_failure = None
                 if row["geocode_status"] != "geocoded":
-                    latest_failure_row = conn.execute(
+                    latest_failure_row = None
+                    effective_fail_run_id: Optional[int] = None
+                    # failure_ref_run_id 참조 공유 시 최신 완료 회차 기준 runId로 정확히 매핑
+                    latest_completed_run = conn.execute(
                         """
-                        SELECT *
-                          FROM geocode_failures
-                         WHERE store_id = ?
-                         ORDER BY run_id DESC, id DESC
+                        SELECT id, failure_ref_run_id, failures_pruned
+                          FROM sync_runs
+                         WHERE status IN ('success', 'no_change')
+                         ORDER BY id DESC
                          LIMIT 1
-                        """,
-                        (store_id,),
+                        """
                     ).fetchone()
+                    if latest_completed_run is not None and not latest_completed_run["failures_pruned"]:
+                        latest_fail_source_id = (
+                            int(latest_completed_run["failure_ref_run_id"])
+                            if latest_completed_run["failure_ref_run_id"] is not None
+                            else int(latest_completed_run["id"])
+                        )
+                        latest_failure_row = conn.execute(
+                            """
+                            SELECT *
+                              FROM geocode_failures
+                             WHERE run_id = ?
+                               AND store_id = ?
+                             ORDER BY id DESC
+                             LIMIT 1
+                            """,
+                            (latest_fail_source_id, store_id),
+                        ).fetchone()
+                        if latest_failure_row is not None:
+                            effective_fail_run_id = int(latest_completed_run["id"])
+
+                    if latest_failure_row is None:
+                        latest_failure_row = conn.execute(
+                            """
+                            SELECT *
+                              FROM geocode_failures
+                             WHERE store_id = ?
+                             ORDER BY run_id DESC, id DESC
+                             LIMIT 1
+                            """,
+                            (store_id,),
+                        ).fetchone()
+                        if latest_failure_row is not None:
+                            effective_fail_run_id = int(latest_failure_row["run_id"])
 
                     if latest_failure_row is not None:
                         try:
@@ -1590,7 +1753,7 @@ class HistoryStore:
                             attempted = []
                         rcode = latest_failure_row["reason_code"]
                         latest_failure = {
-                            "runId": latest_failure_row["run_id"],
+                            "runId": effective_fail_run_id,
                             "reasonCode": rcode,
                             "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
                             "reasonDetail": latest_failure_row["reason_detail"],
@@ -1797,138 +1960,111 @@ class HistoryStore:
         sigungu: Optional[str] = None,
         q: Optional[str] = None,
         batch_size: int = 500,
-    ) -> tuple[Optional[int], Iterator[bytes]]:
-        """지오코딩 실패 목록을 커서 청크 단위(UTF-8 BOM)로 스트리밍 생성한다."""
+    ) -> tuple[Optional[int], _GeocodeFailuresCsvStream]:
+        """지오코딩 실패 목록을 단일 WAL 스냅샷 커서 청크 단위(UTF-8 BOM)로 스트리밍 생성한다."""
         chunk_rows = max(50, int(batch_size))
         conn = self._connect(autocommit=True)
         try:
+            # 메타 조회(sync_runs)와 데이터 커서(geocode_failures)를 동일 WAL 읽기 트랜잭션으로 고정해 TOCTOU 차단
+            conn.execute("BEGIN DEFERRED")
             target_run_id = self._resolve_failure_run_id(conn, run_id)
             if target_run_id is None:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
                 conn.close()
-
-                def _empty_header() -> Iterator[bytes]:
-                    buf = io.StringIO()
-                    buf.write("\ufeff")
-                    csv.writer(buf).writerow(
-                        [
-                            "runId",
-                            "storeId",
-                            "sourceSeqNo",
-                            "sigungu",
-                            "name",
-                            "category",
-                            "address",
-                            "reasonCode",
-                            "reasonLabel",
-                            "reasonDetail",
-                            "attemptedQueries",
-                            "occurredAt",
-                        ]
-                    )
-                    yield buf.getvalue().encode("utf-8")
-
-                return None, _empty_header()
+                return None, _GeocodeFailuresCsvStream(
+                    conn=None,
+                    cursor=None,
+                    target_run_id=None,
+                    chunk_rows=chunk_rows,
+                )
 
             run_row = conn.execute(
                 "SELECT * FROM sync_runs WHERE id = ?",
                 (target_run_id,),
             ).fetchone()
             pruned = bool(run_row is not None and run_row["failures_pruned"])
+            if pruned:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+                conn.close()
+                return target_run_id, _GeocodeFailuresCsvStream(
+                    conn=None,
+                    cursor=None,
+                    target_run_id=target_run_id,
+                    chunk_rows=chunk_rows,
+                )
+
             source_run_id = (
                 int(run_row["failure_ref_run_id"])
                 if run_row is not None and run_row["failure_ref_run_id"] is not None
                 else target_run_id
             )
+            where_clauses = ["run_id = ?"]
+            params: list = [source_run_id]
+            if reason_code and reason_code.strip():
+                where_clauses.append("reason_code = ?")
+                params.append(reason_code.strip())
+            if sigungu and sigungu.strip():
+                where_clauses.append("sigungu = ?")
+                params.append(sigungu.strip())
+            keyword = (q or "").strip()
+            if keyword:
+                like = f"%{_escape_like(keyword)}%"
+                where_clauses.append(
+                    "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
+                )
+                params.extend([like, like, like, like, like])
+
+            where_sql = " AND ".join(where_clauses)
+            cursor = conn.execute(
+                f"""
+                SELECT store_id, source_seq_no, sigungu, name, category, address,
+                       reason_code, reason_detail, attempted_queries, occurred_at
+                  FROM geocode_failures
+                 WHERE {where_sql}
+                 ORDER BY reason_code ASC, sigungu ASC, name ASC
+                """,
+                params,
+            )
+            stream = _GeocodeFailuresCsvStream(
+                conn=conn,
+                cursor=cursor,
+                target_run_id=target_run_id,
+                chunk_rows=chunk_rows,
+            )
+            return target_run_id, stream
         except Exception:
+            try:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                pass
             conn.close()
             raise
 
-        def _stream() -> Iterator[bytes]:
-            try:
-                buf = io.StringIO()
-                buf.write("\ufeff")
-                writer = csv.writer(buf)
-                writer.writerow(
-                    [
-                        "runId",
-                        "storeId",
-                        "sourceSeqNo",
-                        "sigungu",
-                        "name",
-                        "category",
-                        "address",
-                        "reasonCode",
-                        "reasonLabel",
-                        "reasonDetail",
-                        "attemptedQueries",
-                        "occurredAt",
-                    ]
-                )
-                yield buf.getvalue().encode("utf-8")
-                if pruned:
-                    return
-
-                where_clauses = ["run_id = ?"]
-                params: list = [source_run_id]
-                if reason_code and reason_code.strip():
-                    where_clauses.append("reason_code = ?")
-                    params.append(reason_code.strip())
-                if sigungu and sigungu.strip():
-                    where_clauses.append("sigungu = ?")
-                    params.append(sigungu.strip())
-                keyword = (q or "").strip()
-                if keyword:
-                    like = f"%{_escape_like(keyword)}%"
-                    where_clauses.append(
-                        "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
-                    )
-                    params.extend([like, like, like, like, like])
-
-                where_sql = " AND ".join(where_clauses)
-                with self._read_transaction(conn):
-                    cur = conn.execute(
-                        f"""
-                        SELECT store_id, source_seq_no, sigungu, name, category, address,
-                               reason_code, reason_detail, attempted_queries, occurred_at
-                          FROM geocode_failures
-                         WHERE {where_sql}
-                         ORDER BY reason_code ASC, sigungu ASC, name ASC
-                        """,
-                        params,
-                    )
-                    while True:
-                        rows = cur.fetchmany(chunk_rows)
-                        if not rows:
-                            break
-                        chunk_buf = io.StringIO()
-                        chunk_writer = csv.writer(chunk_buf)
-                        for r in rows:
-                            try:
-                                attempted = json.loads(r["attempted_queries"] or "[]")
-                            except json.JSONDecodeError:
-                                attempted = []
-                            rcode = r["reason_code"]
-                            chunk_writer.writerow(
-                                [
-                                    target_run_id,
-                                    _sanitize_csv_cell(r["store_id"]),
-                                    r["source_seq_no"],
-                                    _sanitize_csv_cell(r["sigungu"]),
-                                    _sanitize_csv_cell(r["name"]),
-                                    _sanitize_csv_cell(_category_display_name(r["category"])),
-                                    _sanitize_csv_cell(r["address"]),
-                                    _sanitize_csv_cell(rcode),
-                                    _sanitize_csv_cell(FAIL_REASON_LABELS.get(rcode, rcode)),
-                                    _sanitize_csv_cell(r["reason_detail"]),
-                                    _sanitize_csv_cell(" | ".join(str(x) for x in attempted)),
-                                    r["occurred_at"],
-                                ]
-                            )
-                        yield chunk_buf.getvalue().encode("utf-8")
-            finally:
-                conn.close()
-
-        return target_run_id, _stream()
+    @contextmanager
+    def open_geocode_failures_csv_stream(
+        self,
+        *,
+        run_id: Optional[int] = None,
+        reason_code: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        q: Optional[str] = None,
+        batch_size: int = 500,
+    ) -> Iterator[tuple[Optional[int], _GeocodeFailuresCsvStream]]:
+        """CSV 스트림을 컨텍스트 매니저로 열어 미시작·중단 예외 시에도 커넥션 누수를 원천 차단한다."""
+        target_run_id, stream = self.iter_geocode_failures_csv_chunks(
+            run_id=run_id,
+            reason_code=reason_code,
+            sigungu=sigungu,
+            q=q,
+            batch_size=batch_size,
+        )
+        try:
+            yield target_run_id, stream
+        finally:
+            stream.close()
 
     def export_geocode_failures_csv(
         self,
@@ -1939,11 +2075,11 @@ class HistoryStore:
         q: Optional[str] = None,
     ) -> tuple[Optional[int], str]:
         """지오코딩 실패 목록을 UTF-8 BOM CSV 문자열로 내보낸다."""
-        target_run_id, chunks = self.iter_geocode_failures_csv_chunks(
+        with self.open_geocode_failures_csv_stream(
             run_id=run_id,
             reason_code=reason_code,
             sigungu=sigungu,
             q=q,
-        )
-        raw = b"".join(chunks)
-        return target_run_id, raw.decode("utf-8")
+        ) as (target_run_id, chunks):
+            raw = b"".join(chunks)
+            return target_run_id, raw.decode("utf-8")

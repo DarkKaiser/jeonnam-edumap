@@ -1481,3 +1481,123 @@ def test_gwangju_5gu_fallback_place_name_guard_sigungu_boundary_and_naver_region
     assert nv_mixed.geocode_address("전라남도 여수시 망마로 61", expected_sigungu="여수시") == pytest.approx(
         (34.7568, 127.6622)
     )
+
+
+def test_mixed_metro_outside_address_fallback_and_building_cache_beats_failed_cooldown_and_total_transient_breaker(
+    tmp_path: Path,
+):
+    """1-4(전남광주통합특별시+타 광역시·도 혼합 오기입 폴백),
+    1-5(동일 건물 주소 캐시가 실패 캐시 쿨다운보다 우선 복구),
+    2-2(간헐적 일시 오류 누적 상한 회로 차단기) 검증."""
+    from pipeline.geocoder import (
+        FAIL_REASON_NO_RESULT,
+        GeocoderTransientError,
+        GeocodeResult,
+        build_fallback_address_queries,
+        extract_outside_region,
+    )
+
+    # 1-4: '전남광주통합특별시 광주광역시 북구 ...' / '전남광주통합특별시 서울특별시 강남구 ...'
+    assert extract_outside_region("전남광주통합특별시 광주광역시 북구 용봉로 77") == ("광주", "북구")
+    assert extract_outside_region("전남광주통합특별시 서울특별시 강남구 테헤란로 152") == ("서울", "강남구")
+
+    q_gj = dict(build_fallback_address_queries("전남광주통합특별시 광주광역시 북구 용봉로 77 2층", "전남 외"))
+    assert q_gj["stage2_legacy_prefix"] == "광주광역시 북구 용봉로 77 2층"
+    assert q_gj["stage3_core_road"] == "광주광역시 북구 용봉로 77"
+
+    q_seoul = dict(build_fallback_address_queries("전남광주통합특별시 서울특별시 강남구 테헤란로 152 3층", "전남 외"))
+    assert q_seoul["stage2_legacy_prefix"] == "서울특별시 강남구 테헤란로 152 3층"
+    assert q_seoul["stage3_core_road"] == "서울특별시 강남구 테헤란로 152"
+
+    # 1-5: 동일 건물 A 매장이 실패 캐시 쿨다운(14일) 중이라도 B 매장의 유효 주소 캐시가 있으면 즉시 복구
+    def _mk_store(store_id: str, sigungu: str, name: str, addr: str) -> NormalizedStore:
+        return NormalizedStore(
+            id=store_id,
+            source_seq_no=1,
+            name=name,
+            category="EDUCATION",
+            raw_category="서점",
+            sigungu=sigungu,
+            address=addr,
+        )
+
+    cache = GeocodeCache(tmp_path / "bldg_priority.db")
+    shared_addr = "전남광주통합특별시 여수시 망마로 61"
+    store_a = _mk_store("sa", "여수시", "가나다서점", shared_addr)
+    store_b = _mk_store("sb", "여수시", "하하피아노", shared_addr)
+    # A는 1일 전 실패 캐시(쿨다운 14일 이내), B는 유효 stage1_official 성공 캐시
+    cache.put(
+        f"{store_a.sigungu}|{store_a.address}|{store_a.name}",
+        GeocodeResult(
+            None,
+            None,
+            stage="failed",
+            fail_reason_code=FAIL_REASON_NO_RESULT,
+            fail_reason_detail="결과 없음",
+        ),
+    )
+    cache.put(
+        f"{store_b.sigungu}|{store_b.address}|{store_b.name}",
+        GeocodeResult(
+            34.7568,
+            127.6612,
+            matched_query=shared_addr,
+            stage="stage1_official",
+        ),
+    )
+    cache.save()
+
+    class _NeverCallClient(BaseGeocoderClient):
+        def geocode_address(self, query: str, expected_sigungu=None):
+            raise AssertionError("API 호출 없이 동일 건물 캐시로 복구되어야 합니다.")
+
+    geocoder = StoreGeocoder(
+        client=_NeverCallClient(),
+        cache=GeocodeCache(tmp_path / "bldg_priority.db"),
+        request_delay_seconds=0.0,
+        retry_failed_cache=True,
+        failed_cache_retry_days=14,
+    )
+    stats = geocoder.geocode_all([store_a, store_b])
+    assert stats.api_calls == 0
+    assert stats.succeeded == 2
+    assert stats.failed == 0
+    assert store_a.latitude == pytest.approx(34.7568)
+    assert store_a.longitude == pytest.approx(127.6612)
+
+    # 2-2: 연속 실패 상한(10)은 넘지 않지만 간헐적 일시 오류가 누적 상한(3)에 도달하면 회로 차단기 작동
+    class _IntermittentTransientClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.idx = 0
+
+        def geocode_address(self, query: str, expected_sigungu=None):
+            self.idx += 1
+            # 홀수 번은 일시 오류, 짝수 번은 성공 -> 연속 오류는 항상 1이지만 누적 오류는 계속 증가
+            if self.idx % 2 == 1:
+                raise GeocoderTransientError("간헐적 503 오류")
+            return (34.7604, 127.6622)
+
+    intermittent_stores = [
+        _mk_store(f"t{i}", "여수시", f"매장{i}", f"전남광주통합특별시 여수시 중앙로 {i}")
+        for i in range(1, 8)
+    ]
+    transient_cache_path = tmp_path / "transient_total.db"
+    geocoder_breaker = StoreGeocoder(
+        client=_IntermittentTransientClient(),
+        cache=GeocodeCache(transient_cache_path),
+        request_delay_seconds=0.0,
+        max_consecutive_transient_errors=10,
+        max_total_transient_errors=3,
+    )
+    with pytest.raises(GeocoderTransientError, match="누적 일시 오류"):
+        geocoder_breaker.geocode_all(intermittent_stores)
+
+    # 중단 전 성공한 2건은 finally에서 안전하게 캐시에 저장되어야 함
+    reloaded = GeocodeCache(transient_cache_path)
+    saved_ok = sum(
+        1
+        for s in intermittent_stores
+        if (r := reloaded.get(f"{s.sigungu}|{s.address}|{s.name}")) is not None
+        and r.latitude is not None
+    )
+    assert saved_ok == 2

@@ -549,6 +549,18 @@ def _execute_sync_locked(
                 f"(기존={len(existing_stores):,}건 -> 신규={len(normalized):,}건). "
                 f"기존 번들을 보호합니다."
             )
+        source_total = getattr(fetcher, "last_source_total_count", None)
+        if (
+            max_pages is None
+            and isinstance(source_total, int)
+            and source_total >= 100
+            and len(normalized) < int(source_total * min_retention_ratio)
+        ):
+            raise JgeFetchError(
+                f"원본 전체 건수 대비 수집 건수가 비정상적으로 부족합니다 "
+                f"(원본={source_total:,}건, 수집={len(normalized):,}건, 최소비율={min_retention_ratio:.0%}). "
+                f"불완전 번들 배포를 차단합니다."
+            )
 
         # 기존 좌표를 동일 ID·동일 주소 기준으로 재활용해 불필요한 API 재호출 방지
         prev_by_id = {s.id: s for s in existing_stores}

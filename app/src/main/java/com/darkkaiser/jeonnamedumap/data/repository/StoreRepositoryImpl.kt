@@ -13,6 +13,7 @@ import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlin.math.cos
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -85,8 +86,18 @@ class StoreRepositoryImpl @Inject constructor(
         sigungu: String?,
         onlyBookmarked: Boolean,
         limit: Int,
+        sortByDistance: Boolean,
+        userLat: Double?,
+        userLng: Double?,
     ): Flow<List<Store>> {
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        val useDistanceSort = sortByDistance && userLat != null && userLng != null
+        val cosLatSq = if (useDistanceSort) {
+            val c = cos(Math.toRadians(userLat!!))
+            c * c
+        } else {
+            0.6742
+        }
         return combine(
             storeDao.searchAllStores(
                 normalizedQuery = normalizedQuery,
@@ -94,6 +105,10 @@ class StoreRepositoryImpl @Inject constructor(
                 sigungu = sigungu,
                 onlyBookmarked = if (onlyBookmarked) 1 else 0,
                 limit = limit,
+                sortByDistance = if (useDistanceSort) 1 else 0,
+                userLat = if (useDistanceSort) userLat else null,
+                userLng = if (useDistanceSort) userLng else null,
+                cosLatSq = cosLatSq,
             ),
             observeBookmarkedIds(),
         ) { entities, bookmarkedIds ->

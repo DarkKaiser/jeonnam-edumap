@@ -1062,3 +1062,210 @@ def test_no_change_backfill_status_consistency_index_and_streaming_csv(tmp_path:
     csv_text = b"".join(chunk_list).decode("utf-8-sig")
     assert "실패서점" in csv_text
     assert "NO_RESULT" in csv_text
+
+
+def test_csv_stream_unstarted_close_snapshot_and_history_dedup_improvements(tmp_path: Path):
+    """1-2(미시작 CSV 스트림 커넥션 정리·단일 WAL 스냅샷) 및
+    2-4(이미 삭제 매장 중복 기록 방어, changed=True 회차 실패 참조 공유, 상세 드로어 최신 실패 회차 ID 매핑) 검증."""
+    import sqlite3
+
+    db_path = tmp_path / "history" / "edumap_history.db"
+    store = HistoryStore(db_path)
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+
+    s_ok = _store("s_ok", "여수서점", lat=34.7604, lng=127.6622)
+    s_new = _store("s_new", "순천서점", lat=34.9506, lng=127.4872)
+    s_del = _store("s_del", "폐업서점", lat=34.8000, lng=126.4000)
+    s_fail = _store("s_fail", "실패서점", lat=None, lng=None)
+    fail_rec = GeocodeFailureRecord(
+        store_id="s_fail",
+        source_seq_no=4,
+        sigungu="여수시",
+        name="실패서점",
+        category="EDUCATION",
+        address=s_fail.address,
+        reason_code=FAIL_REASON_NO_RESULT,
+        reason_detail="결과 없음",
+        attempted_queries=("stage1_official:여수시",),
+    )
+    fail_res = GeocodeResult(
+        None,
+        None,
+        stage="failed",
+        fail_reason_code=FAIL_REASON_NO_RESULT,
+        fail_reason_detail="결과 없음",
+        attempted_queries=("stage1_official:여수시",),
+    )
+
+    # r1: 초기 수집 (s_ok, s_del, s_fail)
+    r1 = store.start_run(mode="initial", trigger_source="scheduler", started_at=t0)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=3,
+        added_count=3,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=2,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=0,
+            api_calls=3,
+            succeeded=2,
+            failed=1,
+            failures=(fail_rec,),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_del": GeocodeResult(34.8000, 126.4000, stage="stage1_official"),
+                "s_fail": fail_res,
+            },
+        ),
+        merged_stores=[s_ok, s_del, s_fail],
+        added_ids={"s_ok", "s_del", "s_fail"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+
+    # r2: changed=True (s_new 추가 + s_del 삭제), 하지만 실패 목록은 r1과 100% 동일
+    r2 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=7))
+    store.complete_run(
+        r2,
+        changed=True,
+        version="v2",
+        total_count=3,
+        added_count=1,
+        updated_count=0,
+        removed_count=1,
+        geocoded_count=2,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=2,
+            api_calls=1,
+            succeeded=2,
+            failed=1,
+            failures=(fail_rec,),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_new": GeocodeResult(34.9506, 127.4872, stage="stage1_official"),
+                "s_fail": fail_res,
+            },
+        ),
+        merged_stores=[s_ok, s_new, s_fail],
+        added_ids={"s_new"},
+        updated_ids=set(),
+        removed_stores=[s_del],
+        finished_at=t0 + timedelta(days=7, seconds=1),
+    )
+
+    # 2-4(b): changed=True 회차에서도 실패 집합이 동일하면 geocode_failures 중복 INSERT 없이 참조 포인터 공유
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM geocode_failures").fetchone()[0] == 1
+        ref_id = conn.execute("SELECT failure_ref_run_id FROM sync_runs WHERE id = ?", (r2,)).fetchone()[0]
+        assert ref_id == r1
+    finally:
+        conn.close()
+
+    # 2-4(c): 상세 드로어(get_store_detail)는 참조 원본(r1)이 아닌 최신 완료 회차(r2)를 runId로 반환
+    detail_fail = store.get_store_detail("s_fail")
+    assert detail_fail is not None
+    assert detail_fail["latestGeocodeFailure"] is not None
+    assert detail_fail["latestGeocodeFailure"]["runId"] == r2
+
+    # 2-4(a): 이미 status='deleted'인 s_del이 removed_stores로 다시 넘어와도 deleted_at 덮어쓰기·중복 removed 기록 차단
+    del_before = store.get_store_detail("s_del")
+    assert del_before is not None
+    orig_deleted_at = del_before["store"]["deletedAt"]
+
+    r3 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=14))
+    store.complete_run(
+        r3,
+        changed=True,
+        version="v3",
+        total_count=3,
+        added_count=0,
+        updated_count=0,
+        removed_count=1,
+        geocoded_count=2,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=3,
+            api_calls=0,
+            succeeded=2,
+            failed=1,
+            failures=(fail_rec,),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_new": GeocodeResult(34.9506, 127.4872, stage="stage1_official"),
+                "s_fail": fail_res,
+            },
+        ),
+        merged_stores=[s_ok, s_new, s_fail],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[s_del],
+        finished_at=t0 + timedelta(days=14, seconds=1),
+    )
+    del_after = store.get_store_detail("s_del")
+    assert del_after is not None
+    assert del_after["store"]["deletedAt"] == orig_deleted_at
+    r3_changes = store.list_run_changes(r3, change_type="removed")
+    assert r3_changes is not None
+    assert r3_changes["total"] == 0
+
+    # 1-2: 미시작 CSV 스트림을 컨텍스트 종료/close()해도 내부 DB 커넥션이 즉시 안전 종료됨
+    with store.open_geocode_failures_csv_stream(run_id=r2) as (tid, stream):
+        assert tid == r2
+        assert stream._conn is not None
+    assert stream._conn is None
+    assert stream._closed is True
+
+    # 1-2: 스트림을 열어둔 상태에서 다른 연결이 DB를 수정해도 기존 WAL 스냅샷으로 일관된 CSV 반환
+    with store.open_geocode_failures_csv_stream(run_id=r2) as (tid, stream):
+        assert tid == r2
+        first_chunk = next(stream)
+        assert first_chunk.startswith(b"\xef\xbb\xbf")
+        # 스트림 중간에 새 완료 회차 기록
+        r4 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=21))
+        store.complete_run(
+            r4,
+            changed=False,
+            version="v3",
+            total_count=3,
+            added_count=0,
+            updated_count=0,
+            removed_count=0,
+            geocoded_count=2,
+            ungeocoded_count=1,
+            elapsed_seconds=0.5,
+            geocode_stats=GeocodeStats(
+                total=3,
+                cache_hits=3,
+                api_calls=0,
+                succeeded=2,
+                failed=1,
+                failures=(fail_rec,),
+                store_results={
+                    "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                    "s_new": GeocodeResult(34.9506, 127.4872, stage="stage1_official"),
+                    "s_fail": fail_res,
+                },
+            ),
+            merged_stores=[s_ok, s_new, s_fail],
+            added_ids=set(),
+            updated_ids=set(),
+            removed_stores=[],
+            finished_at=t0 + timedelta(days=21, seconds=1),
+        )
+        rest_chunks = list(stream)
+        full_csv = (first_chunk + b"".join(rest_chunks)).decode("utf-8-sig")
+        assert "실패서점" in full_csv
+    assert stream._conn is None

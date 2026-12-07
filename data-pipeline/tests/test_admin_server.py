@@ -595,3 +595,69 @@ def test_m8_read_log_tail_lines_enforces_max_scan_bytes_for_newline_free_file(tm
     assert len(lines) == 1
     assert lines[0].endswith("TAIL_MARKER_END")
     assert len(lines[0]) <= 4096
+
+
+def test_csv_stream_error_after_headers_does_not_inject_500_json(tmp_path: Path):
+    """1-1: chunked CSV 헤더 전송 이후 예외 발생 시 소켓에 HTTP 500 JSON을 덮어쓰지 않고 연결만 종료해야 한다."""
+    import contextlib
+    import socket
+    from pipeline.admin_auth import SESSION_COOKIE_NAME
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="secret-password", cookie_secure=False)
+    )
+    session = auth.sessions.create_session("admin")
+
+    @contextlib.contextmanager
+    def _broken_stream(**_kwargs):
+        def _gen():
+            yield b"\xef\xbb\xbfheader\r\n"
+            raise RuntimeError("mid-stream db failure")
+
+        yield 1, _gen()
+
+    history.open_geocode_failures_csv_stream = _broken_stream  # type: ignore[method-assign]
+
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        try:
+            req = (
+                f"GET /api/geocode-failures/export.csv HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Cookie: {SESSION_COOKIE_NAME}={session.token}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(req)
+            chunks_raw: list[bytes] = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks_raw.append(data)
+            raw_resp = b"".join(chunks_raw)
+        finally:
+            sock.close()
+
+        assert raw_resp.startswith(b"HTTP/1.1 200 OK\r\n")
+        assert b"HTTP/1.1 500" not in raw_resp
+        assert b"internal_server_error" not in raw_resp
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

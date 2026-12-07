@@ -81,6 +81,11 @@ interface StoreDao {
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
         ORDER BY CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 0 ELSE 1 END,
+                 CASE WHEN :sortByDistance = 1 AND :userLat IS NOT NULL AND :userLng IS NOT NULL AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL
+                      THEN ((s.latitude - :userLat) * (s.latitude - :userLat))
+                         + ((s.longitude - :userLng) * (s.longitude - :userLng) * :cosLatSq)
+                      ELSE 0.0
+                 END ASC,
                  s.name ASC
         LIMIT :limit
         """
@@ -91,6 +96,10 @@ interface StoreDao {
         sigungu: String?,
         onlyBookmarked: Int,
         limit: Int = 200,
+        sortByDistance: Int = 0,
+        userLat: Double? = null,
+        userLng: Double? = null,
+        cosLatSq: Double = 0.6742,
     ): Flow<List<StoreEntity>>
 
     @Query(

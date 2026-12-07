@@ -148,6 +148,75 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `전체 검색 거리순 정렬 시 DB 선절단 단계에서 사용자 위치 기준 가까운 매장이 우선 포함된다`() = runTest {
+        // 가나다순으로 200위 밖('하늘문구')이지만 사용자 위치(여수)와 가장 가까운 매장 구성
+        val manyStores = (1..205).map { idx ->
+            Store(
+                id = "m$idx",
+                sourceSeqNo = idx,
+                name = "가나다서점%03d".format(idx),
+                category = StoreCategory.EDUCATION,
+                rawCategory = "서점",
+                sigungu = "목포시",
+                address = "전남광주통합특별시 목포시 원산로 $idx",
+                phone = null,
+                latitude = 34.8118,
+                longitude = 126.3922,
+            )
+        } + Store(
+            id = "near_yeosu",
+            sourceSeqNo = 999,
+            name = "하늘문구",
+            category = StoreCategory.EDUCATION,
+            rawCategory = "문구",
+            sigungu = "여수시",
+            address = "전남광주통합특별시 여수시 망마로 61",
+            phone = null,
+            latitude = 34.7568,
+            longitude = 127.6612,
+        )
+
+        val localRepo = FakeStoreRepository(manyStores)
+        val localSyncManager = StoreSyncManager(
+            localWriter = object : LocalStoreWriter {
+                override suspend fun countAll(): Int = manyStores.size
+                override suspend fun replaceAllStores(stores: List<StoreEntity>) = Unit
+            },
+            metadataStore = object : SyncMetadataStore {
+                private val flow = MutableStateFlow(SyncMetadata(version = "test"))
+                override val metadataFlow: Flow<SyncMetadata> = flow
+                override suspend fun readMetadata(): SyncMetadata = flow.value
+                override suspend fun updateMetadata(metadata: SyncMetadata) {
+                    flow.value = metadata
+                }
+            },
+            seedProvider = object : SeedJsonProvider {
+                override suspend fun readSeedJson(): String = "[]"
+            },
+            okHttpClient = OkHttpClient(),
+            json = Json,
+            manifestUrl = "",
+            ioDispatcher = testDispatcher,
+        )
+        val localVm = MainMapViewModel(localRepo, localSyncManager)
+        val collector = backgroundScope.launch { localVm.uiState.collect() }
+
+        // 사용자 위치를 여수로 설정 -> 기본 정렬(DISTANCE)에서 '하늘문구'가 LIMIT 200 내 최상단에 포함되어야 함
+        localVm.onUserLocationUpdated(34.7568, 127.6612)
+        advanceUntilIdle()
+        assertEquals(200, localVm.uiState.value.searchResults.size)
+        assertEquals("하늘문구", localVm.uiState.value.searchResults.first().name)
+
+        // 이름순으로 전환하면 가나다순 200건만 반환되어 '하늘문구'는 200건 밖으로 밀림
+        localVm.toggleSortOption()
+        advanceUntilIdle()
+        assertEquals("가나다서점001", localVm.uiState.value.searchResults.first().name)
+        assertTrue(localVm.uiState.value.searchResults.none { it.id == "near_yeosu" })
+
+        collector.cancel()
+    }
+
     private class FakeStoreRepository(private val allStores: List<Store>) : StoreRepository {
         private val bookmarks = MutableStateFlow<Set<String>>(emptySet())
         private val recents = MutableStateFlow<List<String>>(emptyList())
@@ -195,10 +264,42 @@ class MainMapViewModelTest {
             sigungu: String?,
             onlyBookmarked: Boolean,
             limit: Int,
+            sortByDistance: Boolean,
+            userLat: Double?,
+            userLng: Double?,
         ): Flow<List<Store>> = bookmarks.map { bm ->
-            allStores.filter { matches(it, query, category, sigungu, onlyBookmarked, bm) }
+            val filtered = allStores
+                .filter { matches(it, query, category, sigungu, onlyBookmarked, bm) }
                 .map { it.copy(isBookmarked = it.id in bm) }
-                .take(limit)
+            val ordered = if (sortByDistance && userLat != null && userLng != null) {
+                val cosLat = kotlin.math.cos(Math.toRadians(userLat))
+                val cosLatSq = cosLat * cosLat
+                filtered.sortedWith(
+                    compareBy<Store>(
+                        { if (it.hasLocation) 0 else 1 },
+                        { s ->
+                            val lat = s.latitude
+                            val lng = s.longitude
+                            if (lat == null || lng == null) {
+                                Double.MAX_VALUE
+                            } else {
+                                val dLat = lat - userLat
+                                val dLng = lng - userLng
+                                (dLat * dLat) + (dLng * dLng * cosLatSq)
+                            }
+                        },
+                        { it.name },
+                    ),
+                )
+            } else {
+                filtered.sortedWith(
+                    compareBy<Store>(
+                        { if (it.hasLocation) 0 else 1 },
+                        { it.name },
+                    ),
+                )
+            }
+            ordered.take(limit)
         }
 
         override fun observeDatasetStats(): Flow<DatasetStats> = MutableStateFlow(

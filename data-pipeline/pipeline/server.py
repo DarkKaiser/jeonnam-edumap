@@ -238,6 +238,10 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
     def version_string(self) -> str:
         return "jeonnam-edumap"
 
+    def send_response(self, code, message=None) -> None:
+        self._headers_sent = True
+        super().send_response(code, message)
+
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
         status_code = str(args[1]) if len(args) >= 2 else ""
@@ -277,6 +281,7 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
         self._send_method_not_allowed()
 
     def _handle(self, head_only: bool) -> None:
+        self._headers_sent = False
         try:
             if self.server.should_close_keepalive():
                 self.close_connection = True
@@ -315,14 +320,17 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                 f"경로: {self.path}\n"
                 f"오류: {type(exc).__name__}: {exc}",
             )
-            try:
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": "internal_server_error"},
-                    head_only=head_only,
-                )
-            except OSError:
-                pass
+            if getattr(self, "_headers_sent", False):
+                self.close_connection = True
+            else:
+                try:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "internal_server_error"},
+                        head_only=head_only,
+                    )
+                except OSError:
+                    pass
 
     @staticmethod
     def _etag_matches(if_none_match: Optional[str], current_etag: str) -> bool:

@@ -30,6 +30,9 @@ interface StoreRepository {
         sigungu: String?,
         onlyBookmarked: Boolean,
         limit: Int = 200,
+        sortByDistance: Boolean = false,
+        userLat: Double? = null,
+        userLng: Double? = null,
     ): Flow<List<Store>>
 
     fun observeDatasetStats(): Flow<DatasetStats>

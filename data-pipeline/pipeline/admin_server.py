@@ -220,6 +220,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
     def version_string(self) -> str:
         return "jeonnam-edumap-admin"
 
+    def send_response(self, code, message=None) -> None:
+        self._headers_sent = True
+        super().send_response(code, message)
+
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
         if path in ("/api/overview", "/static/styles.css", "/static/app.js", "/static/logo.svg", "/favicon.ico"):
@@ -487,6 +491,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
 
     def _dispatch(self, method: str) -> None:
+        self._headers_sent = False
         try:
             if self.server.should_close_keepalive():
                 self.close_connection = True
@@ -665,13 +670,16 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             logger.debug("[admin] 클라이언트 연결 종료 (path=%s)", self.path)
         except Exception as exc:
             logger.exception("[admin] 요청 처리 중 오류 발생 (path=%s): %s", self.path, exc)
-            try:
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": "internal_server_error"},
-                )
-            except OSError:
-                pass
+            if getattr(self, "_headers_sent", False):
+                self.close_connection = True
+            else:
+                try:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "internal_server_error"},
+                    )
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # 개별 핸들러
@@ -896,51 +904,41 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_export_failures_csv(self, params: dict[str, list[str]]) -> None:
         """지오코딩 실패 CSV를 HTTP/1.1 chunked 스트리밍으로 전송해 대용량 내보내기 시 메모리 피크를 억제한다."""
-        target_run_id, chunks = self.server.history_store.iter_geocode_failures_csv_chunks(
+        headers_sent = False
+        with self.server.history_store.open_geocode_failures_csv_stream(
             run_id=self._query_opt_int(params, "run_id"),
             reason_code=self._query_str(params, "reason_code"),
             sigungu=self._query_str(params, "sigungu"),
             q=self._query_str(params, "q"),
-        )
-        fname = (
-            f"geocode_failures_run_{target_run_id}.csv"
-            if target_run_id is not None
-            else "geocode_failures.csv"
-        )
-        headers_sent = False
-        try:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/csv; charset=utf-8")
-            self.send_header("Transfer-Encoding", "chunked")
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            self._send_common_security_headers()
-            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
-            self.end_headers()
-            headers_sent = True
+        ) as (target_run_id, chunks):
+            fname = (
+                f"geocode_failures_run_{target_run_id}.csv"
+                if target_run_id is not None
+                else "geocode_failures.csv"
+            )
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Transfer-Encoding", "chunked")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self._send_common_security_headers()
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.end_headers()
+                headers_sent = True
 
-            for chunk in chunks:
-                if not chunk:
-                    continue
-                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
-                self.wfile.write(chunk)
-                self.wfile.write(b"\r\n")
-            self.wfile.write(b"0\r\n\r\n")
-            self.wfile.flush()
-        except OSError:
-            if headers_sent:
-                self.close_connection = True
-            raise
-        except Exception:
-            if headers_sent:
-                self.close_connection = True
-            raise
-        finally:
-            if hasattr(chunks, "close"):
-                try:
-                    chunks.close()
-                except Exception:
-                    pass
+                for chunk in chunks:
+                    if not chunk:
+                        continue
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except Exception:
+                if headers_sent:
+                    self.close_connection = True
+                raise
 
     def _resolve_safe_log_file(self, filename: Optional[str]) -> Optional[Path]:
         if not filename or not _SAFE_LOG_FILENAME_RE.match(filename):

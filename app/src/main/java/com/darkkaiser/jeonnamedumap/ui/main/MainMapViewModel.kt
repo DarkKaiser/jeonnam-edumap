@@ -25,10 +25,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import javax.inject.Inject
 
 data class CameraState(
@@ -128,13 +130,30 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val rawSearchResults = filterState.flatMapLatest { filter ->
-        repository.searchAllStores(
+    private val searchQueryParams = combine(filterState, userLocation) { filter, location ->
+        val useDistanceSort = filter.sortOption == SortOption.DISTANCE && location != null
+        SearchQueryParams(
             query = filter.query,
-            category = filter.selectedCategory,
-            sigungu = filter.selectedSigungu,
+            selectedCategory = filter.selectedCategory,
+            selectedSigungu = filter.selectedSigungu,
             onlyBookmarked = filter.onlyBookmarked,
+            sortByDistance = useDistanceSort,
+            // GPS 미세 흔들림으로 인한 빈번한 DB 재조회를 막기 위해 ~110m 격자(소수점 3자리)로 양자화
+            quantizedLat = if (useDistanceSort) (location!!.latitude * 1000.0).roundToInt() / 1000.0 else null,
+            quantizedLng = if (useDistanceSort) (location!!.longitude * 1000.0).roundToInt() / 1000.0 else null,
+        )
+    }.distinctUntilChanged()
+
+    private val rawSearchResults = searchQueryParams.flatMapLatest { params ->
+        repository.searchAllStores(
+            query = params.query,
+            category = params.selectedCategory,
+            sigungu = params.selectedSigungu,
+            onlyBookmarked = params.onlyBookmarked,
             limit = 200,
+            sortByDistance = params.sortByDistance,
+            userLat = params.quantizedLat,
+            userLng = params.quantizedLng,
         )
     }
 
@@ -472,6 +491,16 @@ class MainMapViewModel @Inject constructor(
         val storesInBounds: List<Store>,
         val coordinateGroups: List<SameLocationGroup>,
         val sigunguCounts: List<SigunguAggregate>,
+    )
+
+    private data class SearchQueryParams(
+        val query: String,
+        val selectedCategory: StoreCategory?,
+        val selectedSigungu: String?,
+        val onlyBookmarked: Boolean,
+        val sortByDistance: Boolean,
+        val quantizedLat: Double?,
+        val quantizedLng: Double?,
     )
 
     private data class AuxDataBundle(

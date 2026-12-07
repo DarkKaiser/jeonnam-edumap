@@ -1018,3 +1018,35 @@ def test_cli_max_pages_guard_and_interrupted_sync_no_error_notification(
     assert res.status == "busy"
     assert state.snapshot()["lastSyncStatus"] != "failed"
     assert state.snapshot()["lastError"] is None
+
+
+def test_execute_sync_blocks_incomplete_initial_fetch_against_source_total_count(tmp_path: Path):
+    """2-1: 최초 수집(is_initial)에서도 원본 총 건수 대비 수집 건수가 최소 비율 미만이면 불완전 번들 배포를 차단한다."""
+    public_dir = tmp_path / "public_incomplete"
+    cache_dir = tmp_path / "cache_incomplete"
+
+    class TruncatedInitialFetcher(JgeFetcher):
+        def __init__(self) -> None:
+            super().__init__(delay_seconds=0.0)
+
+        def fetch_full_with_categories(self, max_pages_per_category=None):
+            self.last_source_total_count = 1000
+            return [
+                RawStoreRecord(i, "여수", f"여수매장{i}", "서점", f"여수시 중앙로 {i}", "교육활동")
+                for i in range(1, 51)
+            ]
+
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.db"),
+        request_delay_seconds=0.0,
+    )
+
+    # max_pages=None 전체 수집에서는 1000건 중 50건(5%)만 수집되어 차단
+    with pytest.raises(JgeFetchError, match="원본 전체 건수 대비"):
+        execute_sync(TruncatedInitialFetcher(), geocoder, public_dir)
+    assert not (public_dir / "manifest.json").exists()
+
+    # max_pages 명시 테스트 수집에서는 부분 수집 허용
+    outcome = execute_sync(TruncatedInitialFetcher(), geocoder, public_dir, max_pages=1)
+    assert outcome.total_count == 50

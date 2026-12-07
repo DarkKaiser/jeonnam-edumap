@@ -266,3 +266,72 @@ def test_l3_m7_etag_cache_checks_inode_and_busy_503_nonblocking_drain(tmp_path: 
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_file_stream_error_after_headers_does_not_inject_500_json(tmp_path: Path):
+    """1-1: 정적 파일 헤더 전송 이후 바디 쓰기 중 비-네트워크 예외 발생 시 500 JSON을 덮어쓰지 않는다."""
+    import io
+    from pipeline.server import EduMapRequestHandler
+
+    public_dir = tmp_path / "public_err"
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore(
+                id="s001",
+                source_seq_no=1,
+                name="여수문구",
+                category="EDUCATION",
+                raw_category="문방구",
+                sigungu="여수시",
+                address="전남광주통합특별시 여수시 중앙로 1",
+                latitude=34.7604,
+                longitude=127.6622,
+            )
+        ],
+        output_dir=public_dir,
+    )
+    notifier = SpyNotifier()
+    server = EduMapHTTPServer(
+        server_address=("127.0.0.1", 0),
+        public_dir=public_dir,
+        sync_state=SyncState(public_dir),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        notifier=notifier,
+    )
+    try:
+        handler = EduMapRequestHandler.__new__(EduMapRequestHandler)
+        handler.server = server
+        handler.path = "/manifest.json"
+        handler.headers = {}  # type: ignore[assignment]
+        handler.request_version = "HTTP/1.1"
+        handler.command = "GET"
+        handler.requestline = "GET /manifest.json HTTP/1.1"
+        handler.close_connection = False
+        buf = io.BytesIO()
+
+        class _ExplodingWriter:
+            def __init__(self) -> None:
+                self._wrote_headers = False
+
+            def write(self, data: bytes) -> int:
+                buf.write(data)
+                if b"\r\n\r\n" in buf.getvalue():
+                    if self._wrote_headers:
+                        raise RuntimeError("unexpected stream write failure")
+                    self._wrote_headers = True
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+        handler.wfile = _ExplodingWriter()  # type: ignore[assignment]
+        handler.address_string = lambda: "127.0.0.1"  # type: ignore[method-assign]
+        handler._handle(head_only=False)
+
+        raw_out = buf.getvalue()
+        assert raw_out.startswith(b"HTTP/1.1 200 OK\r\n")
+        assert b"HTTP/1.1 500" not in raw_out
+        assert b"internal_server_error" not in raw_out
+        assert handler.close_connection is True
+    finally:
+        server.server_close()
