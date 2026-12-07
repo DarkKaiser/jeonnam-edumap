@@ -888,3 +888,74 @@ def test_h3_h4_l4_lightweight_history_recovery_missing_gz_detection_and_empty_da
     assert log_cfg.log_dir == Path("/data") / "logs"
     # 파일 없는 기본 경로에서도 예외 없이 종료
     _load_env_file_if_present()
+
+
+def test_lightweight_bundle_check_and_sync_progress_reporting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """_has_valid_bundle() 경량 헤더 검증(전체 JSON 파싱 생략) 및 실시간 진행률 콜백 전파를 검증한다."""
+    import pipeline.scheduler as sched_mod
+
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore("s1", 1, "여수서점", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1", latitude=34.76, longitude=127.66)
+        ],
+        output_dir=public_dir,
+    )
+
+    state = SyncState(public_dir)
+    sched = BackgroundSyncScheduler(
+        sync_fn=lambda: None,  # type: ignore[arg-type, return-value]
+        state=state,
+        public_dir=public_dir,
+    )
+
+    # 1. 기본 경량 _has_valid_bundle()은 load_existing_stores()를 호출하지 않고 True 반환
+    called_full_load = False
+    orig_load_stores = sched_mod.load_existing_stores
+
+    def _spy_load_stores(p: Path):
+        nonlocal called_full_load
+        called_full_load = True
+        return orig_load_stores(p)
+
+    monkeypatch.setattr(sched_mod, "load_existing_stores", _spy_load_stores)
+    assert sched._has_valid_bundle() is True
+    assert called_full_load is False
+    # deep_verify=True일 때만 복원 검증 수행
+    assert sched._has_valid_bundle(deep_verify=True) is True
+    assert called_full_load is True
+
+    # 손상된 gzip 매직 바이트 파일은 경량 검증에서도 즉시 False
+    (public_dir / "stores.json.gz").write_bytes(b"not-a-gzip-file-at-all-123456")
+    assert sched._has_valid_bundle() is False
+
+    # 2. execute_sync 진행률 콜백 및 SyncState admin_snapshot 노출 검증
+    phases: list[tuple[str, int, int]] = []
+    pub2 = tmp_path / "public2"
+    fetcher = FakeFetcher([[RawStoreRecord(1, "여수", "여수서점", "서점", "여수시 중앙로 1", "교육활동")]])
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(cache_dir / "prog.db"),
+        request_delay_seconds=0.0,
+    )
+    state.mark_started()
+    assert state.admin_snapshot()["syncPhase"] == "starting"
+
+    def _on_progress(phase: str, processed: int, total: int, detail: str | None) -> None:
+        phases.append((phase, processed, total))
+        state.set_progress(phase, processed, total, detail)
+
+    execute_sync(fetcher, geocoder, pub2, progress_callback=_on_progress)
+    phase_names = [p[0] for p in phases]
+    assert "fetching" in phase_names
+    assert "normalizing" in phase_names
+    assert "geocoding" in phase_names
+    assert "building" in phase_names
+    assert ("geocoding", 1, 1) in phases
+
+    state.mark_succeeded({"version": "v1", "totalCount": 1, "geocodedCount": 1})
+    assert state.admin_snapshot()["syncPhase"] is None
+    assert state.admin_snapshot()["syncProcessed"] == 0

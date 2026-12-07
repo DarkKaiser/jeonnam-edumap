@@ -75,6 +75,7 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
         assert r_health.status_code == 200
         health_json = r_health.json()
         assert health_json["status"] == "ok"
+        assert health_json["ready"] is True
         assert health_json["version"] == "v1.0.0"
         assert health_json["totalCount"] == 1
         assert "lastError" not in health_json
@@ -150,7 +151,11 @@ def test_e2_e4_dataset_not_ready_503_and_worker_limit_503(tmp_path: Path):
     http = requests.Session()
     http.trust_env = False
     try:
-        # E-4: 번들 미생성 상태에서 503 Service Unavailable + Retry-After 반환
+        # E-4: 번들 미생성 상태에서 /health는 ready=False, /manifest.json은 503 반환
+        r_health_empty = http.get(f"{base}/health", timeout=5)
+        assert r_health_empty.status_code == 200
+        assert r_health_empty.json()["ready"] is False
+
         r_unready = http.get(f"{base}/manifest.json", timeout=5)
         assert r_unready.status_code == 503
         assert r_unready.json()["error"] == "dataset_not_ready"

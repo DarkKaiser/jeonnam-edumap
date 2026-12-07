@@ -40,6 +40,14 @@ _PREFIX_PATTERN = re.compile(
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _SIGUNGU_SHORT_TO_FULL = {s[:-1]: s for s in JEONNAM_22_SIGUNGU}
+# 시·군 약칭과 우연히 일치하는 건물·상가 첫 토큰 오분리 방지용 접미 단어
+_NON_REGION_BUILDING_PREFIX_RE = re.compile(
+    r"^(?:아파트|상가|빌딩|주택|맨션|타운|빌라|프라자|타워|센터|오피스텔|스퀘어|파크|팰리스|몰|마트|식당|학원|서점|문구|상회|병원|약국|교회|성당|호텔|모텔|펜션|리조트|주차장|공원|광장|백화점|아울렛)(?:$|[\s\d가-힣])"
+)
+# 타 시·군 약칭 오탐 방지를 위한 행정구역/도로명 시작 토큰 판별
+_ADMIN_OR_ROAD_TOKEN_RE = re.compile(r"^[가-힣0-9]+(?:읍|면|동|리|가|대로|로|길)$")
+# 광역 접두사('전남광주통합특별시' 등) 제거 후 남는 광주 5개 구 보호 패턴
+_GWANGJU_5GU_PREFIX_RE = re.compile(r"^(?:동|서|남|북|광산)구(?:\s+|(?=[가-힣]))")
 # '완도군.읍', '영광군, 읍' -> '완도읍', '영광읍' 보정 패턴
 _SIGUNGU_DOT_EUP_RE = re.compile(r"^([가-힣]{2,3})(?:군|시)\s*[.,]\s*읍(?=\s|$)")
 # 구 지번 '1050의 1번지', '1372의16' -> '1050-1번지', '1372-16'
@@ -121,7 +129,25 @@ def _strip_metro_prefixes(text: str) -> str:
     return body
 
 
-def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
+def _is_outside_metro_address(addr: str) -> bool:
+    """주소 원문 또는 광역 접두사 제거 후 본문이 타 광역시·도 또는 광주 5개 구에 해당하는지 판별한다."""
+    if not addr:
+        return False
+    if _OUTSIDE_METRO_PREFIX_RE.match(addr):
+        return True
+    body = _strip_metro_prefixes(addr)
+    if body != addr and (
+        _OUTSIDE_METRO_PREFIX_RE.match(body) or _GWANGJU_5GU_PREFIX_RE.match(body)
+    ):
+        return True
+    return False
+
+
+def _detect_leading_sigungu(
+    body: str,
+    *,
+    hint_sigungu: Optional[str] = None,
+) -> tuple[Optional[str], str]:
     """광역 접두사가 제거된 주소 앞부분에서 전남 22개 시·군을 추출하고 (시·군명, 나머지 본문)을 반환한다."""
     if not body:
         return None, body
@@ -148,10 +174,26 @@ def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
             ):
                 return full_name, rest.strip()
 
-    # '목포 산정동...' 같이 약칭으로 시작하는 경우 보정
-    first_token = body.split(" ", 1)[0]
+    # '목포 산정동...' 같이 시/군 접미사 없는 약칭으로 시작하는 경우 보정
+    # 단, '보성 상가 2층', '영광 아파트 101호'처럼 건물명 첫 토큰과 우연히 일치할 때의 오교정·주소 훼손을 방지한다.
+    parts = body.split(" ", 1)
+    first_token = parts[0]
     if first_token in _SIGUNGU_SHORT_TO_FULL:
-        return _SIGUNGU_SHORT_TO_FULL[first_token], body[len(first_token) :].strip()
+        mapped_sigungu = _SIGUNGU_SHORT_TO_FULL[first_token]
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if rest and _NON_REGION_BUILDING_PREFIX_RE.match(rest):
+            return None, body
+        if hint_sigungu and hint_sigungu != "전남 외":
+            # 이미 유효한 전남 시·군이 확정된 경우, 자기 자신의 약칭일 때만 분리해 타 시·군 오덮어쓰기를 차단
+            if mapped_sigungu == hint_sigungu:
+                return mapped_sigungu, rest
+            return None, body
+        # 시·군 힌트가 없거나 '전남 외'인 경우에는 뒤따르는 토큰이 행정구역/도로명일 때만 약칭 시·군으로 인정
+        if not rest:
+            return mapped_sigungu, rest
+        next_token = rest.split(" ", 1)[0]
+        if _ADMIN_OR_ROAD_TOKEN_RE.match(next_token):
+            return mapped_sigungu, rest
 
     return None, body
 
@@ -159,7 +201,7 @@ def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
 def normalize_sigungu(region: Optional[str], address: str = "") -> str:
     """원본 지역 컬럼과 주소 앞부분에서 표준 시·군명(22개 시·군 또는 '전남 외')을 추출한다."""
     addr = _WHITESPACE_RE.sub(" ", (address or "").strip())
-    if addr and _OUTSIDE_METRO_PREFIX_RE.match(addr):
+    if addr and _is_outside_metro_address(addr):
         return "전남 외"
 
     mapped_region: Optional[str] = None
@@ -178,7 +220,7 @@ def normalize_sigungu(region: Optional[str], address: str = "") -> str:
     # 지역 컬럼이 비어 있거나 '전남 외'/'기타'로 모호해도 주소 앞부분에서 전남 22개 시·군이 명확히 감지되면 교정
     if addr:
         body = _strip_metro_prefixes(addr)
-        detected, _ = _detect_leading_sigungu(body)
+        detected, _ = _detect_leading_sigungu(body, hint_sigungu=mapped_region)
         if detected is not None:
             return detected
 
@@ -191,14 +233,14 @@ def normalize_address_with_sigungu(raw_address: str, sigungu: str) -> tuple[str,
     if not addr:
         return "", sigungu
 
-    # 명확한 타 광역시·도 주소이거나 '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
-    if _OUTSIDE_METRO_PREFIX_RE.match(addr):
+    # 명확한 타 광역시·도 또는 광주 5개 구 주소이거나 '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
+    if _is_outside_metro_address(addr):
         return _OLD_LOT_UI_RE.sub(r"\1-\2", addr), "전남 외"
     if sigungu == "전남 외":
         return _OLD_LOT_UI_RE.sub(r"\1-\2", addr), sigungu
 
     body = _strip_metro_prefixes(addr)
-    detected_sigungu, body = _detect_leading_sigungu(body)
+    detected_sigungu, body = _detect_leading_sigungu(body, hint_sigungu=sigungu)
 
     # 구 지번 '1050의 1' -> '1050-1' 정규화
     body = _OLD_LOT_UI_RE.sub(r"\1-\2", body)

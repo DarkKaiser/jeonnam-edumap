@@ -195,6 +195,10 @@ class SyncState:
         self._last_geocode_api_calls: int = 0
         self._last_geocode_cache_hits: int = 0
         self._last_geocode_failed: int = 0
+        self._sync_phase: Optional[str] = None
+        self._sync_processed: int = 0
+        self._sync_total: int = 0
+        self._sync_progress_detail: Optional[str] = None
         self._refresh_from_disk_locked(initial=True)
 
     def _current_manifest_mtime_ns(self) -> Optional[int]:
@@ -299,11 +303,33 @@ class SyncState:
     def mark_started(self) -> None:
         with self._lock:
             self._sync_in_progress = True
+            self._sync_phase = "starting"
+            self._sync_processed = 0
+            self._sync_total = 0
+            self._sync_progress_detail = None
+
+    def set_progress(
+        self,
+        phase: Optional[str],
+        processed: int = 0,
+        total: int = 0,
+        detail: Optional[str] = None,
+    ) -> None:
+        """현재 진행 중인 수집·지오코딩 단계와 처리 건수를 스레드 안전하게 갱신한다."""
+        with self._lock:
+            self._sync_phase = phase
+            self._sync_processed = max(0, int(processed))
+            self._sync_total = max(0, int(total))
+            self._sync_progress_detail = detail
 
     def clear_in_progress(self) -> None:
         """락 경합(busy) 스킵 시 기존 상태·오류 플래그를 오염시키지 않고 진행 중 플래그만 해제한다."""
         with self._lock:
             self._sync_in_progress = False
+            self._sync_phase = None
+            self._sync_processed = 0
+            self._sync_total = 0
+            self._sync_progress_detail = None
 
     def mark_succeeded(
         self,
@@ -312,6 +338,10 @@ class SyncState:
     ) -> None:
         with self._lock:
             self._sync_in_progress = False
+            self._sync_phase = None
+            self._sync_processed = 0
+            self._sync_total = 0
+            self._sync_progress_detail = None
             self._last_sync_at = datetime.now(KST).isoformat(timespec="seconds")
             self._last_sync_status = "success"
             self._last_error = None
@@ -339,6 +369,10 @@ class SyncState:
     def mark_failed(self, error_message: str) -> None:
         with self._lock:
             self._sync_in_progress = False
+            self._sync_phase = None
+            self._sync_processed = 0
+            self._sync_total = 0
+            self._sync_progress_detail = None
             self._last_sync_at = datetime.now(KST).isoformat(timespec="seconds")
             self._last_sync_status = "failed"
             self._last_error = error_message
@@ -380,6 +414,10 @@ class SyncState:
                 "lastGeocodeApiCalls": self._last_geocode_api_calls,
                 "lastGeocodeCacheHits": self._last_geocode_cache_hits,
                 "lastGeocodeFailed": self._last_geocode_failed,
+                "syncPhase": self._sync_phase,
+                "syncProcessed": self._sync_processed,
+                "syncTotal": self._sync_total,
+                "syncProgressDetail": self._sync_progress_detail,
             }
 
 
@@ -415,6 +453,7 @@ def execute_sync(
     history_store: Optional["HistoryStore"] = None,
     trigger_source: str = "scheduler",
     use_process_lock: bool = True,
+    progress_callback: Optional[Callable[[str, int, int, Optional[str]], None]] = None,
 ) -> SyncRunOutcome:
     """공식 12개 카테고리 전체 수집 -> 정규화 -> 지오코딩 -> 원자적 번들 생성 -> 알림 발송을 수행한다."""
     lock_ctx = (
@@ -434,6 +473,7 @@ def execute_sync(
             min_retention_ratio=min_retention_ratio,
             history_store=history_store,
             trigger_source=trigger_source,
+            progress_callback=progress_callback,
         )
 
 
@@ -449,6 +489,7 @@ def _execute_sync_locked(
     min_retention_ratio: float,
     history_store: Optional["HistoryStore"],
     trigger_source: str,
+    progress_callback: Optional[Callable[[str, int, int, Optional[str]], None]] = None,
 ) -> SyncRunOutcome:
     started_at = time.monotonic()
     active_notifier = notifier or NoOpNotifier()
@@ -473,10 +514,24 @@ def _execute_sync_locked(
         existing_version or "none",
     )
 
+    def _report_progress(
+        phase: str,
+        processed: int = 0,
+        total: int = 0,
+        detail: Optional[str] = None,
+    ) -> None:
+        if progress_callback is not None:
+            try:
+                progress_callback(phase, processed, total, detail)
+            except Exception:
+                pass
+
     try:
+        _report_progress("fetching", 0, 0, "교육청(jge.go.kr) 사용처 목록 수집 중")
         raw_records = fetcher.fetch_full_with_categories(
             max_pages_per_category=max_pages
         )
+        _report_progress("normalizing", len(raw_records), len(raw_records), "수집 데이터 정규화 중")
         normalized = normalize_records(raw_records)
 
         # 비정상 빈 수집 또는 기존 정상 데이터 대비 급감 시 기존 번들 덮어쓰기 차단
@@ -519,7 +574,17 @@ def _execute_sync_locked(
         prev_geocoded = int(existing_manifest.get("geocodedCount", 0)) if existing_manifest else 0
 
         # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상)
-        geocode_stats = geocoder.geocode_all(merged_stores)
+        _report_progress("geocoding", 0, len(merged_stores), "좌표 변환(지오코딩) 중")
+        geo_sig = inspect.signature(geocoder.geocode_all)
+        if "progress_callback" in geo_sig.parameters:
+            geocode_stats = geocoder.geocode_all(
+                merged_stores,
+                progress_callback=lambda done, total: _report_progress(
+                    "geocoding", done, total, "좌표 변환(지오코딩) 중"
+                ),
+            )
+        else:
+            geocode_stats = geocoder.geocode_all(merged_stores)
 
         # 실제 지오코더 활성 상태에서 대규모 수집 전건(100건 이상)의 좌표 변환이 0건이면 잘못된 번들 배포 차단
         if (
@@ -597,6 +662,7 @@ def _execute_sync_locked(
         }
         updated_count = len(updated_ids)
 
+        _report_progress("building", len(merged_stores), len(merged_stores), "정적 번들 및 이력 DB 반영 중")
         artifact: BuildArtifact = build_atomic_bundle(
             merged_stores,
             public_dir,
@@ -772,14 +838,30 @@ class BackgroundSyncScheduler:
         self._consecutive_failures = 0
         self.state.set_schedule_meta(interval_hours=self.interval_seconds / 3600.0)
 
-    def _has_valid_bundle(self) -> bool:
-        """H-4: manifest.json과 stores.json.gz가 모두 정상 존재·복원 가능한지 확인한다."""
-        if load_existing_manifest(self.public_dir) is None:
+    def _has_valid_bundle(self, *, deep_verify: bool = False) -> bool:
+        """manifest.json 및 stores.json.gz 존재·헤더를 경량 검증한다(deep_verify=True 시 전체 복원 검증)."""
+        manifest = load_existing_manifest(self.public_dir)
+        if manifest is None:
+            return False
+        try:
+            if int(manifest.get("totalCount", 0)) <= 0:
+                return False
+        except (TypeError, ValueError):
             return False
         data_path = self.public_dir / DATA_FILE_NAME
         if not data_path.is_file():
             return False
-        return bool(load_existing_stores(self.public_dir))
+        try:
+            if data_path.stat().st_size < 18:
+                return False
+            with data_path.open("rb") as fp:
+                if fp.read(2) != b"\x1f\x8b":
+                    return False
+        except OSError:
+            return False
+        if deep_verify:
+            return bool(load_existing_stores(self.public_dir))
+        return True
 
     def _compute_next_wait_seconds(self, outcome: Optional[SyncRunOutcome]) -> float:
         """수집 성공 시 정규 주기, 실패 시 번들 유무에 따른 지수 백오프 대기 시간(초)을 반환한다."""
@@ -841,6 +923,8 @@ class BackgroundSyncScheduler:
             kwargs["trigger_source"] = trigger_source
         if "stop_event" in sig.parameters:
             kwargs["stop_event"] = self._stop_event
+        if "progress_callback" in sig.parameters:
+            kwargs["progress_callback"] = self.state.set_progress
         return self.sync_fn(**kwargs)  # type: ignore[call-arg]
 
     def _run_with_lock_held(self, trigger_source: str) -> SyncDispatchResult:
@@ -982,7 +1066,7 @@ class BackgroundSyncScheduler:
         return max(0.0, self.interval_seconds - elapsed)
 
     def _loop(self) -> None:
-        if self.run_on_startup_if_empty and not self._has_valid_bundle():
+        if self.run_on_startup_if_empty and not self._has_valid_bundle(deep_verify=True):
             logger.info("초기 정상 번들(manifest.json/stores.json.gz)이 없어 최초 전체 수집을 시작합니다.")
             self.state.set_next_sync_at(None)
             result = self._dispatch_once(trigger_source="scheduler")

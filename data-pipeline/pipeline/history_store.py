@@ -25,7 +25,7 @@ from pipeline.geocoder import (
 )
 from pipeline.normalizer import NormalizedStore
 
-SCHEMA_SQL = """
+SCHEMA_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,
@@ -113,8 +113,12 @@ CREATE TABLE IF NOT EXISTS geocode_failures (
     occurred_at TEXT NOT NULL,
     FOREIGN KEY (run_id) REFERENCES sync_runs(id) ON DELETE CASCADE
 );
+"""
 
+SCHEMA_INDEXES_SQL = """
 CREATE INDEX IF NOT EXISTS idx_sync_runs_status_id ON sync_runs(status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_runs_failure_ref
+    ON sync_runs(failure_ref_run_id) WHERE failure_ref_run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_stores_master_status_geo ON stores_master(status, geocode_status);
 CREATE INDEX IF NOT EXISTS idx_stores_master_list_order
     ON stores_master(status ASC, COALESCE(deleted_at, last_updated_at, first_seen_at) DESC, sigungu ASC, name ASC);
@@ -126,6 +130,8 @@ CREATE INDEX IF NOT EXISTS idx_run_changes_store ON sync_run_changes(store_id, r
 CREATE INDEX IF NOT EXISTS idx_geo_fail_run_reason ON geocode_failures(run_id, reason_code);
 CREATE INDEX IF NOT EXISTS idx_geo_fail_store ON geocode_failures(store_id, run_id DESC);
 """
+
+SCHEMA_SQL = f"{SCHEMA_TABLES_SQL}\n{SCHEMA_INDEXES_SQL}"
 
 
 def _now_kst_iso(now: Optional[datetime] = None) -> str:
@@ -227,9 +233,9 @@ class HistoryStore:
             conn = self._connect()
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
+                # 1. 테이블 생성 -> 2. 구버전 컬럼 무중단 마이그레이션 -> 3. 인덱스 생성(신규 컬럼 참조 인덱스 안전 보장)
+                conn.executescript(SCHEMA_TABLES_SQL)
                 with conn:
-                    conn.executescript(SCHEMA_SQL)
-                    # 기존 DB 무중단 마이그레이션: sync_runs 실패 참조/정리 컬럼 보강
                     run_cols = {
                         row["name"]
                         for row in conn.execute("PRAGMA table_info(sync_runs)").fetchall()
@@ -240,6 +246,8 @@ class HistoryStore:
                         conn.execute(
                             "ALTER TABLE sync_runs ADD COLUMN failures_pruned INTEGER NOT NULL DEFAULT 0"
                         )
+                conn.executescript(SCHEMA_INDEXES_SQL)
+                with conn:
                     # 중복/미사용 인덱스 정리 (쓰기 비용 절감)
                     conn.execute("DROP INDEX IF EXISTS idx_stores_master_status")
                     conn.execute("DROP INDEX IF EXISTS idx_stores_master_name")
@@ -967,24 +975,38 @@ class HistoryStore:
                                 change_rows,
                             )
 
-                        # sync_runs 요약 카운트와 sync_run_changes 실제 레코드 수 일치 보장
+                        # sync_runs 요약 카운트·상태와 sync_run_changes 실제 레코드 수 일치 보장
+                        # (history.db 단독 초기화 후 no_change 수집 시에도 status='success'로 정합성 유지)
                         effective_added = sum(1 for row in change_rows if row[2] == "added")
                         effective_updated = sum(1 for row in change_rows if row[2] == "updated")
                         effective_removed = sum(1 for row in change_rows if row[2] == "removed")
+                        effective_status = (
+                            "success"
+                            if run_status == "no_change"
+                            and (
+                                effective_added > 0
+                                or effective_updated > 0
+                                or effective_removed > 0
+                            )
+                            else run_status
+                        )
                         if (
-                            effective_added != added_count
+                            effective_status != run_status
+                            or effective_added != added_count
                             or effective_updated != updated_count
                             or effective_removed != removed_count
                         ):
                             conn.execute(
                                 """
                                 UPDATE sync_runs
-                                   SET added_count = ?,
+                                   SET status = ?,
+                                       added_count = ?,
                                        updated_count = ?,
                                        removed_count = ?
                                  WHERE id = ?
                                 """,
                                 (
+                                    effective_status,
                                     effective_added,
                                     effective_updated,
                                     effective_removed,
@@ -1767,6 +1789,147 @@ class HistoryStore:
         finally:
             conn.close()
 
+    def iter_geocode_failures_csv_chunks(
+        self,
+        *,
+        run_id: Optional[int] = None,
+        reason_code: Optional[str] = None,
+        sigungu: Optional[str] = None,
+        q: Optional[str] = None,
+        batch_size: int = 500,
+    ) -> tuple[Optional[int], Iterator[bytes]]:
+        """지오코딩 실패 목록을 커서 청크 단위(UTF-8 BOM)로 스트리밍 생성한다."""
+        chunk_rows = max(50, int(batch_size))
+        conn = self._connect(autocommit=True)
+        try:
+            target_run_id = self._resolve_failure_run_id(conn, run_id)
+            if target_run_id is None:
+                conn.close()
+
+                def _empty_header() -> Iterator[bytes]:
+                    buf = io.StringIO()
+                    buf.write("\ufeff")
+                    csv.writer(buf).writerow(
+                        [
+                            "runId",
+                            "storeId",
+                            "sourceSeqNo",
+                            "sigungu",
+                            "name",
+                            "category",
+                            "address",
+                            "reasonCode",
+                            "reasonLabel",
+                            "reasonDetail",
+                            "attemptedQueries",
+                            "occurredAt",
+                        ]
+                    )
+                    yield buf.getvalue().encode("utf-8")
+
+                return None, _empty_header()
+
+            run_row = conn.execute(
+                "SELECT * FROM sync_runs WHERE id = ?",
+                (target_run_id,),
+            ).fetchone()
+            pruned = bool(run_row is not None and run_row["failures_pruned"])
+            source_run_id = (
+                int(run_row["failure_ref_run_id"])
+                if run_row is not None and run_row["failure_ref_run_id"] is not None
+                else target_run_id
+            )
+        except Exception:
+            conn.close()
+            raise
+
+        def _stream() -> Iterator[bytes]:
+            try:
+                buf = io.StringIO()
+                buf.write("\ufeff")
+                writer = csv.writer(buf)
+                writer.writerow(
+                    [
+                        "runId",
+                        "storeId",
+                        "sourceSeqNo",
+                        "sigungu",
+                        "name",
+                        "category",
+                        "address",
+                        "reasonCode",
+                        "reasonLabel",
+                        "reasonDetail",
+                        "attemptedQueries",
+                        "occurredAt",
+                    ]
+                )
+                yield buf.getvalue().encode("utf-8")
+                if pruned:
+                    return
+
+                where_clauses = ["run_id = ?"]
+                params: list = [source_run_id]
+                if reason_code and reason_code.strip():
+                    where_clauses.append("reason_code = ?")
+                    params.append(reason_code.strip())
+                if sigungu and sigungu.strip():
+                    where_clauses.append("sigungu = ?")
+                    params.append(sigungu.strip())
+                keyword = (q or "").strip()
+                if keyword:
+                    like = f"%{_escape_like(keyword)}%"
+                    where_clauses.append(
+                        "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([like, like, like, like, like])
+
+                where_sql = " AND ".join(where_clauses)
+                with self._read_transaction(conn):
+                    cur = conn.execute(
+                        f"""
+                        SELECT store_id, source_seq_no, sigungu, name, category, address,
+                               reason_code, reason_detail, attempted_queries, occurred_at
+                          FROM geocode_failures
+                         WHERE {where_sql}
+                         ORDER BY reason_code ASC, sigungu ASC, name ASC
+                        """,
+                        params,
+                    )
+                    while True:
+                        rows = cur.fetchmany(chunk_rows)
+                        if not rows:
+                            break
+                        chunk_buf = io.StringIO()
+                        chunk_writer = csv.writer(chunk_buf)
+                        for r in rows:
+                            try:
+                                attempted = json.loads(r["attempted_queries"] or "[]")
+                            except json.JSONDecodeError:
+                                attempted = []
+                            rcode = r["reason_code"]
+                            chunk_writer.writerow(
+                                [
+                                    target_run_id,
+                                    _sanitize_csv_cell(r["store_id"]),
+                                    r["source_seq_no"],
+                                    _sanitize_csv_cell(r["sigungu"]),
+                                    _sanitize_csv_cell(r["name"]),
+                                    _sanitize_csv_cell(_category_display_name(r["category"])),
+                                    _sanitize_csv_cell(r["address"]),
+                                    _sanitize_csv_cell(rcode),
+                                    _sanitize_csv_cell(FAIL_REASON_LABELS.get(rcode, rcode)),
+                                    _sanitize_csv_cell(r["reason_detail"]),
+                                    _sanitize_csv_cell(" | ".join(str(x) for x in attempted)),
+                                    r["occurred_at"],
+                                ]
+                            )
+                        yield chunk_buf.getvalue().encode("utf-8")
+            finally:
+                conn.close()
+
+        return target_run_id, _stream()
+
     def export_geocode_failures_csv(
         self,
         *,
@@ -1776,49 +1939,11 @@ class HistoryStore:
         q: Optional[str] = None,
     ) -> tuple[Optional[int], str]:
         """지오코딩 실패 목록을 UTF-8 BOM CSV 문자열로 내보낸다."""
-        result = self.list_geocode_failures(
+        target_run_id, chunks = self.iter_geocode_failures_csv_chunks(
             run_id=run_id,
             reason_code=reason_code,
             sigungu=sigungu,
             q=q,
-            page=1,
-            page_size=500000,
-            _enforce_page_limit=False,
         )
-        buf = io.StringIO()
-        buf.write("\ufeff")
-        writer = csv.writer(buf)
-        writer.writerow(
-            [
-                "runId",
-                "storeId",
-                "sourceSeqNo",
-                "sigungu",
-                "name",
-                "category",
-                "address",
-                "reasonCode",
-                "reasonLabel",
-                "reasonDetail",
-                "attemptedQueries",
-                "occurredAt",
-            ]
-        )
-        for item in result["items"]:
-            writer.writerow(
-                [
-                    item["runId"],
-                    _sanitize_csv_cell(item["storeId"]),
-                    item["sourceSeqNo"],
-                    _sanitize_csv_cell(item["sigungu"]),
-                    _sanitize_csv_cell(item["name"]),
-                    _sanitize_csv_cell(item["categoryName"]),
-                    _sanitize_csv_cell(item["address"]),
-                    _sanitize_csv_cell(item["reasonCode"]),
-                    _sanitize_csv_cell(item["reasonLabel"]),
-                    _sanitize_csv_cell(item["reasonDetail"]),
-                    _sanitize_csv_cell(" | ".join(item["attemptedQueries"])),
-                    item["occurredAt"],
-                ]
-            )
-        return result["runId"], buf.getvalue()
+        raw = b"".join(chunks)
+        return target_run_id, raw.decode("utf-8")

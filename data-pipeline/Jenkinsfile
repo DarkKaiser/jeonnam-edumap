@@ -147,7 +147,7 @@ pipeline {
                     sh """
                         if docker ps -a --filter name=^/${env.CONTAINER_NAME}\$ --format '{{.Names}}' | grep -q '^${env.CONTAINER_NAME}\$'; then
                             echo "기존 컨테이너 중지 중..."
-                            docker container stop ${env.CONTAINER_NAME} || true
+                            docker container stop -t 25 ${env.CONTAINER_NAME} || true
                             echo "기존 컨테이너 제거 중..."
                             docker container rm ${env.CONTAINER_NAME} || true
                         else

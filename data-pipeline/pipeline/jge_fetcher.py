@@ -547,6 +547,8 @@ class JgeFetcher:
 
         records_by_key: dict[str, RawStoreRecord] = {}
         for opt in options:
+            if self.delay_seconds > 0:
+                self._sleep_interruptible(self.delay_seconds)
             logger.info("공식 카테고리 수집 시작: %s (code=%s)", opt.label, opt.value)
             curr_page = 1
             total_pages: Optional[int] = None

@@ -227,6 +227,7 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
 
         csv_resp = http.get(f"{base}/api/geocode-failures/export.csv", timeout=5)
         assert csv_resp.status_code == 200
+        assert csv_resp.headers.get("Transfer-Encoding", "").lower() == "chunked"
         assert "목포미확인학원" in csv_resp.content.decode("utf-8-sig")
 
         # 4. 서버 로그 뷰어 (jeonnam-edumap-server.log가 1번째, error.log가 2번째) + 경로 순회/비로그(.env) 차단 + 초대형 run_id 방어

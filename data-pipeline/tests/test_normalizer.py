@@ -345,3 +345,40 @@ def test_m1_l1_sigungu_facility_prefix_protection_and_duplicate_field_merge():
     assert merged[0].category == "EDUCATION"
     assert merged[0].phone == "061-650-0000"
     assert merged[0].raw_category == "서점/문구"
+
+
+def test_short_sigungu_building_prefix_protection_and_metro_outside_combo():
+    """주소 첫 토큰 시·군 약칭 오감지 방어 및 광역접두사+광주5구/타시도 조합 보호를 검증한다."""
+    from pipeline.normalizer import normalize_address_with_sigungu
+
+    # 1. 유효한 시·군('순천시')에서 건물명이 타 시·군 약칭('보성', '영광', '장성')과 일치해도 덮어쓰지 않고 주소 보존
+    addr1, sg1 = normalize_address_with_sigungu("보성 상가 2층", "순천시")
+    assert sg1 == "순천시"
+    assert addr1 == "전남광주통합특별시 순천시 보성 상가 2층"
+
+    addr2, sg2 = normalize_address_with_sigungu("영광 아파트 101호", "목포시")
+    assert sg2 == "목포시"
+    assert addr2 == "전남광주통합특별시 목포시 영광 아파트 101호"
+
+    # 같은 시·군이라도 뒤에 '아파트'/'상가' 등 건물명 접미사가 바로 오면 건물명 훼손 금지
+    addr3, sg3 = normalize_address_with_sigungu("보성 아파트 101호", "보성군")
+    assert sg3 == "보성군"
+    assert addr3 == "전남광주통합특별시 보성군 보성 아파트 101호"
+
+    # 반면 실제 약칭 + 행정구역('목포 산정동 1732')은 정상 보정
+    addr4, sg4 = normalize_address_with_sigungu("전감광주통합특별시 목포 산정동 1732", "목포시")
+    assert sg4 == "목포시"
+    assert addr4 == "전남광주통합특별시 목포시 산정동 1732"
+
+    # 2. 광역 접두사 + 광주 5개 구 / 타 시·도 조합 주소가 전남 시·군 오기입에도 '전남 외'로 보호
+    combo_cases = [
+        ("담양", "전남광주통합특별시 북구 첨단과기로 235"),
+        ("화순", "전남광주통합특별시 동구 문화전당로 38"),
+        ("담양", "전남광주통합특별시 광주광역시 북구 첨단과기로 235"),
+        ("여수", "전남광주통합특별시 서울특별시 강남구 테헤란로 1"),
+    ]
+    for wrong_region, raw_addr in combo_cases:
+        assert normalize_sigungu(wrong_region, raw_addr) == "전남 외"
+        out_addr, out_sg = normalize_address_with_sigungu(raw_addr, "담양군")
+        assert out_sg == "전남 외"
+        assert out_addr == raw_addr

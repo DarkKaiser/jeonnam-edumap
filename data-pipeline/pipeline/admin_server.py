@@ -25,7 +25,12 @@ from pipeline.categories import (
 )
 from pipeline.geocoder import FAIL_REASON_LABELS
 from pipeline.history_store import HistoryStore
-from pipeline.scheduler import BackgroundSyncScheduler, SyncProcessLock, SyncState
+from pipeline.scheduler import (
+    BackgroundSyncScheduler,
+    SyncAlreadyRunningError,
+    SyncProcessLock,
+    SyncState,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -558,25 +563,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if method == "GET" and path == "/api/geocode-failures/export.csv":
-                target_run_id, csv_text = self.server.history_store.export_geocode_failures_csv(
-                    run_id=self._query_opt_int(params, "run_id"),
-                    reason_code=self._query_str(params, "reason_code"),
-                    sigungu=self._query_str(params, "sigungu"),
-                    q=self._query_str(params, "q"),
-                )
-                fname = (
-                    f"geocode_failures_run_{target_run_id}.csv"
-                    if target_run_id is not None
-                    else "geocode_failures.csv"
-                )
-                self._send_bytes(
-                    HTTPStatus.OK,
-                    csv_text.encode("utf-8"),
-                    "text/csv; charset=utf-8",
-                    extra_headers=[
-                        ("Content-Disposition", f'attachment; filename="{fname}"'),
-                    ],
-                )
+                self._handle_export_failures_csv(params)
                 return
 
             if method == "GET" and path == "/api/logs":
@@ -696,30 +683,42 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             and SyncProcessLock.is_locked(self.server.sync_lock_path)
         )
 
-        # H-1: 외부 CLI 비정상 종료 등으로 프로세스 락이 해제됐는데 DB에 running 회차가 고아 상태로 남은 경우 자동 복구
+        # H-1: 외부 CLI 비정상 종료 등으로 프로세스 락이 해제됐는데 DB에 running 회차가 고아 상태로 남은 경우
+        # 프로세스 락을 직접 획득한 블록 내부에서만 정리해 TOCTOU 경쟁 조건을 차단한다.
         if (
             latest_run_status == "running"
             and not in_process_running
             and not sync_lock_held
             and self.server.sync_lock_path is not None
         ):
-            reclaimed = self.server.history_store.mark_interrupted_runs(
-                min_age_seconds=10.0,
-                reason="외부 수집 프로세스가 비정상 종료되어 중단 상태로 자동 정리되었습니다.",
-            )
-            if reclaimed > 0:
-                logger.warning(
-                    "[admin] 고아 running 수집 회차 %d건을 자동 중단 정리했습니다.",
-                    reclaimed,
-                )
-                hist_stats = self.server.history_store.get_overview_stats()
-                latest_run = hist_stats.get("latestRun")
-                latest_run_status = latest_run.get("status") if latest_run else None
-                latest_run_time = (
-                    (latest_run.get("finishedAt") or latest_run.get("startedAt") or "")
-                    if latest_run
-                    else ""
-                )
+            reclaim_lock = SyncProcessLock(self.server.sync_lock_path)
+            try:
+                reclaim_lock.acquire(retry_attempts=1)
+            except SyncAlreadyRunningError:
+                sync_lock_held = True
+            except OSError:
+                pass
+            else:
+                try:
+                    reclaimed = self.server.history_store.mark_interrupted_runs(
+                        min_age_seconds=10.0,
+                        reason="외부 수집 프로세스가 비정상 종료되어 중단 상태로 자동 정리되었습니다.",
+                    )
+                finally:
+                    reclaim_lock.release()
+                if reclaimed > 0:
+                    logger.warning(
+                        "[admin] 고아 running 수집 회차 %d건을 자동 중단 정리했습니다.",
+                        reclaimed,
+                    )
+                    hist_stats = self.server.history_store.get_overview_stats()
+                    latest_run = hist_stats.get("latestRun")
+                    latest_run_status = latest_run.get("status") if latest_run else None
+                    latest_run_time = (
+                        (latest_run.get("finishedAt") or latest_run.get("startedAt") or "")
+                        if latest_run
+                        else ""
+                    )
 
         effective_in_progress = bool(
             in_process_running or sync_lock_held or latest_run_status == "running"
@@ -817,6 +816,54 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             HTTPStatus.ACCEPTED,
             {"ok": True, "message": "백그라운드 즉시 수집을 시작했습니다."},
         )
+
+    def _handle_export_failures_csv(self, params: dict[str, list[str]]) -> None:
+        """지오코딩 실패 CSV를 HTTP/1.1 chunked 스트리밍으로 전송해 대용량 내보내기 시 메모리 피크를 억제한다."""
+        target_run_id, chunks = self.server.history_store.iter_geocode_failures_csv_chunks(
+            run_id=self._query_opt_int(params, "run_id"),
+            reason_code=self._query_str(params, "reason_code"),
+            sigungu=self._query_str(params, "sigungu"),
+            q=self._query_str(params, "q"),
+        )
+        fname = (
+            f"geocode_failures_run_{target_run_id}.csv"
+            if target_run_id is not None
+            else "geocode_failures.csv"
+        )
+        headers_sent = False
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Transfer-Encoding", "chunked")
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self._send_common_security_headers()
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.end_headers()
+            headers_sent = True
+
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                self.wfile.write(chunk)
+                self.wfile.write(b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            if headers_sent:
+                self.close_connection = True
+            raise
+        except Exception:
+            if headers_sent:
+                self.close_connection = True
+            raise
+        finally:
+            if hasattr(chunks, "close"):
+                try:
+                    chunks.close()
+                except Exception:
+                    pass
 
     def _resolve_safe_log_file(self, filename: Optional[str]) -> Optional[Path]:
         if not filename or not _SAFE_LOG_FILENAME_RE.match(filename):

@@ -129,12 +129,14 @@ class StoreSyncManagerTest {
         """.trimIndent()
         server.enqueue(MockResponse().setResponseCode(200).setBody(badManifest))
         server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+        // SHA-256 불일치 시 1회 manifest 재조회에도 동일 불일치 해시가 반환되면 실패로 종료
+        server.enqueue(MockResponse().setResponseCode(200).setBody(badManifest))
 
         val hashFail = manager.syncFromRemote(force = true)
         assertTrue(hashFail is SyncResult.Failed)
         assertEquals(listOf(originalId), writer.stores.map { it.id })
 
-        // SHA-256 누락(빈 문자열) 시에도 무결성 검증 우회를 차단하고 기존 데이터 유지
+        // SHA-256 누락(빈 문자열) 시에도 번들 다운로드 전 즉시 차단하고 기존 데이터 유지
         val missingShaManifest = """
             {
               "version": "v-no-sha",
@@ -143,7 +145,6 @@ class StoreSyncManagerTest {
             }
         """.trimIndent()
         server.enqueue(MockResponse().setResponseCode(200).setBody(missingShaManifest))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
         val missingShaFail = manager.syncFromRemote(force = true)
         assertTrue(missingShaFail is SyncResult.Failed)
         assertEquals(listOf(originalId), writer.stores.map { it.id })
@@ -250,6 +251,59 @@ class StoreSyncManagerTest {
         assertTrue((result as SyncResult.Failed).message.contains("스키마 버전"))
         assertEquals(listOf(originalId), writer.stores.map { it.id })
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `번들 교체 찰나의 SHA-256 불일치 발생 시 manifest 재조회로 자동 복구한다`() = runTest {
+        val manager = createManager(server.url("/manifest.json").toString())
+        manager.ensureSeedLoaded()
+
+        val v2Json = """
+            [
+              {
+                "id": "v2-store",
+                "sourceSeqNo": 200,
+                "name": "새버전서점",
+                "category": "EDUCATION",
+                "rawCategory": "서점",
+                "sigungu": "여수시",
+                "address": "전남광주통합특별시 여수시 중앙로 200",
+                "latitude": 34.7604,
+                "longitude": 127.6622
+              }
+            ]
+        """.trimIndent()
+        val v2Gzip = gzip(v2Json.toByteArray(Charsets.UTF_8))
+        val v2Sha = StoreSyncManager.sha256Hex(v2Gzip)
+
+        val staleV1Manifest = """
+            {
+              "schemaVersion": 1,
+              "version": "20261207-080000-100",
+              "dataFile": "stores.json.gz",
+              "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+            }
+        """.trimIndent()
+        val freshV2Manifest = """
+            {
+              "schemaVersion": 1,
+              "version": "20261207-090000-200",
+              "dataFile": "stores.json.gz",
+              "sha256": "$v2Sha"
+            }
+        """.trimIndent()
+
+        // 1차 manifest(V1) -> 교체된 stores.json.gz(V2) -> 재조회 manifest(V2, 해시 일치로 재다운로드 없이 즉시 복구)
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("ETag", "\"etag-v1\"").setBody(staleV1Manifest))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(v2Gzip)))
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("ETag", "\"etag-v2\"").setBody(freshV2Manifest))
+
+        val res = manager.syncFromRemote(force = false)
+        assertTrue(res is SyncResult.Updated)
+        assertEquals("20261207-090000-200", (res as SyncResult.Updated).version)
+        assertEquals(listOf("v2-store"), writer.stores.map { it.id })
+        assertEquals("\"etag-v2\"", metaStore.readMetadata().manifestEtag)
+        assertEquals(3, server.requestCount)
     }
 
     private var currentTimeMillis: Long = 1700000000000L

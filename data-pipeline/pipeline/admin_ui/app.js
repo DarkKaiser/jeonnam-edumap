@@ -350,22 +350,43 @@
         statusLabel.textContent = "대기";
       }
 
-      // 즉시 수집 버튼 상태
+      // 즉시 수집 버튼 상태 및 실시간 진행률 포매팅
       const triggerBtn = document.getElementById("btn-trigger-sync");
       const inProgress = Boolean(data.sync?.syncInProgress);
+      const syncPhase = data.sync?.syncPhase || "";
+      const syncProcessed = Number(data.sync?.syncProcessed || 0);
+      const syncTotal = Number(data.sync?.syncTotal || 0);
+      const phaseLabelMap = {
+        starting: "수집 준비 중",
+        fetching: "교육청 목록 수집 중",
+        normalizing: "데이터 정규화 중",
+        geocoding: "좌표 변환(지오코딩) 중",
+        building: "번들 및 이력 DB 반영 중",
+      };
+      const phaseText = data.sync?.syncProgressDetail || phaseLabelMap[syncPhase] || "현재 백그라운드 수집 진행 중";
+      const pct = syncTotal > 0 ? Math.min(100, (syncProcessed / syncTotal) * 100) : null;
+      const progressText =
+        inProgress && syncTotal > 0
+          ? `${phaseText} (${fmtNum(syncProcessed)} / ${fmtNum(syncTotal)}건 · ${pct.toFixed(1)}%)`
+          : phaseText;
+
       triggerBtn.disabled = !data.canTriggerSync || inProgress;
-      triggerBtn.textContent = inProgress ? "수집 진행 중..." : "지금 즉시 수집 실행";
+      triggerBtn.textContent = inProgress
+        ? (pct !== null ? `수집 진행 중 (${Math.round(pct)}%)...` : "수집 진행 중...")
+        : "지금 즉시 수집 실행";
 
       // KPI 1: 이전 수집
       const latestRun = data.history?.latestRun;
       const lastSyncAt = latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt;
       document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
-      if (latestRun) {
+      if (inProgress) {
+        document.getElementById("kpi-last-sync-sub").textContent = progressText;
+      } else if (latestRun) {
         if (latestRun.status === "failed") {
           document.getElementById("kpi-last-sync-sub").textContent =
             `실패 (${latestRun.errorType || "Error"}): ${(latestRun.errorMessage || "").slice(0, 48)}`;
         } else if (latestRun.status === "running") {
-          document.getElementById("kpi-last-sync-sub").textContent = "현재 백그라운드 수집 진행 중";
+          document.getElementById("kpi-last-sync-sub").textContent = progressText;
         } else {
           document.getElementById("kpi-last-sync-sub").textContent =
             `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;

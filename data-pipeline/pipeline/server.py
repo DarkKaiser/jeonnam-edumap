@@ -345,8 +345,10 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
         snap = self.server.sync_state.snapshot()
         # 공개 엔드포인트에는 내부 예외 원문(lastError) 대신 오류 유무(hasError)만 노출
         has_error = bool(snap.pop("lastError", None))
+        is_ready = bool(snap.get("datasetVersion")) and int(snap.get("totalCount", 0)) > 0
         body = {
             "status": "ok",
+            "ready": is_ready,
             **self.server.build_meta,
             **snap,
             "hasError": has_error,
@@ -552,6 +554,7 @@ def main() -> None:
     def _run_sync(
         trigger_source: str = "scheduler",
         stop_event: Optional[threading.Event] = None,
+        progress_callback=None,
     ):
         fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
         geo_client = build_geocoder_client_from_env(stop_event=stop_event)
@@ -576,12 +579,11 @@ def main() -> None:
                 min_retention_ratio=min_retention_ratio,
                 history_store=history_store,
                 trigger_source=trigger_source,
+                progress_callback=progress_callback,
             )
         finally:
-            fetcher.session.close()
-            geo_session = getattr(geo_client, "session", None)
-            if geo_session is not None:
-                geo_session.close()
+            fetcher.close()
+            geo_client.close()
 
     scheduler = BackgroundSyncScheduler(
         sync_fn=_run_sync,
@@ -670,7 +672,7 @@ def main() -> None:
             admin_httpd.server_close()
         if admin_thread is not None:
             admin_thread.join(timeout=5.0)
-        scheduler.stop(timeout=5.0)
+        scheduler.stop(timeout=15.0)
         BaseNotifier.shutdown_executor(wait=False)
         httpd.server_close()
         logger.info("jeonnam-edumap-server 종료 완료.")

@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 logged_in_execute_sync = False
             finally:
-                fetcher.session.close()
+                fetcher.close()
 
         if args.seed_output:
             stores = load_existing_stores(args.output_dir)
@@ -317,10 +317,9 @@ def main(argv: list[str] | None = None) -> int:
                     logger.exception("CLI 오류 알림 발송 중 추가 오류가 발생했습니다.")
         raise
     finally:
-        session = getattr(geocoder_client, "session", None)
-        if session is not None and hasattr(session, "close"):
+        if geocoder_client is not None:
             try:
-                session.close()
+                geocoder_client.close()
             except Exception:
                 pass
         logging.shutdown()

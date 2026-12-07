@@ -467,3 +467,43 @@ def test_l1_empty_notice_variants_and_effective_page_size_correction():
     parsed_small = parse_jge_list_html(small_page_html, list_co=50)
     assert parsed_small.total_count == 10
     assert parsed_small.total_pages == 5
+
+
+def test_fetch_full_with_categories_applies_delay_between_categories(monkeypatch: pytest.MonkeyPatch):
+    """카테고리 전환 시에도 delay_seconds 요청 간격이 누락 없이 적용되는지 검증한다."""
+    slept: list[float] = []
+    monkeypatch.setattr("pipeline.jge_fetcher.time.sleep", lambda sec: slept.append(sec))
+
+    cat_html = """
+    <html><body>
+      <div class="board_info">총 1건 (1 / 1 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>여수</td><td>여수서점</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def post(self, url, data=None, timeout=None):
+            if not data.get("searchCate1"):
+                return FakeResp(SAMPLE_HTML_PAGE_1)
+            return FakeResp(cat_html)
+
+    fetcher = JgeFetcher(list_co=50, delay_seconds=0.25, session=FakeSession())  # type: ignore[arg-type]
+    fetcher.fetch_full_with_categories(max_pages_per_category=1)
+    # 3개 카테고리 진입 전마다 각 1회씩 총 3회 대기
+    assert slept == [0.25, 0.25, 0.25]

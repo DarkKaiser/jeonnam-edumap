@@ -1225,3 +1225,92 @@ def test_h2_m2_m3_m4_l2_outside_keyword_hyphen_ho_reused_meta_warmup_stop_408_an
     ).geocode_all([empty_store])
     assert l2_stats2.cache_hits == 1
     assert l2_cache._dirty is False
+
+
+def test_sqlite_lock_not_treated_as_corruption_emd_noise_filter_and_jeonnam_sido_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """SQLite database is locked 비초기화, extract_eupmyeondong 오추출·부분문자열 오매칭 차단,
+    전남 22개 시·군 시·도 명시 검증 및 클라이언트 close() 컨텍스트 매니저를 검증한다."""
+    import sqlite3
+    from pipeline.geocoder import (
+        GeocodeResult,
+        NaverGeocoderClient,
+        _eupmyeondong_matches_text,
+        extract_eupmyeondong,
+    )
+
+    # 1. SQLite database is locked(OperationalError) 발생 시 정상 DB를 .corrupt로 격리하지 않고 예외 전파
+    db_path = tmp_path / "locked_cache.db"
+    valid_cache = GeocodeCache(db_path)
+    valid_cache.put(
+        "여수시|전남광주통합특별시 여수시 중앙로 1|바다서점",
+        GeocodeResult(34.7604, 127.6622, matched_query="여수시 중앙로 1", stage="stage3_core_road"),
+    )
+    valid_cache.save()
+
+    orig_connect = GeocodeCache._connect_sqlite
+
+    def _raise_locked(self, *, set_wal: bool = False):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(GeocodeCache, "_connect_sqlite", _raise_locked)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        GeocodeCache(db_path)
+    monkeypatch.setattr(GeocodeCache, "_connect_sqlite", orig_connect)
+    # 정상 DB가 그대로 보존되고 .corrupt 백업이 생성되지 않아야 함
+    assert db_path.exists()
+    assert not list(tmp_path.glob("locked_cache.db.corrupt.*"))
+    reloaded = GeocodeCache(db_path)
+    assert reloaded.get("여수시|전남광주통합특별시 여수시 중앙로 1|바다서점") is not None
+
+    # 진짜 손상된 SQLite 파일은 기존대로 .corrupt.<ts> 백업 후 초기화
+    corrupt_db = tmp_path / "corrupt_cache.db"
+    corrupt_db.write_bytes(b"this is not a valid sqlite database file!")
+    recovered_cache = GeocodeCache(corrupt_db)
+    assert recovered_cache._data == {}
+    assert list(tmp_path.glob("corrupt_cache.db.corrupt.*"))
+
+    # 2. extract_eupmyeondong 일반 단어('아트갤러리', '베이커리', '관리동', 'A동', '아동') 오추출 차단
+    assert extract_eupmyeondong("전남광주통합특별시 순천시 왕지4길 10 아트갤러리 2층", "순천시") is None
+    assert extract_eupmyeondong("전남광주통합특별시 여수시 시청로 10 패밀리 베이커리 1층", "여수시") is None
+    assert extract_eupmyeondong("전남광주통합특별시 나주시 빛가람로 100 관리동 A동", "나주시") is None
+    assert extract_eupmyeondong("전남광주통합특별시 여수시 웅천중앙로 47 (웅천동, 지웰3차 301동)", "여수시") == "웅천동"
+    assert extract_eupmyeondong("전남광주통합특별시 순천시 해룡면 신대리 매안로 10 아트갤러리", "순천시") == "해룡면"
+
+    # 3. preferred_eupmyeondong 경계 기반 매칭 ('남면'이 '운남면'에 오매칭되지 않아야 함)
+    assert _eupmyeondong_matches_text("남면", "전남 무안군 운남면 123") is False
+    assert _eupmyeondong_matches_text("남면", "전남 담양군 남면 123") is True
+    assert _eupmyeondong_matches_text("산동", "전남 여수시 연산동 10") is False
+
+    # 4. 전남 22개 시·군 키워드 폴백 시 expected_sido='전남' 전달 및 타 시·도 문서 차단
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "전남 여수시 중앙동 1"}, expected_sigungu="여수시", expected_sido="전남"
+    ) is True
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "전라남도 여수시 중앙동 1"}, expected_sigungu="여수시", expected_sido="전남"
+    ) is True
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "전남광주통합특별시 여수시 중앙동 1"}, expected_sigungu="여수시", expected_sido="전남"
+    ) is True
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "경남 여수시 가짜동 1"}, expected_sigungu="여수시", expected_sido="전남"
+    ) is False
+
+    # 5. KakaoGeocoderClient / NaverGeocoderClient 컨텍스트 매니저 및 close() 호출 검증
+    class CloseSpySession:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    s_kakao = CloseSpySession()
+    with KakaoGeocoderClient("key", session=s_kakao):  # type: ignore[arg-type]
+        pass
+    assert s_kakao.closed is True
+
+    s_naver = CloseSpySession()
+    with NaverGeocoderClient("id", "sec", session=s_naver):  # type: ignore[arg-type]
+        pass
+    assert s_naver.closed is True

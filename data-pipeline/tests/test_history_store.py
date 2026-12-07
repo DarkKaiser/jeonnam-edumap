@@ -973,3 +973,92 @@ def test_d1_d2_h1_journal_limit_content_change_and_stale_running_reclaim(tmp_pat
     assert reclaimed == 1
     assert store.get_run(old_run)["status"] == "failed"  # type: ignore[index]
     assert store.get_run(fresh_run)["status"] == "running"  # type: ignore[index]
+
+
+def test_no_change_backfill_status_consistency_index_and_streaming_csv(tmp_path: Path):
+    """history.db 단독 초기화 후 changed=False 수집 시 status='success' 정합성,
+    idx_sync_runs_failure_ref 부분 인덱스 및 청크 CSV 스트리밍을 검증한다."""
+    import sqlite3
+
+    db_path = tmp_path / "history" / "audit_history.db"
+    store = HistoryStore(db_path)
+
+    # 1. 부분 인덱스 idx_sync_runs_failure_ref 존재 확인
+    conn = sqlite3.connect(str(db_path))
+    try:
+        idx_names = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+        assert "idx_sync_runs_failure_ref" in idx_names
+    finally:
+        conn.close()
+
+    # 2. history.db가 빈 상태에서 changed=False로 complete_run 호출 시
+    #    stores_master 백필(added_count=1)과 일치하도록 status='success'로 보정되어야 함
+    t0 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=KST)
+    s_fail = _store("sf1", "실패서점", lat=None, lng=None)
+    geo_stats = GeocodeStats(
+        total=1,
+        cache_hits=1,
+        api_calls=0,
+        succeeded=0,
+        failed=1,
+        failures=(
+            GeocodeFailureRecord(
+                store_id="sf1",
+                source_seq_no=1,
+                sigungu="여수시",
+                name="실패서점",
+                category="EDUCATION",
+                address=s_fail.address,
+                reason_code=FAIL_REASON_NO_RESULT,
+                reason_detail="결과 없음",
+                attempted_queries=("stage1_official:여수시",),
+            ),
+        ),
+        store_results={
+            "sf1": GeocodeResult(
+                None,
+                None,
+                stage="failed",
+                fail_reason_code=FAIL_REASON_NO_RESULT,
+                fail_reason_detail="결과 없음",
+                attempted_queries=("stage1_official:여수시",),
+            )
+        },
+    )
+    run_id = store.start_run(mode="full", trigger_source="scheduler", started_at=t0)
+    store.complete_run(
+        run_id,
+        changed=False,
+        version="v1",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=0,
+        ungeocoded_count=1,
+        elapsed_seconds=0.5,
+        geocode_stats=geo_stats,
+        merged_stores=[s_fail],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+    run_info = store.get_run(run_id)
+    assert run_info is not None
+    assert run_info["addedCount"] == 1
+    assert run_info["status"] == "success"
+
+    # 3. 청크 CSV 스트리밍 출력 검증
+    target_id, chunks = store.iter_geocode_failures_csv_chunks(run_id=run_id, batch_size=50)
+    assert target_id == run_id
+    chunk_list = list(chunks)
+    assert len(chunk_list) >= 2  # 헤더 청크 + 데이터 청크
+    csv_text = b"".join(chunk_list).decode("utf-8-sig")
+    assert "실패서점" in csv_text
+    assert "NO_RESULT" in csv_text
