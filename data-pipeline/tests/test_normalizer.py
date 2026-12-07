@@ -181,3 +181,30 @@ def test_resolve_category_code_word_boundary_and_book_rental():
     # '도서대여'는 '도서'(EDUCATION)가 아닌 ARTS_EXPERIENCE로 분류되어야 함
     assert resolve_category_code(raw_category="도서대여점") == "ARTS_EXPERIENCE"
     assert resolve_category_code(raw_category="도서 판매") == "EDUCATION"
+    # C-05: official_label에도 영문 약어 단어 경계 매칭이 일관 적용되어야 함
+    assert resolve_category_code(official_label="Fitness Club") == "OTHER"
+    assert resolve_category_code(official_label="it 기기") == "IT_DEVICES"
+
+
+def test_c02_sigungu_syncs_with_detected_address_and_c05_avoids_mid_address_false_positive():
+    from pipeline.normalizer import compute_raw_record_id
+
+    # C-02: 원본 지역 컬럼('여수')과 주소 앞부분 시·군('순천시')이 불일치하면 주소 시·군으로 일관 동기화
+    rec = RawStoreRecord(
+        source_seq_no=777,
+        region="여수",
+        name="순천중앙서점",
+        raw_category="서점",
+        address="전남광주통합특별시 순천시 중앙로 10",
+        official_category_label="교육활동",
+    )
+    normalized = normalize_records([rec])
+    assert len(normalized) == 1
+    assert normalized[0].sigungu == "순천시"
+    assert normalized[0].address == "전남광주통합특별시 순천시 중앙로 10"
+    assert normalized[0].id == compute_raw_record_id(rec)
+
+    # C-05: 관외 주소 뒷부분에 전남 시·군명이 포함되어도 오탐하지 않고 '전남 외' 유지
+    assert normalize_sigungu("", "서울특별시 강남구 여수시청방면길 1") == "전남 외"
+    assert normalize_sigungu("", "광주광역시 광산구 나주시방면 10") == "전남 외"
+    assert normalize_sigungu("", "순천시옥천길 12") == "순천시"

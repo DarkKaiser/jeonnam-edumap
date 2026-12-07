@@ -36,10 +36,15 @@ JEONNAM_LAT_MAX = 35.6
 JEONNAM_LNG_MIN = 125.0
 JEONNAM_LNG_MAX = 128.0
 
-# 괄호·층/호수·상호 꼬리표 제거용 정규식
+# 괄호·층/호수·상호 꼬리표 제거용 정규식 (한글 뒤 공백 없이 붙은 '상가1층', '건물301호', '상가B1층' 포함)
 _PAREN_RE = re.compile(r"\([^)]*\)")
 _FLOOR_UNIT_RE = re.compile(
-    r"(?:\b지하\s*\d+층|\b[Bb]?\d+(?:,\d+)*층|\b\d+(?:,\d+)*호|\b\d+동\s*\d+호|외\s*\d+필지|외\s*\d+-\d+).*$"
+    r"(?:(?:^|\s|(?<=[가-힣A-Za-z]))지하\s*\d+층"
+    r"|(?:^|\s|(?<=[가-힣]))[Bb]\d+(?:,\d+)*층"
+    r"|(?<!\d)\d+(?:,\d+)*층"
+    r"|(?<!\d)\d+(?:,\d+)*호(?!점)"
+    r"|(?<!\d)\d+동\s*\d+호(?!점)"
+    r"|외\s*\d+필지|외\s*\d+-\d+).*$"
 )
 _ROAD_CORE_RE = re.compile(
     r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9\s]+?(?:(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)"
@@ -71,7 +76,6 @@ _KNOWN_ADDRESS_TYPOS: tuple[tuple[str, str], ...] = (
     ("무안군 일로읍 오룡교율고", "무안군 일로읍 오룡교육로"),
     ("진도군 진동남동1길", "진도군 진도읍 남동1길"),
     ("수시아이파트", "수시아파트"),
-    ("나주시 나주읍", "나주시 남평읍"),
     ("보성군 조성읍", "보성군 조성면"),
     ("여수시 여수로 대치3길", "여수시 대치3길"),
     ("장성군 삼계면 능선올", "장성군 삼계면 능성로"),
@@ -268,7 +272,13 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
 class BaseGeocoderClient:
     """지오코딩 API 클라이언트 인터페이스."""
 
-    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+    supports_keyword_search: bool = False
+
+    def geocode_address(
+        self,
+        query: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
         raise NotImplementedError
 
     def geocode_keyword(
@@ -279,16 +289,41 @@ class BaseGeocoderClient:
         return None
 
 
+def _parse_retry_after_seconds(
+    resp: object,
+    default_delay: float,
+    *,
+    max_wait: float = 30.0,
+) -> float:
+    """HTTP 429 응답의 Retry-After 헤더(초)를 파싱해 안전한 대기 시간을 반환한다."""
+    headers = getattr(resp, "headers", None)
+    if headers and hasattr(headers, "get"):
+        raw = headers.get("Retry-After")
+        if raw is not None:
+            try:
+                parsed = float(str(raw).strip())
+                if parsed >= 0:
+                    return min(max_wait, parsed)
+            except (TypeError, ValueError):
+                pass
+    return max(0.0, default_delay)
+
+
 class NoOpGeocoderClient(BaseGeocoderClient):
     """오프라인 테스트/비활성용 더미 지오코더."""
 
-    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+    def geocode_address(
+        self,
+        query: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
         return None
 
 
 class KakaoGeocoderClient(BaseGeocoderClient):
     """카카오 로컬 API (주소 검색 + 키워드 보조 검색)."""
 
+    supports_keyword_search: bool = True
     ADDRESS_URL = "https://dapi.kakao.com/v2/local/search/address.json"
     KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
 
@@ -315,6 +350,25 @@ class KakaoGeocoderClient(BaseGeocoderClient):
     def _doc_matches_sigungu(doc: dict, expected_sigungu: Optional[str]) -> bool:
         if not expected_sigungu or expected_sigungu == "전남 외":
             return True
+        short_name = expected_sigungu[:-1] if len(expected_sigungu) >= 2 else expected_sigungu
+
+        # 1순위: 카카오 address.json 응답의 구조화 시·군 필드(region_2depth_name) 검증
+        structured_regions: list[str] = []
+        for nested_key in ("road_address", "address"):
+            nested = doc.get(nested_key)
+            if isinstance(nested, dict):
+                r2 = str(nested.get("region_2depth_name") or "").strip()
+                if r2:
+                    structured_regions.append(r2)
+        if structured_regions:
+            return any(
+                r2 == expected_sigungu
+                or r2 == short_name
+                or expected_sigungu in r2.split()
+                for r2 in structured_regions
+            )
+
+        # 2순위: 키워드 검색 등 구조화 필드가 없는 응답은 address_name/road_address_name 검증
         addr_text = " ".join(
             filter(
                 None,
@@ -327,9 +381,10 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         if not addr_text.strip():
             # 주소 메타가 없는 모의 응답 등은 기존 동작 호환을 위해 허용
             return True
-        short_name = expected_sigungu[:-1] if len(expected_sigungu) >= 2 else expected_sigungu
         return expected_sigungu in addr_text or (
-            f"전남 {short_name}" in addr_text or f"전라남도 {short_name}" in addr_text
+            f"전남 {short_name}" in addr_text
+            or f"전라남도 {short_name}" in addr_text
+            or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
         )
 
     def _request(
@@ -365,8 +420,11 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 )
             if resp.status_code == 429:
                 if attempt < self.max_retries:
-                    if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    wait_sec = _parse_retry_after_seconds(
+                        resp, self.retry_backoff_seconds * (2**attempt)
+                    )
+                    if wait_sec > 0:
+                        time.sleep(wait_sec)
                     continue
                 raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
             if resp.status_code >= 500:
@@ -405,8 +463,18 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 continue
         return None
 
-    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
-        return self._request(self.ADDRESS_URL, query, size=1)
+    def geocode_address(
+        self,
+        query: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
+        size = 5 if expected_sigungu and expected_sigungu != "전남 외" else 1
+        return self._request(
+            self.ADDRESS_URL,
+            query,
+            size=size,
+            expected_sigungu=expected_sigungu,
+        )
 
     def geocode_keyword(
         self,
@@ -445,7 +513,11 @@ class NaverGeocoderClient(BaseGeocoderClient):
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
 
-    def geocode_address(self, query: str) -> Optional[tuple[float, float]]:
+    def geocode_address(
+        self,
+        query: str,
+        expected_sigungu: Optional[str] = None,
+    ) -> Optional[tuple[float, float]]:
         resp = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -470,8 +542,11 @@ class NaverGeocoderClient(BaseGeocoderClient):
                 raise GeocoderAuthError(f"네이버 Geocoding API 인증 실패 (HTTP {resp.status_code})")
             if resp.status_code == 429:
                 if attempt < self.max_retries:
-                    if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    wait_sec = _parse_retry_after_seconds(
+                        resp, self.retry_backoff_seconds * (2**attempt)
+                    )
+                    if wait_sec > 0:
+                        time.sleep(wait_sec)
                     continue
                 raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
             if resp.status_code >= 500:
@@ -502,10 +577,11 @@ class NaverGeocoderClient(BaseGeocoderClient):
 
 
 class GeocodeCache:
-    """영속 지오코딩 캐시 (원자적 체크포인트 저장 지원)."""
+    """영속 지오코딩 캐시 (컴팩트 JSON 저장, 원자적 체크포인트, 장기 미사용 키 GC 지원)."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, gc_max_age_days: int = 180) -> None:
         self.path = path
+        self.gc_max_age_days = max(0, int(gc_max_age_days))
         self._data: dict[str, dict] = {}
         self._dirty = False
         self.load()
@@ -585,12 +661,40 @@ class GeocodeCache:
         self._data[key] = entry
         self._dirty = True
 
+    def prune_stale(
+        self,
+        active_keys: Optional[set[str]] = None,
+        *,
+        max_age_days: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> int:
+        """현재 활성 목록에 없으면서 max_age_days 이상 오래된 구 캐시 키를 정리한다."""
+        days = self.gc_max_age_days if max_age_days is None else max(0, int(max_age_days))
+        if days <= 0 or not self._data:
+            return 0
+        cutoff = (now or datetime.now(_KST)).astimezone(_KST) - timedelta(days=days)
+        active = active_keys or set()
+        stale_keys: list[str] = []
+        for key in list(self._data.keys()):
+            if key in active:
+                continue
+            updated_at = self.get_updated_at(key)
+            if updated_at is None or updated_at.astimezone(_KST) < cutoff:
+                stale_keys.append(key)
+        for key in stale_keys:
+            del self._data[key]
+        if stale_keys:
+            self._dirty = True
+            logger.info("지오코딩 캐시 오래된 비활성 키 %d건을 정리했습니다.", len(stale_keys))
+        return len(stale_keys)
+
     def save(self) -> None:
         if not self._dirty and self.path.exists():
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-        payload = json.dumps(self._data, ensure_ascii=False, indent=2)
+        # 컴팩트 JSON 직렬화로 SD카드 쓰기량 및 파일 크기를 절감
+        payload = json.dumps(self._data, ensure_ascii=False, separators=(",", ":"))
         with tmp_path.open("w", encoding="utf-8") as fp:
             fp.write(payload)
             fp.flush()
@@ -614,6 +718,7 @@ class StoreGeocoder:
         request_delay_seconds: float = 0.05,
         retry_failed_cache: bool = False,
         failed_cache_retry_days: int = 0,
+        max_consecutive_transient_errors: int = 10,
     ) -> None:
         self.client = client
         self.cache = cache
@@ -622,11 +727,20 @@ class StoreGeocoder:
         self.request_delay_seconds = max(0.0, request_delay_seconds)
         self.retry_failed_cache = retry_failed_cache
         self.failed_cache_retry_days = max(0, int(failed_cache_retry_days))
+        self.max_consecutive_transient_errors = max(0, int(max_consecutive_transient_errors))
+        try:
+            addr_sig = inspect.signature(client.geocode_address)
+            self._address_accepts_sigungu = "expected_sigungu" in addr_sig.parameters
+        except (TypeError, ValueError):
+            self._address_accepts_sigungu = False
         try:
             sig = inspect.signature(client.geocode_keyword)
             self._keyword_accepts_sigungu = "expected_sigungu" in sig.parameters
         except (TypeError, ValueError):
             self._keyword_accepts_sigungu = False
+        self._supports_keyword = bool(
+            getattr(client, "supports_keyword_search", False)
+        ) or (type(client).geocode_keyword is not BaseGeocoderClient.geocode_keyword)
 
     def _should_use_cached_entry(self, key: str, cached: GeocodeResult, sigungu: str) -> bool:
         """캐시 엔트리를 재사용할지 여부를 판별한다(성공 좌표 재검증 + 실패 캐시 쿨다운 지원)."""
@@ -685,7 +799,6 @@ class StoreGeocoder:
             )
 
         api_calls = 0
-        transient_error_message: Optional[str] = None
         out_of_bounds_sample: Optional[tuple[str, str, float, float]] = None
         attempted_queries: list[str] = []
 
@@ -694,10 +807,23 @@ class StoreGeocoder:
             attempted_queries.append(f"{stage}:{query}")
             api_calls += 1
             try:
-                coords = self.client.geocode_address(query)
+                if self._address_accepts_sigungu:
+                    coords = self.client.geocode_address(query, expected_sigungu=store.sigungu)
+                else:
+                    coords = self.client.geocode_address(query)
             except GeocoderTransientError as exc:
-                transient_error_message = str(exc)
-                coords = None
+                # 일시 장애 시 하위 폴백 폭주 및 부정확한 키워드 좌표 영속 캐싱 방지를 위해 즉시 중단
+                return (
+                    GeocodeResult(
+                        latitude=None,
+                        longitude=None,
+                        stage="transient_error",
+                        fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+                        fail_reason_detail=f"지오코딩 API 일시 오류: {exc}",
+                        attempted_queries=tuple(attempted_queries),
+                    ),
+                    api_calls,
+                )
             if self.request_delay_seconds > 0:
                 time.sleep(self.request_delay_seconds)
             if coords:
@@ -715,77 +841,74 @@ class StoreGeocoder:
                 if out_of_bounds_sample is None:
                     out_of_bounds_sample = (stage, query, coords[0], coords[1])
 
-        # 3단계 최종 폴백: 상호명 / 정제 상호명 / 아파트·건물명 키워드 검색
-        keyword_candidates: list[tuple[str, str]] = []
-        seen_keywords: set[str] = set()
+        # 3단계 최종 폴백: 키워드 검색을 지원하는 클라이언트(카카오 등)에서만 실행
+        if self._supports_keyword:
+            keyword_candidates: list[tuple[str, str]] = []
+            seen_keywords: set[str] = set()
 
-        def _add_kw(stage_name: str, kw: Optional[str]) -> None:
-            v = re.sub(r"\s+", " ", (kw or "").strip())
-            if v and v not in seen_keywords:
-                seen_keywords.add(v)
-                keyword_candidates.append((stage_name, v))
+            def _add_kw(stage_name: str, kw: Optional[str]) -> None:
+                v = re.sub(r"\s+", " ", (kw or "").strip())
+                if v and v not in seen_keywords:
+                    seen_keywords.add(v)
+                    keyword_candidates.append((stage_name, v))
 
-        base_keyword = (
-            f"{store.sigungu} {store.name}"
-            if store.sigungu != "전남 외"
-            else store.name
-        )
-        _add_kw("stage3_keyword", base_keyword)
-
-        cleaned_name = clean_store_name_for_keyword(store.name)
-        if cleaned_name and cleaned_name != store.name.strip():
-            clean_kw = (
-                f"{store.sigungu} {cleaned_name}"
+            base_keyword = (
+                f"{store.sigungu} {store.name}"
                 if store.sigungu != "전남 외"
-                else cleaned_name
+                else store.name
             )
-            _add_kw("stage3_clean_keyword", clean_kw)
+            _add_kw("stage3_keyword", base_keyword)
 
-        _add_kw(
-            "stage3_building_keyword",
-            extract_building_keyword(store.address, store.sigungu),
-        )
+            cleaned_name = clean_store_name_for_keyword(store.name)
+            if cleaned_name and cleaned_name != store.name.strip():
+                clean_kw = (
+                    f"{store.sigungu} {cleaned_name}"
+                    if store.sigungu != "전남 외"
+                    else cleaned_name
+                )
+                _add_kw("stage3_clean_keyword", clean_kw)
 
-        for kw_stage, kw in keyword_candidates:
-            attempted_queries.append(f"{kw_stage}:{kw}")
-            api_calls += 1
-            try:
-                if self._keyword_accepts_sigungu:
-                    coords = self.client.geocode_keyword(kw, expected_sigungu=store.sigungu)
-                else:
-                    coords = self.client.geocode_keyword(kw)
-            except GeocoderTransientError as exc:
-                transient_error_message = str(exc)
-                coords = None
-            if self.request_delay_seconds > 0:
-                time.sleep(self.request_delay_seconds)
-            if coords:
-                if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+            _add_kw(
+                "stage3_building_keyword",
+                extract_building_keyword(store.address, store.sigungu),
+            )
+
+            for kw_stage, kw in keyword_candidates:
+                attempted_queries.append(f"{kw_stage}:{kw}")
+                api_calls += 1
+                try:
+                    if self._keyword_accepts_sigungu:
+                        coords = self.client.geocode_keyword(kw, expected_sigungu=store.sigungu)
+                    else:
+                        coords = self.client.geocode_keyword(kw)
+                except GeocoderTransientError as exc:
                     return (
                         GeocodeResult(
-                            latitude=round(coords[0], 6),
-                            longitude=round(coords[1], 6),
-                            matched_query=kw,
-                            stage=kw_stage,
+                            latitude=None,
+                            longitude=None,
+                            stage="transient_error",
+                            fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
+                            fail_reason_detail=f"지오코딩 API 일시 오류: {exc}",
                             attempted_queries=tuple(attempted_queries),
                         ),
                         api_calls,
                     )
-                if out_of_bounds_sample is None:
-                    out_of_bounds_sample = (kw_stage, kw, coords[0], coords[1])
-
-        if transient_error_message is not None:
-            return (
-                GeocodeResult(
-                    latitude=None,
-                    longitude=None,
-                    stage="transient_error",
-                    fail_reason_code=FAIL_REASON_TRANSIENT_ERROR,
-                    fail_reason_detail=f"지오코딩 API 일시 오류: {transient_error_message}",
-                    attempted_queries=tuple(attempted_queries),
-                ),
-                api_calls,
-            )
+                if self.request_delay_seconds > 0:
+                    time.sleep(self.request_delay_seconds)
+                if coords:
+                    if is_valid_coordinate(coords[0], coords[1], store.sigungu):
+                        return (
+                            GeocodeResult(
+                                latitude=round(coords[0], 6),
+                                longitude=round(coords[1], 6),
+                                matched_query=kw,
+                                stage=kw_stage,
+                                attempted_queries=tuple(attempted_queries),
+                            ),
+                            api_calls,
+                        )
+                    if out_of_bounds_sample is None:
+                        out_of_bounds_sample = (kw_stage, kw, coords[0], coords[1])
 
         if out_of_bounds_sample is not None:
             ob_stage, ob_query, ob_lat, ob_lng = out_of_bounds_sample
@@ -864,6 +987,8 @@ class StoreGeocoder:
         failed_records: list[GeocodeFailureRecord] = []
         store_results: dict[str, GeocodeResult] = {}
         processed_since_checkpoint = 0
+        consecutive_transient_errors = 0
+        completed_all = False
 
         try:
             for store in stores:
@@ -919,10 +1044,27 @@ class StoreGeocoder:
                 if result.stage not in ("transient_error", "noop"):
                     self.cache.put(key, result)
 
-                if result.latitude is not None and result.longitude is not None:
-                    succeeded += 1
-                else:
+                if result.stage == "transient_error":
+                    consecutive_transient_errors += 1
                     failed_records.append(self._build_failure_record(store, result))
+                    if (
+                        self.max_consecutive_transient_errors > 0
+                        and consecutive_transient_errors >= self.max_consecutive_transient_errors
+                    ):
+                        logger.error(
+                            "지오코딩 API 연속 일시 오류 %d회 도달로 회로 차단기(Circuit Breaker)를 작동합니다.",
+                            consecutive_transient_errors,
+                        )
+                        raise GeocoderTransientError(
+                            f"지오코딩 API 연속 일시 오류({consecutive_transient_errors}회)로 "
+                            f"수집을 조기 중단합니다: {result.fail_reason_detail}"
+                        )
+                else:
+                    consecutive_transient_errors = 0
+                    if result.latitude is not None and result.longitude is not None:
+                        succeeded += 1
+                    else:
+                        failed_records.append(self._build_failure_record(store, result))
 
                 processed_since_checkpoint += 1
                 if processed_since_checkpoint >= self.checkpoint_every:
@@ -934,8 +1076,12 @@ class StoreGeocoder:
                         len(failed_records),
                         total_api_calls,
                     )
+            completed_all = True
         finally:
-            # 중간에 인증/할당량 예외가 발생하더라도 지금까지 성공한 캐시는 반드시 저장
+            if completed_all:
+                active_keys = {self._cache_key(s) for s in stores}
+                self.cache.prune_stale(active_keys)
+            # 중간에 인증/할당량/회로차단기 예외가 발생하더라도 지금까지 성공한 캐시는 반드시 저장
             self.cache.save()
 
         if self.failed_csv_path is not None:

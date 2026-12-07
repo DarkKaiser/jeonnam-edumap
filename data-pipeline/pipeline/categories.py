@@ -349,7 +349,7 @@ def resolve_category_code(
         if compact in CATEGORY_BY_DISPLAY_NAME:
             return CATEGORY_BY_DISPLAY_NAME[compact].code
         for category in OFFICIAL_CATEGORIES:
-            if any(kw in cleaned for kw in category.keywords):
+            if any(_keyword_matches(kw, cleaned) for kw in category.keywords):
                 return category.code
 
     if raw_category:

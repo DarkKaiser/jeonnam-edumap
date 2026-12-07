@@ -45,7 +45,9 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     geocode_fail_rate REAL NOT NULL DEFAULT 0.0,
     elapsed_seconds REAL NOT NULL DEFAULT 0.0,
     error_type TEXT,
-    error_message TEXT
+    error_message TEXT,
+    failure_ref_run_id INTEGER,
+    failures_pruned INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS stores_master (
@@ -204,27 +206,151 @@ class HistoryStore:
                 conn.execute("PRAGMA journal_size_limit=67108864")
                 with conn:
                     conn.executescript(SCHEMA_SQL)
+                    # 기존 DB 무중단 마이그레이션: sync_runs 실패 참조/정리 컬럼 보강
+                    run_cols = {
+                        row["name"]
+                        for row in conn.execute("PRAGMA table_info(sync_runs)").fetchall()
+                    }
+                    if "failure_ref_run_id" not in run_cols:
+                        conn.execute("ALTER TABLE sync_runs ADD COLUMN failure_ref_run_id INTEGER")
+                    if "failures_pruned" not in run_cols:
+                        conn.execute(
+                            "ALTER TABLE sync_runs ADD COLUMN failures_pruned INTEGER NOT NULL DEFAULT 0"
+                        )
                     # idx_stores_master_status_geo(status, geocode_status)와 중복되는 단일 인덱스 정리
                     conn.execute("DROP INDEX IF EXISTS idx_stores_master_status")
             finally:
                 conn.close()
 
+    @staticmethod
+    def _failure_records_signature(
+        records: Iterable[tuple[str, str, str, str]],
+    ) -> list[tuple[str, str, str, str]]:
+        """실패 목록 동일성 비교용 정렬 지문(store_id, reason_code, reason_detail, attempted_queries)."""
+        return sorted(records)
+
     def _prune_old_data_locked(self, conn: sqlite3.Connection) -> None:
-        """장기 운영 시 DB 무한 팽창을 막기 위해 오래된 실패 상세 및 수집 회차를 정리한다."""
+        """장기 운영 시 DB 무한 팽창을 막기 위해 오래된 실패 상세 및 수집 회차를 정리한다.
+
+        no_change 회차가 이전 회차의 geocode_failures를 failure_ref_run_id로 참조하는 경우,
+        참조 원본 회차가 삭제될 때 유효한 최신 참조 회차로 소유권을 안전하게 이전한다.
+        """
+        kept_failure_ids: set[int] = set()
         if self.max_failure_runs > 0:
-            conn.execute(
-                """
-                DELETE FROM geocode_failures
-                 WHERE run_id NOT IN (
-                     SELECT id
-                       FROM sync_runs
-                      WHERE status IN ('success', 'no_change')
-                      ORDER BY id DESC
-                      LIMIT ?
-                 )
-                """,
-                (self.max_failure_runs,),
-            )
+            kept_failure_ids = {
+                int(row["id"])
+                for row in conn.execute(
+                    """
+                    SELECT id
+                      FROM sync_runs
+                     WHERE status IN ('success', 'no_change')
+                     ORDER BY id DESC
+                     LIMIT ?
+                    """,
+                    (self.max_failure_runs,),
+                ).fetchall()
+            }
+            if kept_failure_ids:
+                placeholders = ",".join("?" for _ in kept_failure_ids)
+                conn.execute(
+                    f"""
+                    UPDATE sync_runs
+                       SET failure_ref_run_id = NULL,
+                           failures_pruned = 1
+                     WHERE status IN ('success', 'no_change')
+                       AND id NOT IN ({placeholders})
+                    """,
+                    tuple(kept_failure_ids),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE sync_runs
+                       SET failure_ref_run_id = NULL,
+                           failures_pruned = 1
+                     WHERE status IN ('success', 'no_change')
+                    """
+                )
+
+        # max_history_runs 정리로 삭제 예정인 sync_runs를 아직 유효한 회차가 참조 중이면 소유권 이전
+        if self.max_history_runs > 0:
+            kept_history_ids = {
+                int(row["id"])
+                for row in conn.execute(
+                    """
+                    SELECT id
+                      FROM sync_runs
+                     ORDER BY id DESC
+                     LIMIT ?
+                    """,
+                    (self.max_history_runs,),
+                ).fetchall()
+            }
+            if kept_history_ids:
+                placeholders = ",".join("?" for _ in kept_history_ids)
+                dying_ids = [
+                    int(row["id"])
+                    for row in conn.execute(
+                        f"SELECT id FROM sync_runs WHERE id NOT IN ({placeholders})",
+                        tuple(kept_history_ids),
+                    ).fetchall()
+                ]
+            else:
+                dying_ids = []
+
+            for dying_id in dying_ids:
+                ref_rows = conn.execute(
+                    """
+                    SELECT id
+                      FROM sync_runs
+                     WHERE failure_ref_run_id = ?
+                       AND failures_pruned = 0
+                     ORDER BY id DESC
+                    """,
+                    (dying_id,),
+                ).fetchall()
+                survivor_refs = [
+                    int(r["id"]) for r in ref_rows if int(r["id"]) in kept_history_ids
+                ]
+                if survivor_refs:
+                    new_owner = survivor_refs[0]
+                    conn.execute(
+                        "UPDATE geocode_failures SET run_id = ? WHERE run_id = ?",
+                        (new_owner, dying_id),
+                    )
+                    conn.execute(
+                        "UPDATE sync_runs SET failure_ref_run_id = NULL WHERE id = ?",
+                        (new_owner,),
+                    )
+                    if len(survivor_refs) > 1:
+                        other_placeholders = ",".join("?" for _ in survivor_refs[1:])
+                        conn.execute(
+                            f"UPDATE sync_runs SET failure_ref_run_id = ? WHERE id IN ({other_placeholders})",
+                            (new_owner, *survivor_refs[1:]),
+                        )
+
+        if self.max_failure_runs > 0:
+            referenced_source_ids = {
+                int(row["failure_ref_run_id"])
+                for row in conn.execute(
+                    """
+                    SELECT DISTINCT failure_ref_run_id
+                      FROM sync_runs
+                     WHERE failure_ref_run_id IS NOT NULL
+                       AND failures_pruned = 0
+                    """
+                ).fetchall()
+            }
+            protected_failure_run_ids = kept_failure_ids | referenced_source_ids
+            if protected_failure_run_ids:
+                placeholders = ",".join("?" for _ in protected_failure_run_ids)
+                conn.execute(
+                    f"DELETE FROM geocode_failures WHERE run_id NOT IN ({placeholders})",
+                    tuple(protected_failure_run_ids),
+                )
+            else:
+                conn.execute("DELETE FROM geocode_failures")
+
         if self.max_history_runs > 0:
             conn.execute(
                 """
@@ -352,11 +478,18 @@ class HistoryStore:
                         ),
                     )
 
-                    # 기존 마스터 상태 조회 (재등장 복구 및 최초 추가일 보존)
+                    # 기존 마스터 상태 조회 (재등장 복구, 최초 추가일, 지오코딩 메타 보존)
                     existing_rows = {
                         row["id"]: dict(row)
                         for row in conn.execute(
-                            "SELECT id, status, first_seen_at, first_seen_run_id, last_updated_at, last_updated_run_id FROM stores_master"
+                            """
+                            SELECT id, status,
+                                   geocode_status, geocode_stage, geocode_matched_query,
+                                   geocode_fail_reason_code, geocode_fail_reason_detail,
+                                   first_seen_at, first_seen_run_id,
+                                   last_updated_at, last_updated_run_id
+                              FROM stores_master
+                            """
                         ).fetchall()
                     }
                     active_ids = {s.id for s in merged_stores}
@@ -364,7 +497,8 @@ class HistoryStore:
                         sid for sid, prev in existing_rows.items() if prev["status"] == "active"
                     }
 
-                    # 완전 무변동(no_change)이면서 마스터 active 집합이 일치하면 전건 업서트 대신 경량 갱신으로 SD카드 쓰기 절감
+                    # 완전 무변동(no_change)이면서 마스터 active 집합이 일치하면 전건 업서트 대신 경량 갱신
+                    # 단, 좌표는 동일(None)하더라도 지오코딩 실패 사유/단계가 바뀐 매장만 선별 업데이트
                     if (
                         not changed
                         and not added_ids
@@ -373,6 +507,49 @@ class HistoryStore:
                         and existing_active_ids
                         and active_ids == existing_active_ids
                     ):
+                        geo_meta_updates: list[tuple] = []
+                        for store in merged_stores:
+                            geo = store_results.get(store.id)
+                            geo_status = _classify_geocode_status(store, geo)
+                            geo_stage = geo.stage if geo else None
+                            geo_matched = geo.matched_query if geo else None
+                            geo_fail_code = geo.fail_reason_code if geo else None
+                            geo_fail_detail = geo.fail_reason_detail if geo else None
+                            prev = existing_rows[store.id]
+                            if (
+                                prev["geocode_status"] != geo_status
+                                or prev["geocode_stage"] != geo_stage
+                                or prev["geocode_matched_query"] != geo_matched
+                                or prev["geocode_fail_reason_code"] != geo_fail_code
+                                or prev["geocode_fail_reason_detail"] != geo_fail_detail
+                            ):
+                                geo_meta_updates.append(
+                                    (
+                                        geo_status,
+                                        geo_stage,
+                                        geo_matched,
+                                        geo_fail_code,
+                                        geo_fail_detail,
+                                        ts,
+                                        run_id,
+                                        store.id,
+                                    )
+                                )
+                        if geo_meta_updates:
+                            conn.executemany(
+                                """
+                                UPDATE stores_master
+                                   SET geocode_status = ?,
+                                       geocode_stage = ?,
+                                       geocode_matched_query = ?,
+                                       geocode_fail_reason_code = ?,
+                                       geocode_fail_reason_detail = ?,
+                                       last_seen_at = ?,
+                                       last_seen_run_id = ?
+                                 WHERE id = ?
+                                """,
+                                geo_meta_updates,
+                            )
                         conn.execute(
                             """
                             UPDATE stores_master
@@ -399,56 +576,60 @@ class HistoryStore:
                             is_revived = prev is not None and prev["status"] == "deleted"
                             is_added = store.id in added_ids or is_new_in_master or is_revived
                             is_updated = (not is_added) and (store.id in updated_ids)
-
-                            if is_new_in_master:
-                                first_seen_at = ts
-                                first_seen_run_id = run_id
-                                last_updated_at = None
-                                last_updated_run_id = None
-                            elif is_revived:
-                                first_seen_at = prev["first_seen_at"]
-                                first_seen_run_id = prev["first_seen_run_id"]
-                                last_updated_at = ts
-                                last_updated_run_id = run_id
-                            elif is_updated:
-                                first_seen_at = prev["first_seen_at"]
-                                first_seen_run_id = prev["first_seen_run_id"]
-                                last_updated_at = ts
-                                last_updated_run_id = run_id
-                            else:
-                                first_seen_at = prev["first_seen_at"]
-                                first_seen_run_id = prev["first_seen_run_id"]
-                                last_updated_at = prev["last_updated_at"]
-                                last_updated_run_id = prev["last_updated_run_id"]
-
-                            upsert_rows.append(
-                                (
-                                    store.id,
-                                    store.source_seq_no,
-                                    store.name,
-                                    store.category,
-                                    store.raw_category,
-                                    store.sigungu,
-                                    store.address,
-                                    store.phone,
-                                    store.latitude,
-                                    store.longitude,
-                                    "active",
-                                    geo_status,
-                                    geo_stage,
-                                    geo_matched,
-                                    geo_fail_code,
-                                    geo_fail_detail,
-                                    first_seen_at,
-                                    first_seen_run_id,
-                                    last_updated_at,
-                                    last_updated_run_id,
-                                    None,
-                                    None,
-                                    ts,
-                                    run_id,
-                                )
+                            is_geo_meta_changed = prev is not None and (
+                                prev["geocode_status"] != geo_status
+                                or prev["geocode_stage"] != geo_stage
+                                or prev["geocode_matched_query"] != geo_matched
+                                or prev["geocode_fail_reason_code"] != geo_fail_code
+                                or prev["geocode_fail_reason_detail"] != geo_fail_detail
                             )
+
+                            # 실제 신규·수정·복원·지오코딩 메타 변경분만 선별 UPSERT해 SD카드 쓰기 증폭 방지
+                            if is_added or is_updated or is_geo_meta_changed:
+                                if is_new_in_master:
+                                    first_seen_at = ts
+                                    first_seen_run_id = run_id
+                                    last_updated_at = None
+                                    last_updated_run_id = None
+                                elif is_revived or is_updated:
+                                    first_seen_at = prev["first_seen_at"]
+                                    first_seen_run_id = prev["first_seen_run_id"]
+                                    last_updated_at = ts
+                                    last_updated_run_id = run_id
+                                else:
+                                    first_seen_at = prev["first_seen_at"]
+                                    first_seen_run_id = prev["first_seen_run_id"]
+                                    last_updated_at = prev["last_updated_at"]
+                                    last_updated_run_id = prev["last_updated_run_id"]
+
+                                upsert_rows.append(
+                                    (
+                                        store.id,
+                                        store.source_seq_no,
+                                        store.name,
+                                        store.category,
+                                        store.raw_category,
+                                        store.sigungu,
+                                        store.address,
+                                        store.phone,
+                                        store.latitude,
+                                        store.longitude,
+                                        "active",
+                                        geo_status,
+                                        geo_stage,
+                                        geo_matched,
+                                        geo_fail_code,
+                                        geo_fail_detail,
+                                        first_seen_at,
+                                        first_seen_run_id,
+                                        last_updated_at,
+                                        last_updated_run_id,
+                                        None,
+                                        None,
+                                        ts,
+                                        run_id,
+                                    )
+                                )
 
                             if is_added:
                                 change_rows.append(
@@ -562,14 +743,22 @@ class HistoryStore:
                         delete_update_params: list[tuple] = []
                         delete_insert_params: list[tuple] = []
                         for removed in removed_by_id.values():
-                            geo_status = (
-                                "geocoded"
-                                if removed.latitude is not None and removed.longitude is not None
-                                else "failed"
-                            )
-                            if removed.id in existing_rows:
+                            prev_removed = existing_rows.get(removed.id)
+                            if prev_removed is not None:
+                                geo_status = str(prev_removed["geocode_status"])
+                                geo_stage = prev_removed["geocode_stage"]
+                                geo_fail_code = prev_removed["geocode_fail_reason_code"]
+                                geo_fail_detail = prev_removed["geocode_fail_reason_detail"]
                                 delete_update_params.append((ts, run_id, removed.id))
                             else:
+                                geo_status = (
+                                    "geocoded"
+                                    if removed.latitude is not None and removed.longitude is not None
+                                    else "failed"
+                                )
+                                geo_stage = None
+                                geo_fail_code = None
+                                geo_fail_detail = None
                                 delete_insert_params.append(
                                     (
                                         removed.id,
@@ -605,9 +794,9 @@ class HistoryStore:
                                     removed.latitude,
                                     removed.longitude,
                                     geo_status,
-                                    None,
-                                    None,
-                                    None,
+                                    geo_stage,
+                                    geo_fail_code,
+                                    geo_fail_detail,
                                 )
                             )
 
@@ -636,6 +825,18 @@ class HistoryStore:
                                 """,
                                 delete_insert_params,
                             )
+
+                        # 삭제 처리 후 남아있는 미변경 active 매장의 last_seen 시각만 일괄 경량 갱신
+                        conn.execute(
+                            """
+                            UPDATE stores_master
+                               SET last_seen_at = ?,
+                                   last_seen_run_id = ?
+                             WHERE status = 'active'
+                               AND (last_seen_run_id IS NULL OR last_seen_run_id != ?)
+                            """,
+                            (ts, run_id, run_id),
+                        )
 
                         if change_rows:
                             conn.executemany(
@@ -675,7 +876,7 @@ class HistoryStore:
                                 ),
                             )
 
-                    # 지오코딩 실패 상세 기록
+                    # 지오코딩 실패 상세 기록 (no_change 회차에서 직전 완료 회차와 실패 집합이 100% 동일하면 참조 포인터로 중복 INSERT 방지)
                     failure_rows = [
                         (
                             run_id,
@@ -693,15 +894,63 @@ class HistoryStore:
                         for rec in (geocode_stats.failures or ())
                     ]
                     if failure_rows:
-                        conn.executemany(
-                            """
-                            INSERT INTO geocode_failures (
-                                run_id, store_id, source_seq_no, sigungu, name, category,
-                                address, reason_code, reason_detail, attempted_queries, occurred_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            failure_rows,
-                        )
+                        reused_ref_id: Optional[int] = None
+                        if not changed:
+                            prev_completed = conn.execute(
+                                """
+                                SELECT id, failure_ref_run_id, failures_pruned
+                                  FROM sync_runs
+                                 WHERE id < ?
+                                   AND status IN ('success', 'no_change')
+                                 ORDER BY id DESC
+                                 LIMIT 1
+                                """,
+                                (run_id,),
+                            ).fetchone()
+                            if prev_completed is not None and not prev_completed["failures_pruned"]:
+                                prev_source_id = (
+                                    int(prev_completed["failure_ref_run_id"])
+                                    if prev_completed["failure_ref_run_id"] is not None
+                                    else int(prev_completed["id"])
+                                )
+                                prev_failure_rows = conn.execute(
+                                    """
+                                    SELECT store_id, reason_code, reason_detail, attempted_queries
+                                      FROM geocode_failures
+                                     WHERE run_id = ?
+                                    """,
+                                    (prev_source_id,),
+                                ).fetchall()
+                                cur_sig = self._failure_records_signature(
+                                    (r[1], r[7], r[8], r[9]) for r in failure_rows
+                                )
+                                prev_sig = self._failure_records_signature(
+                                    (
+                                        str(r["store_id"]),
+                                        str(r["reason_code"]),
+                                        str(r["reason_detail"]),
+                                        str(r["attempted_queries"]),
+                                    )
+                                    for r in prev_failure_rows
+                                )
+                                if prev_failure_rows and cur_sig == prev_sig:
+                                    reused_ref_id = prev_source_id
+
+                        if reused_ref_id is not None:
+                            conn.execute(
+                                "UPDATE sync_runs SET failure_ref_run_id = ? WHERE id = ?",
+                                (reused_ref_id, run_id),
+                            )
+                        else:
+                            conn.executemany(
+                                """
+                                INSERT INTO geocode_failures (
+                                    run_id, store_id, source_seq_no, sigungu, name, category,
+                                    address, reason_code, reason_detail, attempted_queries, occurred_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                failure_rows,
+                            )
 
                     self._prune_old_data_locked(conn)
                 try:
@@ -1225,6 +1474,23 @@ class HistoryStore:
                 (target_run_id,),
             ).fetchone()
 
+            if run_row is not None and run_row["failures_pruned"]:
+                return {
+                    "runId": target_run_id,
+                    "run": self._serialize_run(run_row),
+                    "summaryByReason": [],
+                    "items": [],
+                    "total": 0,
+                    "page": page,
+                    "pageSize": page_size,
+                }
+
+            source_run_id = (
+                int(run_row["failure_ref_run_id"])
+                if run_row is not None and run_row["failure_ref_run_id"] is not None
+                else target_run_id
+            )
+
             summary_rows = conn.execute(
                 """
                 SELECT reason_code, COUNT(*) AS cnt
@@ -1233,7 +1499,7 @@ class HistoryStore:
                  GROUP BY reason_code
                  ORDER BY cnt DESC, reason_code ASC
                 """,
-                (target_run_id,),
+                (source_run_id,),
             ).fetchall()
             summary = [
                 {
@@ -1245,7 +1511,7 @@ class HistoryStore:
             ]
 
             where_clauses = ["run_id = ?"]
-            params: list = [target_run_id]
+            params: list = [source_run_id]
 
             if reason_code and reason_code.strip():
                 where_clauses.append("reason_code = ?")
@@ -1290,7 +1556,7 @@ class HistoryStore:
                 items.append(
                     {
                         "id": r["id"],
-                        "runId": r["run_id"],
+                        "runId": target_run_id,
                         "storeId": r["store_id"],
                         "sourceSeqNo": r["source_seq_no"],
                         "sigungu": r["sigungu"],

@@ -491,3 +491,198 @@ def test_kakao_keyword_filters_by_sigungu_and_handles_corrupt_json_and_cache_coo
     ).geocode_all([s])
     assert client.calls == 0
     assert stats_cd.cache_hits == 1
+
+
+def test_g01_kakao_address_filters_by_structured_sigungu_and_g03_no_naju_eup_typo():
+    """G-01: 주소 검색 시 region_2depth_name 기반 시·군 검증으로 광주/타 시·군 오매핑을 차단한다.
+    G-03: '나주시 나주읍' 전역 치환 제거를 확인한다."""
+
+    class AddressResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {
+                "documents": [
+                    {
+                        "x": "126.9150",
+                        "y": "35.1460",
+                        "address_name": "광주 동구 중앙로 10",
+                        "road_address": {"region_2depth_name": "동구"},
+                    },
+                    {
+                        "x": "126.7108",
+                        "y": "35.0158",
+                        "address_name": "전남 나주시 중앙로 10",
+                        "road_address": {"region_2depth_name": "나주시"},
+                    },
+                ]
+            }
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.last_params: dict = {}
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            self.last_params = dict(params or {})
+            return AddressResp()
+
+    sess = FakeSession()
+    kakao = KakaoGeocoderClient("key", session=sess, max_retries=0)  # type: ignore[arg-type]
+    coords = kakao.geocode_address("전라남도 나주시 중앙로 10", expected_sigungu="나주시")
+    assert coords == pytest.approx((35.0158, 126.7108))
+    assert sess.last_params["size"] == 5
+
+    # 목포시 기대 시 광주/나주 문서 모두 거부 -> None 반환
+    assert kakao.geocode_address("전라남도 목포시 중앙로 10", expected_sigungu="목포시") is None
+
+    # G-03: '나주시 나주읍'이 '남평읍'으로 오치환되지 않아야 함
+    naju_queries = [q for _, q in build_fallback_address_queries("전남광주통합특별시 나주시 나주읍 금남동 10", "나주시")]
+    assert all("남평읍" not in q for q in naju_queries)
+
+
+def test_g02_transient_error_stops_fallback_and_triggers_circuit_breaker(tmp_path: Path):
+    """G-02: 일시 오류 시 키워드 폴백으로 내려가지 않고, 연속 일시 오류 임계치 도달 시 회로 차단기가 작동한다."""
+
+    class AlwaysTransientClient(BaseGeocoderClient):
+        supports_keyword_search = True
+
+        def __init__(self) -> None:
+            self.addr_calls = 0
+            self.kw_calls = 0
+
+        def geocode_address(self, query: str, expected_sigungu: Optional[str] = None):
+            self.addr_calls += 1
+            if "정상길" in query:
+                return (34.7604, 127.6622)
+            raise GeocoderTransientError("HTTP 503")
+
+        def geocode_keyword(self, keyword: str, expected_sigungu: Optional[str] = None):
+            self.kw_calls += 1
+            return (34.7604, 127.6622)
+
+    cache_path = tmp_path / "cb_cache.json"
+    cache = GeocodeCache(cache_path)
+    client = AlwaysTransientClient()
+    stores = [
+        NormalizedStore("ok1", 1, "정상매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 정상길 1"),
+        NormalizedStore("er1", 2, "장애매장1", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 장애길 1"),
+        NormalizedStore("er2", 3, "장애매장2", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 장애길 2"),
+        NormalizedStore("er3", 4, "장애매장3", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 장애길 3"),
+    ]
+    geocoder = StoreGeocoder(
+        client=client,
+        cache=cache,
+        request_delay_seconds=0.0,
+        max_consecutive_transient_errors=2,
+    )
+    with pytest.raises(GeocoderTransientError, match="회로 차단기|연속 일시 오류"):
+        geocoder.geocode_all(stores)
+
+    # er1, er2 각각 주소 1차 호출에서만 중단되고 키워드 폴백(kw_calls) 및 er3는 전혀 호출되지 않아야 함
+    assert client.kw_calls == 0
+    assert client.addr_calls == 3  # ok1(1) + er1(1) + er2(1)
+    # 회로 차단기 중단 시에도 앞서 성공한 ok1 캐시는 안전하게 저장되어야 함
+    reloaded = GeocodeCache(cache_path)
+    assert reloaded.get(geocoder._cache_key(stores[0])) is not None
+
+
+def test_g04_compact_cache_and_prune_stale_and_g06_floor_naver_retry_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """G-04(컴팩트 JSON·오래된 비활성 키 GC) 및 G-06(붙여쓴 층/호수·네이버 키워드 스킵·429 Retry-After) 검증."""
+    from datetime import datetime, timedelta
+    from pipeline.geocoder import NaverGeocoderClient, _KST
+
+    # G-04: 컴팩트 직렬화 + 180일 초과 비활성 키 정리
+    cache_path = tmp_path / "compact_cache.json"
+    cache = GeocodeCache(cache_path, gc_max_age_days=180)
+    old_ts = (datetime.now(_KST) - timedelta(days=200)).isoformat(timespec="seconds")
+    recent_ts = (datetime.now(_KST) - timedelta(days=10)).isoformat(timespec="seconds")
+    cache._data = {
+        "여수시|전남광주통합특별시 여수시 옛주소 1|폐업매장": {"lat": 34.7, "lng": 127.6, "updated_at": old_ts},
+        "여수시|전남광주통합특별시 여수시 활성주소 1|활성매장": {"lat": 34.7, "lng": 127.6, "updated_at": old_ts},
+        "여수시|전남광주통합특별시 여수시 최근주소 1|최근매장": {"lat": 34.7, "lng": 127.6, "updated_at": recent_ts},
+    }
+    cache._dirty = True
+    removed = cache.prune_stale(active_keys={"여수시|전남광주통합특별시 여수시 활성주소 1|활성매장"})
+    assert removed == 1
+    cache.save()
+    raw_json = cache_path.read_text(encoding="utf-8")
+    assert "\n" not in raw_json  # 컴팩트 JSON 확인
+    loaded = json.loads(raw_json)
+    assert "여수시|전남광주통합특별시 여수시 옛주소 1|폐업매장" not in loaded
+    assert "여수시|전남광주통합특별시 여수시 활성주소 1|활성매장" in loaded
+    assert "여수시|전남광주통합특별시 여수시 최근주소 1|최근매장" in loaded
+
+    # G-06(1): 한글 뒤 공백 없이 붙은 층/호수 제거 및 '2호점' 보존
+    q1 = dict(build_fallback_address_queries("전남광주통합특별시 순천시 옥천길 가동1층", "순천시"))
+    assert "1층" not in q1.get("stage3_core_stripped", "")
+    q2 = dict(build_fallback_address_queries("전남광주통합특별시 목포시 상동 건물301호", "목포시"))
+    assert "301호" not in q2.get("stage3_core_stripped", "")
+    q3 = dict(build_fallback_address_queries("전남광주통합특별시 광양시 중마동 상가B1층", "광양시"))
+    assert "B1층" not in q3.get("stage3_core_stripped", "")
+    q4 = dict(build_fallback_address_queries("전남광주통합특별시 여수시 학동 꿈나무서점 2호점", "여수시"))
+    assert "2호점" in q4.get("stage3_core_stripped", "")
+
+    # G-06(2): NaverGeocoderClient는 키워드 폴백 루프를 실행하지 않아야 함
+    class EmptyNaverSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, *args, **kwargs):
+            self.calls += 1
+
+            class R:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    return {"addresses": []}
+
+            return R()
+
+    naver_sess = EmptyNaverSession()
+    naver_client = NaverGeocoderClient("id", "secret", session=naver_sess, max_retries=0)  # type: ignore[arg-type]
+    naver_store = NormalizedStore("nv1", 1, "네이버테스트매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 없는길 1")
+    nv_res, nv_calls = StoreGeocoder(
+        client=naver_client,
+        cache=GeocodeCache(tmp_path / "nv_cache.json"),
+        request_delay_seconds=0.0,
+    ).geocode_store(naver_store)
+    assert nv_res.latitude is None
+    assert nv_calls == naver_sess.calls  # 키워드 폴백으로 부풀려진 가짜 호출이 없어야 함
+    assert all(not q.startswith("stage3_keyword") for q in nv_res.attempted_queries)
+
+    # G-06(3): HTTP 429 Retry-After 헤더 반영 확인
+    slept: list[float] = []
+    monkeypatch.setattr("pipeline.geocoder.time.sleep", lambda s: slept.append(s))
+
+    class RetryAfterSession:
+        def __init__(self) -> None:
+            self.count = 0
+
+        def get(self, *args, **kwargs):
+            self.count += 1
+            if self.count == 1:
+                class R429:
+                    status_code = 429
+                    headers = {"Retry-After": "3"}
+
+                    def json(self):
+                        return {}
+
+                return R429()
+
+            class R200:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    return {"documents": [{"x": "127.6622", "y": "34.7604"}]}
+
+            return R200()
+
+    ra_kakao = KakaoGeocoderClient("key", session=RetryAfterSession(), max_retries=1, retry_backoff_seconds=0.5)  # type: ignore[arg-type]
+    assert ra_kakao.geocode_address("전라남도 여수시 중앙로 1") == pytest.approx((34.7604, 127.6622))
+    assert slept == [3.0]

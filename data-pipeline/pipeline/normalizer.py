@@ -88,8 +88,53 @@ class NormalizedStore:
         )
 
 
+def _strip_metro_prefixes(text: str) -> str:
+    """주소 앞부분의 광역 접두사를 최대 2회 제거한다."""
+    body = text
+    for _ in range(2):
+        stripped = _PREFIX_PATTERN.sub("", body).strip()
+        if stripped == body:
+            break
+        body = stripped
+    return body
+
+
+def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
+    """광역 접두사가 제거된 주소 앞부분에서 전남 22개 시·군을 추출하고 (시·군명, 나머지 본문)을 반환한다."""
+    if not body:
+        return None, body
+
+    # '완도군.읍 ...' / '영광군, 읍 ...' -> '완도읍 ...' 보정
+    dot_eup_match = _SIGUNGU_DOT_EUP_RE.match(body)
+    if dot_eup_match:
+        short_name = dot_eup_match.group(1)
+        if short_name in _SIGUNGU_SHORT_TO_FULL:
+            return (
+                _SIGUNGU_SHORT_TO_FULL[short_name],
+                f"{short_name}읍{body[dot_eup_match.end():]}".strip(),
+            )
+
+    # 본문 앞부분 표준 시·군명 ('순천시옥천길' 공백 누락 분리, '광양시청로'·'나주시청길' 행정기관 도로명 보호)
+    for full_name in JEONNAM_22_SIGUNGU:
+        if body.startswith(full_name):
+            rest = body[len(full_name) :]
+            if not rest or rest[0].isspace():
+                return full_name, rest.strip()
+            if re.match(r"^[가-힣0-9]", rest) and not re.match(
+                r"^청(?:로|길|앞|별관|광장|서|사|\d)", rest
+            ):
+                return full_name, rest.strip()
+
+    # '목포 산정동...' 같이 약칭으로 시작하는 경우 보정
+    first_token = body.split(" ", 1)[0]
+    if first_token in _SIGUNGU_SHORT_TO_FULL:
+        return _SIGUNGU_SHORT_TO_FULL[first_token], body[len(first_token) :].strip()
+
+    return None, body
+
+
 def normalize_sigungu(region: Optional[str], address: str = "") -> str:
-    """원본 지역 컬럼과 주소에서 표준 시·군명(22개 시·군 또는 '전남 외')을 추출한다."""
+    """원본 지역 컬럼과 주소 앞부분에서 표준 시·군명(22개 시·군 또는 '전남 외')을 추출한다."""
     if region:
         cleaned = _WHITESPACE_RE.sub(" ", region.strip())
         if cleaned in JEONNAM_SIGUNGU_ALIAS:
@@ -98,71 +143,43 @@ def normalize_sigungu(region: Optional[str], address: str = "") -> str:
         if compact in JEONNAM_SIGUNGU_ALIAS:
             return JEONNAM_SIGUNGU_ALIAS[compact]
 
-    # 지역 컬럼이 모호하면 주소에서 전남 22개 시·군 검색
-    for sigungu in JEONNAM_22_SIGUNGU:
-        if sigungu in address:
-            return sigungu
+    # 지역 컬럼이 모호하면 주소 앞부분(광역 접두사 제거 후 선두 토큰)에서만 전남 22개 시·군 검색
+    addr = _WHITESPACE_RE.sub(" ", (address or "").strip())
+    if addr:
+        body = _strip_metro_prefixes(addr)
+        detected, _ = _detect_leading_sigungu(body)
+        if detected is not None:
+            return detected
 
     return "전남 외"
 
 
-def normalize_address(raw_address: str, sigungu: str) -> str:
-    """주소를 공식 표기('전남광주통합특별시 {시·군} {상세주소}')로 정규화한다."""
+def normalize_address_with_sigungu(raw_address: str, sigungu: str) -> tuple[str, str]:
+    """주소를 공식 표기('전남광주통합특별시 {시·군} {상세주소}')로 정규화하고 최종 시·군명도 함께 반환한다."""
     addr = _WHITESPACE_RE.sub(" ", (raw_address or "").strip())
     if not addr:
-        return ""
+        return "", sigungu
 
     # '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
     if sigungu == "전남 외":
-        return _OLD_LOT_UI_RE.sub(r"\1-\2", addr)
+        return _OLD_LOT_UI_RE.sub(r"\1-\2", addr), sigungu
 
-    # 광역 접두사 제거 후 본문만 분리 (이중 접두사 방어를 위해 최대 2회 반복)
-    body = addr
-    for _ in range(2):
-        stripped = _PREFIX_PATTERN.sub("", body).strip()
-        if stripped == body:
-            break
-        body = stripped
-
-    # '완도군.읍 ...' / '영광군, 읍 ...' -> '완도읍 ...' 보정
-    dot_eup_match = _SIGUNGU_DOT_EUP_RE.match(body)
-    detected_sigungu: Optional[str] = None
-    if dot_eup_match:
-        short_name = dot_eup_match.group(1)
-        if short_name in _SIGUNGU_SHORT_TO_FULL:
-            detected_sigungu = _SIGUNGU_SHORT_TO_FULL[short_name]
-            body = f"{short_name}읍{body[dot_eup_match.end():]}".strip()
-
-    # 본문 앞부분에 이미 표준 시·군명이 있는지 확인 ('순천시옥천길'처럼 공백 누락도 분리하되 '광양시청로'·'나주시청길' 등 행정기관 도로명 보호)
-    if detected_sigungu is None:
-        for full_name in JEONNAM_22_SIGUNGU:
-            if body.startswith(full_name):
-                rest = body[len(full_name) :]
-                if not rest or rest[0].isspace():
-                    detected_sigungu = full_name
-                    body = rest.strip()
-                    break
-                if re.match(r"^[가-힣0-9]", rest) and not re.match(
-                    r"^청(?:로|길|앞|별관|광장|서|사|\d)", rest
-                ):
-                    detected_sigungu = full_name
-                    body = rest.strip()
-                    break
-
-    # '목포 산정동...' 같이 약칭으로 시작하는 경우 보정
-    if detected_sigungu is None:
-        first_token = body.split(" ", 1)[0] if body else ""
-        if first_token in _SIGUNGU_SHORT_TO_FULL:
-            detected_sigungu = _SIGUNGU_SHORT_TO_FULL[first_token]
-            body = body[len(first_token) :].strip()
+    body = _strip_metro_prefixes(addr)
+    detected_sigungu, body = _detect_leading_sigungu(body)
 
     # 구 지번 '1050의 1' -> '1050-1' 정규화
     body = _OLD_LOT_UI_RE.sub(r"\1-\2", body)
 
     final_sigungu = detected_sigungu or sigungu
     if body:
-        return f"{OFFICIAL_METRO_PREFIX} {final_sigungu} {body}"
-    return f"{OFFICIAL_METRO_PREFIX} {final_sigungu}"
+        return f"{OFFICIAL_METRO_PREFIX} {final_sigungu} {body}", final_sigungu
+    return f"{OFFICIAL_METRO_PREFIX} {final_sigungu}", final_sigungu
+
+
+def normalize_address(raw_address: str, sigungu: str) -> str:
+    """주소를 공식 표기('전남광주통합특별시 {시·군} {상세주소}')로 정규화한다."""
+    normalized_addr, _ = normalize_address_with_sigungu(raw_address, sigungu)
+    return normalized_addr
 
 
 def generate_stable_id(sigungu: str, name: str, address: str) -> str:
@@ -177,7 +194,7 @@ def compute_raw_record_id(rec: RawStoreRecord) -> str:
     """원본 레코드를 정규화한 뒤 generate_stable_id와 100% 동일한 매장 고유 ID를 계산한다."""
     name = _WHITESPACE_RE.sub(" ", (rec.name or "").strip())
     sigungu = normalize_sigungu(rec.region, rec.address)
-    address = normalize_address(rec.address, sigungu)
+    address, sigungu = normalize_address_with_sigungu(rec.address, sigungu)
     return generate_stable_id(sigungu, name, address)
 
 
@@ -189,7 +206,7 @@ def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore
         if not name:
             continue
         sigungu = normalize_sigungu(rec.region, rec.address)
-        address = normalize_address(rec.address, sigungu)
+        address, sigungu = normalize_address_with_sigungu(rec.address, sigungu)
         raw_category = _WHITESPACE_RE.sub(" ", (rec.raw_category or "").strip())
         has_official_label = bool((rec.official_category_label or "").strip())
         category = resolve_category_code(

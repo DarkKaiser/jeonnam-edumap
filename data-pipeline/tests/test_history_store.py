@@ -529,3 +529,179 @@ def test_history_store_syncs_run_counts_with_changes_and_prunes_failed_runs_and_
             finished_at=t0 + timedelta(hours=i + 1, seconds=1),
         )
     assert store.list_runs()["total"] == 3
+
+
+def test_d01_selective_upsert_and_failure_dedup_and_d02_meta_update_and_deleted_status(
+    tmp_path: Path,
+):
+    """D-01(변경분 선별 업서트·no_change 실패 중복 INSERT 방지) 및
+    D-02(no_change 실패 메타 갱신·삭제 매장 online_url 상태 보존) 검증."""
+    import sqlite3
+    from pipeline.geocoder import FAIL_REASON_TRANSIENT_ERROR
+
+    db_path = tmp_path / "history" / "edumap_history.db"
+    store = HistoryStore(db_path, max_history_runs=10, max_failure_runs=3)
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+
+    s_ok = _store("s_ok", "여수정상서점")
+    s_online = _store("s_online", "온라인티켓", sigungu="전남 외", address="https://ticket.example.com", lat=None, lng=None)
+    s_flaky = _store("s_flaky", "일시오류매장", sigungu="목포시", address="전남광주통합특별시 목포시 없는길 1", lat=None, lng=None)
+
+    fail_online = GeocodeFailureRecord("s_online", 2, "전남 외", "온라인티켓", "EDUCATION", s_online.address, FAIL_REASON_ONLINE_URL, "온라인 URL")
+    fail_flaky_transient = GeocodeFailureRecord("s_flaky", 3, "목포시", "일시오류매장", "EDUCATION", s_flaky.address, FAIL_REASON_TRANSIENT_ERROR, "HTTP 503")
+    fail_flaky_no_result = GeocodeFailureRecord("s_flaky", 3, "목포시", "일시오류매장", "EDUCATION", s_flaky.address, FAIL_REASON_NO_RESULT, "검색 결과 없음")
+
+    # 1. 최초 수집: s_ok(geocoded), s_online(online_url), s_flaky(transient_error)
+    r1 = store.start_run(mode="initial", trigger_source="scheduler", started_at=t0)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=3,
+        added_count=3,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=2,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=0,
+            api_calls=2,
+            succeeded=1,
+            failed=2,
+            failures=(fail_online, fail_flaky_transient),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_online": GeocodeResult(None, None, stage="online_url", fail_reason_code=FAIL_REASON_ONLINE_URL, fail_reason_detail="온라인 URL"),
+                "s_flaky": GeocodeResult(None, None, stage="transient_error", fail_reason_code=FAIL_REASON_TRANSIENT_ERROR, fail_reason_detail="HTTP 503"),
+            },
+        ),
+        merged_stores=[s_ok, s_online, s_flaky],
+        added_ids={"s_ok", "s_online", "s_flaky"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+
+    # 2. D-01: 완전 무변동(no_change) + 실패 집합 100% 동일 -> geocode_failures 중복 INSERT 0건(참조 재사용)
+    r2 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=7))
+    store.complete_run(
+        r2,
+        changed=False,
+        version="v1",
+        total_count=3,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=2,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=2,
+            api_calls=1,
+            succeeded=1,
+            failed=2,
+            failures=(fail_online, fail_flaky_transient),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_online": GeocodeResult(None, None, stage="online_url", fail_reason_code=FAIL_REASON_ONLINE_URL, fail_reason_detail="온라인 URL"),
+                "s_flaky": GeocodeResult(None, None, stage="transient_error", fail_reason_code=FAIL_REASON_TRANSIENT_ERROR, fail_reason_detail="HTTP 503"),
+            },
+        ),
+        merged_stores=[s_ok, s_online, s_flaky],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(days=7, seconds=1),
+    )
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        raw_fail_count = conn.execute("SELECT COUNT(*) FROM geocode_failures").fetchone()[0]
+        assert raw_fail_count == 2  # r2가 r1을 참조해 중복 행이 늘어나지 않아야 함
+    finally:
+        conn.close()
+
+    r2_fails = store.list_geocode_failures(run_id=r2)
+    assert r2_fails["total"] == 2
+    assert all(item["runId"] == r2 for item in r2_fails["items"])
+
+    # 3. D-02(1): no_change이지만 s_flaky의 실패 사유가 transient_error -> NO_RESULT로 변경되면 마스터 메타가 갱신되어야 함
+    r3 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=14))
+    store.complete_run(
+        r3,
+        changed=False,
+        version="v1",
+        total_count=3,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=2,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=3,
+            cache_hits=2,
+            api_calls=1,
+            succeeded=1,
+            failed=2,
+            failures=(fail_online, fail_flaky_no_result),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_online": GeocodeResult(None, None, stage="online_url", fail_reason_code=FAIL_REASON_ONLINE_URL, fail_reason_detail="온라인 URL"),
+                "s_flaky": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT, fail_reason_detail="검색 결과 없음"),
+            },
+        ),
+        merged_stores=[s_ok, s_online, s_flaky],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(days=14, seconds=1),
+    )
+    flaky_detail = store.get_store_detail("s_flaky")
+    assert flaky_detail is not None
+    assert flaky_detail["store"]["geocodeStatus"] == "failed"
+    assert flaky_detail["store"]["geocodeFailReasonCode"] == FAIL_REASON_NO_RESULT
+
+    # 4. D-02(2) & D-01: s_online 삭제 시 sync_run_changes.geocodeStatus가 'online_url'로 보존되고 미변경 s_ok의 last_seen_run_id가 갱신됨
+    r4 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=21))
+    store.complete_run(
+        r4,
+        changed=True,
+        version="v2",
+        total_count=2,
+        added_count=0,
+        updated_count=0,
+        removed_count=1,
+        geocoded_count=1,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=2,
+            cache_hits=2,
+            api_calls=0,
+            succeeded=1,
+            failed=1,
+            failures=(fail_flaky_no_result,),
+            store_results={
+                "s_ok": GeocodeResult(34.7604, 127.6622, stage="stage1_official"),
+                "s_flaky": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT, fail_reason_detail="검색 결과 없음"),
+            },
+        ),
+        merged_stores=[s_ok, s_flaky],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[s_online],
+        finished_at=t0 + timedelta(days=21, seconds=1),
+    )
+    r4_changes = store.list_run_changes(r4, change_type="removed")
+    assert r4_changes is not None
+    assert len(r4_changes["items"]) == 1
+    assert r4_changes["items"][0]["storeId"] == "s_online"
+    assert r4_changes["items"][0]["geocodeStatus"] == "online_url"
+    ok_detail = store.get_store_detail("s_ok")
+    assert ok_detail is not None
+    assert ok_detail["store"]["lastSeenRunId"] == r4
+    assert ok_detail["store"]["lastUpdatedAt"] is None
