@@ -336,6 +336,50 @@ class StoreSyncManagerTest {
         assertEquals(listOf(originalId), writer.stores.map { it.id })
     }
 
+    @Test
+    fun `원격 번들 다운로드 시 진행률 콜백이 단계별로 증가하며 완료까지 보고된다`() = runTest {
+        val manager = createManager(server.url("/manifest.json").toString())
+        val seedStages = mutableListOf<SyncProgress>()
+        manager.ensureSeedLoaded { seedStages += it }
+        assertTrue(seedStages.any { it.stage == SyncStage.SEEDING })
+
+        val payloadItems = (1..120).joinToString(",") { idx ->
+            """{"id":"p$idx","sourceSeqNo":$idx,"name":"테스트서점$idx","category":"EDUCATION","rawCategory":"서점","sigungu":"여수시","address":"전남 여수시 중앙로 $idx","latitude":34.75,"longitude":127.66}"""
+        }
+        val gzipBytes = gzip("[$payloadItems]".toByteArray(Charsets.UTF_8))
+        val sha256 = StoreSyncManager.sha256Hex(gzipBytes)
+        val manifestJson = """
+            {
+              "schemaVersion": 1,
+              "version": "20261207-120000-120",
+              "totalCount": 120,
+              "geocodedCount": 120,
+              "ungeocodedCount": 0,
+              "dataFile": "stores.json.gz",
+              "sha256": "$sha256"
+            }
+        """.trimIndent()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+
+        val events = mutableListOf<SyncProgress>()
+        val result = manager.syncFromRemote(force = false) { events += it }
+
+        assertTrue(result is SyncResult.Updated)
+        assertTrue(events.any { it.stage == SyncStage.CHECKING_MANIFEST })
+        assertTrue(events.any { it.stage == SyncStage.DOWNLOADING && it.totalBytes == gzipBytes.size.toLong() })
+        assertTrue(events.any { it.stage == SyncStage.VERIFYING })
+        assertTrue(events.any { it.stage == SyncStage.SAVING })
+        assertEquals(SyncStage.COMPLETED, events.last().stage)
+        assertEquals(1f, events.last().progress, 0.001f)
+
+        // 진행률이 뒤로 가지 않고 단조 증가하는지 검증
+        events.zipWithNext().forEach { (prev, next) ->
+            assertTrue("progress decreased: ${prev.progress} -> ${next.progress}", next.progress >= prev.progress)
+        }
+    }
+
     private var currentTimeMillis: Long = 1700000000000L
 
     private fun createManager(

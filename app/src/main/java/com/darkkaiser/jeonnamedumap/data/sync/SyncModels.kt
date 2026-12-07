@@ -75,3 +75,22 @@ sealed interface SyncResult {
 
     data class Failed(val message: String) : SyncResult
 }
+
+enum class SyncStage {
+    PREPARING,
+    SEEDING,
+    CHECKING_MANIFEST,
+    DOWNLOADING,
+    VERIFYING,
+    SAVING,
+    COMPLETED,
+}
+
+data class SyncProgress(
+    val stage: SyncStage = SyncStage.PREPARING,
+    val progress: Float = 0f,
+    val message: String = "앱 데이터를 준비하는 중...",
+    val isIndeterminate: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+)

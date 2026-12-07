@@ -9,6 +9,8 @@ import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.local.AppDatabase
 import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamedumap.data.local.dao.UserActivityDao
+import com.darkkaiser.jeonnamedumap.data.preferences.AppPreferencesStore
+import com.darkkaiser.jeonnamedumap.data.preferences.DataStoreAppPreferencesStore
 import com.darkkaiser.jeonnamedumap.data.repository.StoreRepositoryImpl
 import com.darkkaiser.jeonnamedumap.data.sync.AssetSeedJsonProvider
 import com.darkkaiser.jeonnamedumap.data.sync.DataStoreSyncMetadataStore
@@ -84,6 +86,11 @@ object AppModule {
     @Singleton
     fun provideSyncMetadataStore(dataStore: DataStore<Preferences>): SyncMetadataStore =
         DataStoreSyncMetadataStore(dataStore)
+
+    @Provides
+    @Singleton
+    fun provideAppPreferencesStore(dataStore: DataStore<Preferences>): AppPreferencesStore =
+        DataStoreAppPreferencesStore(dataStore)
 
     @Provides
     @Singleton

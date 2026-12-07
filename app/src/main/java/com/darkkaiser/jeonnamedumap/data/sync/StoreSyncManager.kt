@@ -62,11 +62,34 @@ class StoreSyncManager(
     /**
      * 로컬 DB가 비어 있으면 내장 시드 데이터를 즉시 로드해 오프라인 최초 구동을 보장한다.
      */
-    suspend fun ensureSeedLoaded(): SyncResult = withContext(ioDispatcher) {
+    suspend fun ensureSeedLoaded(
+        onProgress: (SyncProgress) -> Unit = {},
+    ): SyncResult = withContext(ioDispatcher) {
+        onProgress(
+            SyncProgress(
+                stage = SyncStage.PREPARING,
+                progress = 0.05f,
+                message = "로컬 데이터를 확인하는 중...",
+            ),
+        )
         if (localWriter.countAll() > 0) {
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.PREPARING,
+                    progress = 0.15f,
+                    message = "로컬 데이터 확인 완료",
+                ),
+            )
             return@withContext SyncResult.UpToDate(metadataStore.readMetadata().version)
         }
         return@withContext try {
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.SEEDING,
+                    progress = 0.10f,
+                    message = "기본 사용처 데이터를 불러오는 중...",
+                ),
+            )
             val rawJson = seedProvider.readSeedJson()
             val dtos = json.decodeFromString<List<StoreJsonDto>>(rawJson)
             val entities = dtos.map { it.toEntity() }
@@ -81,6 +104,13 @@ class StoreSyncManager(
                     geocodedCount = geocodedCount,
                 ),
             )
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.SEEDING,
+                    progress = 0.18f,
+                    message = "기본 사용처 ${entities.size}곳 준비 완료",
+                ),
+            )
             SyncResult.SeedLoaded(entities.size)
         } catch (e: Exception) {
             SyncResult.Failed("초기 시드 데이터 로드 실패: ${e.message ?: e.javaClass.simpleName}")
@@ -92,9 +122,19 @@ class StoreSyncManager(
      * manifest.json URL 기준 상대 경로로 stores.json.gz를 조합해 서브도메인/서브패스 모두 호환한다.
      */
     @OptIn(ExperimentalSerializationApi::class)
-    suspend fun syncFromRemote(force: Boolean = false): SyncResult = withContext(ioDispatcher) {
+    suspend fun syncFromRemote(
+        force: Boolean = false,
+        onProgress: (SyncProgress) -> Unit = {},
+    ): SyncResult = withContext(ioDispatcher) {
         val trimmedUrl = manifestUrl.trim()
         if (trimmedUrl.isEmpty()) {
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "내장 데이터로 시작합니다",
+                ),
+            )
             return@withContext SyncResult.SkippedNotConfigured
         }
 
@@ -104,6 +144,14 @@ class StoreSyncManager(
         return@withContext try {
             val currentMeta = metadataStore.readMetadata()
             val hasLocalData = localWriter.countAll() > 0
+
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.CHECKING_MANIFEST,
+                    progress = 0.22f,
+                    message = "서버에서 최신 데이터를 확인하는 중...",
+                ),
+            )
 
             val initialFetch = fetchManifest(
                 manifestHttpUrl = manifestHttpUrl,
@@ -116,6 +164,13 @@ class StoreSyncManager(
                         currentMeta.copy(
                             lastSyncedAtMillis = clock(),
                             manifestEtag = effectiveEtag,
+                        ),
+                    )
+                    onProgress(
+                        SyncProgress(
+                            stage = SyncStage.COMPLETED,
+                            progress = 1f,
+                            message = "최신 사용처 데이터가 준비되었습니다",
                         ),
                     )
                     return@withContext SyncResult.UpToDate(currentMeta.version)
@@ -144,6 +199,13 @@ class StoreSyncManager(
                         manifestEtag = effectiveEtag,
                     ),
                 )
+                onProgress(
+                    SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "최신 사용처 데이터가 준비되었습니다",
+                    ),
+                )
                 return@withContext SyncResult.UpToDate(manifest.version)
             }
 
@@ -152,8 +214,25 @@ class StoreSyncManager(
                 return@withContext SyncResult.Failed("메타데이터에 무결성 해시(SHA-256)가 누락되었습니다.")
             }
 
-            var gzipBytes = downloadBundle(manifestHttpUrl, manifest.dataFile)
-                .getOrElse { return@withContext SyncResult.Failed(it.message ?: "데이터 번들 다운로드 실패") }
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.DOWNLOADING,
+                    progress = DOWNLOAD_PROGRESS_START,
+                    message = "서버에서 사용처 데이터를 다운로드하는 중...",
+                ),
+            )
+
+            var gzipBytes = downloadBundle(manifestHttpUrl, manifest.dataFile) { readBytes, totalBytes ->
+                emitDownloadProgress(readBytes, totalBytes, onProgress)
+            }.getOrElse { return@withContext SyncResult.Failed(it.message ?: "데이터 번들 다운로드 실패") }
+
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.VERIFYING,
+                    progress = 0.87f,
+                    message = "데이터 무결성을 검증하는 중...",
+                ),
+            )
 
             var actualSha = sha256Hex(gzipBytes)
             if (!actualSha.equals(expectedSha, ignoreCase = true)) {
@@ -173,12 +252,13 @@ class StoreSyncManager(
                             manifest = retryManifest
                             responseEtag = retryFetch.etag
                         } else if (!retryExpectedSha.equals(expectedSha, ignoreCase = true)) {
-                            val retryBytes = downloadBundle(manifestHttpUrl, retryManifest.dataFile)
-                                .getOrElse {
-                                    return@withContext SyncResult.Failed(
-                                        it.message ?: "데이터 번들 재다운로드 실패",
-                                    )
-                                }
+                            val retryBytes = downloadBundle(manifestHttpUrl, retryManifest.dataFile) { readBytes, totalBytes ->
+                                emitDownloadProgress(readBytes, totalBytes, onProgress)
+                            }.getOrElse {
+                                return@withContext SyncResult.Failed(
+                                    it.message ?: "데이터 번들 재다운로드 실패",
+                                )
+                            }
                             val retryActualSha = sha256Hex(retryBytes)
                             if (retryActualSha.equals(retryExpectedSha, ignoreCase = true)) {
                                 manifest = retryManifest
@@ -195,12 +275,28 @@ class StoreSyncManager(
                 return@withContext SyncResult.Failed("데이터 무결성(SHA-256) 검증에 실패했습니다.")
             }
 
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.VERIFYING,
+                    progress = 0.90f,
+                    message = "사용처 데이터를 압축 해제하는 중...",
+                ),
+            )
+
             val dtos = GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gzStream ->
                 json.decodeFromStream<List<StoreJsonDto>>(gzStream)
             }
             if (dtos.isEmpty()) {
                 return@withContext SyncResult.Failed("수신된 사용처 데이터가 비어 있어 기존 데이터를 유지합니다.")
             }
+
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.SAVING,
+                    progress = 0.94f,
+                    message = "사용처 ${dtos.size}곳 정보를 저장하는 중...",
+                ),
+            )
 
             val entities = dtos.map { it.toEntity() }
             localWriter.replaceAllStores(entities)
@@ -214,6 +310,13 @@ class StoreSyncManager(
                     totalCount = entities.size,
                     geocodedCount = geocodedCount,
                     manifestEtag = responseEtag,
+                ),
+            )
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "최신 사용처 ${entities.size}곳 동기화 완료",
                 ),
             )
             SyncResult.Updated(
@@ -259,9 +362,44 @@ class StoreSyncManager(
         }
     }
 
+    private fun emitDownloadProgress(
+        readBytes: Long,
+        totalBytes: Long,
+        onProgress: (SyncProgress) -> Unit,
+    ) {
+        if (totalBytes > 0L) {
+            val ratio = (readBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            val percent = (ratio * 100f).toInt()
+            val mappedProgress = DOWNLOAD_PROGRESS_START + ratio * (DOWNLOAD_PROGRESS_END - DOWNLOAD_PROGRESS_START)
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.DOWNLOADING,
+                    progress = mappedProgress,
+                    message = "서버에서 사용처 데이터를 다운로드하는 중... ($percent%)",
+                    isIndeterminate = false,
+                    downloadedBytes = readBytes,
+                    totalBytes = totalBytes,
+                ),
+            )
+        } else {
+            val kb = readBytes / 1024L
+            onProgress(
+                SyncProgress(
+                    stage = SyncStage.DOWNLOADING,
+                    progress = (DOWNLOAD_PROGRESS_START + DOWNLOAD_PROGRESS_END) / 2f,
+                    message = "서버에서 사용처 데이터를 다운로드하는 중... (${kb}KB)",
+                    isIndeterminate = true,
+                    downloadedBytes = readBytes,
+                    totalBytes = -1L,
+                ),
+            )
+        }
+    }
+
     private fun downloadBundle(
         manifestHttpUrl: okhttp3.HttpUrl,
         dataFile: String,
+        onDownloadProgress: (readBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<ByteArray> {
         val dataHttpUrl = manifestHttpUrl.resolve(dataFile)
             ?: return Result.failure(IllegalArgumentException("데이터 파일 상대 경로 해석 실패: $dataFile"))
@@ -285,6 +423,8 @@ class StoreSyncManager(
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             var totalRead = 0L
+            var lastReportedPercent = -1
+            var lastReportedUnknownBytes = 0L
             var exceededLimit = false
             body.byteStream().use { input ->
                 while (true) {
@@ -296,12 +436,27 @@ class StoreSyncManager(
                         break
                     }
                     out.write(buffer, 0, read)
+                    if (declaredLength > 0L) {
+                        val percent = ((totalRead * 100L) / declaredLength).toInt().coerceIn(0, 100)
+                        if (percent != lastReportedPercent) {
+                            lastReportedPercent = percent
+                            onDownloadProgress(totalRead, declaredLength)
+                        }
+                    } else if (totalRead - lastReportedUnknownBytes >= 32 * 1024L) {
+                        lastReportedUnknownBytes = totalRead
+                        onDownloadProgress(totalRead, -1L)
+                    }
                 }
             }
             if (exceededLimit) {
                 return@use Result.failure(
                     IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다."),
                 )
+            }
+            if (declaredLength > 0L && lastReportedPercent < 100) {
+                onDownloadProgress(totalRead, declaredLength)
+            } else if (declaredLength <= 0L && totalRead > 0L) {
+                onDownloadProgress(totalRead, -1L)
             }
             Result.success(out.toByteArray())
         }
@@ -312,6 +467,8 @@ class StoreSyncManager(
         const val SUPPORTED_SCHEMA_VERSION = 1
         const val DEFAULT_MAX_BUNDLE_BYTES = 20L * 1024L * 1024L
         private const val HTTP_NOT_MODIFIED = 304
+        private const val DOWNLOAD_PROGRESS_START = 0.25f
+        private const val DOWNLOAD_PROGRESS_END = 0.85f
 
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

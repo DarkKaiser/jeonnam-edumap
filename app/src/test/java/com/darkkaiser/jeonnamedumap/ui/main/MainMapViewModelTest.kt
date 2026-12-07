@@ -1,5 +1,6 @@
 package com.darkkaiser.jeonnamedumap.ui.main
 
+import com.darkkaiser.jeonnamedumap.data.preferences.AppPreferencesStore
 import com.darkkaiser.jeonnamedumap.data.sync.LocalStoreWriter
 import com.darkkaiser.jeonnamedumap.data.sync.SeedJsonProvider
 import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
@@ -7,6 +8,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadataStore
 import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
@@ -34,6 +36,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -45,6 +48,7 @@ class MainMapViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var fakeRepo: FakeStoreRepository
+    private lateinit var fakePreferences: InMemoryAppPreferencesStore
     private lateinit var viewModel: MainMapViewModel
 
     @Before
@@ -79,7 +83,8 @@ class MainMapViewModelTest {
             manifestUrl = "",
             ioDispatcher = testDispatcher,
         )
-        viewModel = MainMapViewModel(fakeRepo, syncManager)
+        fakePreferences = InMemoryAppPreferencesStore()
+        viewModel = MainMapViewModel(fakeRepo, syncManager, fakePreferences)
     }
 
     @After
@@ -203,7 +208,7 @@ class MainMapViewModelTest {
             manifestUrl = "",
             ioDispatcher = testDispatcher,
         )
-        val localVm = MainMapViewModel(localRepo, localSyncManager)
+        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore())
         val collector = backgroundScope.launch { localVm.uiState.collect() }
 
         // 사용자 위치를 여수로 설정 -> 기본 정렬(DISTANCE)에서 '하늘문구'가 LIMIT 200 내 최상단에 포함되어야 함
@@ -291,6 +296,52 @@ class MainMapViewModelTest {
         assertTrue(viewModel.uiState.value.syncStatusMessage!!.contains("원격 동기화 URL"))
 
         collector.cancel()
+    }
+
+    @Test
+    fun `초기 로딩 완료 후 스플래시가 종료되고 외부 지도 설정 및 앱 정보 시트가 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+
+        // 초기에는 스플래시 화면이 표시된다
+        assertTrue(viewModel.uiState.value.isSplashVisible)
+        assertEquals(ExternalMapPreference.BOTH, viewModel.uiState.value.externalMapPreference)
+
+        // 시드/동기화 및 스플래시 마무리 지연 경과 후 메인 화면으로 전환
+        advanceTimeBy(MainMapViewModel.SPLASH_FINISH_DELAY_MS + 100)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSplashVisible)
+        assertEquals(1f, viewModel.uiState.value.syncProgress.progress, 0.001f)
+
+        // 외부 지도 설정 변경 검증
+        viewModel.setExternalMapPreference(ExternalMapPreference.NAVER)
+        advanceUntilIdle()
+        assertEquals(ExternalMapPreference.NAVER, viewModel.uiState.value.externalMapPreference)
+        assertTrue(viewModel.uiState.value.externalMapPreference.showNaver)
+        assertFalse(viewModel.uiState.value.externalMapPreference.showKakao)
+
+        viewModel.setExternalMapPreference(ExternalMapPreference.KAKAO)
+        advanceUntilIdle()
+        assertEquals(ExternalMapPreference.KAKAO, viewModel.uiState.value.externalMapPreference)
+        assertFalse(viewModel.uiState.value.externalMapPreference.showNaver)
+        assertTrue(viewModel.uiState.value.externalMapPreference.showKakao)
+
+        // 앱 정보 시트 열기/닫기 검증
+        viewModel.setShowAppInfoSheet(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.showAppInfoSheet)
+        viewModel.setShowAppInfoSheet(false)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.showAppInfoSheet)
+
+        collector.cancel()
+    }
+
+    private class InMemoryAppPreferencesStore : AppPreferencesStore {
+        private val flow = MutableStateFlow(ExternalMapPreference.BOTH)
+        override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = flow
+        override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
+            flow.value = preference
+        }
     }
 
     private class FakeStoreRepository(private val allStores: List<Store>) : StoreRepository {

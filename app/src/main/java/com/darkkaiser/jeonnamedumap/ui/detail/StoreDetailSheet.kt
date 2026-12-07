@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Directions
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
@@ -54,8 +57,10 @@ import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 @Composable
 fun StoreDetailSheet(
     store: Store,
+    externalMapPreference: ExternalMapPreference = ExternalMapPreference.BOTH,
     onDismiss: () -> Unit,
     onToggleBookmark: (String) -> Unit,
+    onOpenMapSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
@@ -206,65 +211,144 @@ fun StoreDetailSheet(
                 }
             }
 
-            // 좌표 보유 시 길찾기 액션
+            // 좌표 보유 시 길찾기 액션 (사용자 지도 설정에 따라 네이버/카카오 선택 노출)
             if (store.hasLocation) {
                 Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "길찾기",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "길찾기",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (onOpenMapSettings != null) {
+                        TextButton(
+                            onClick = onOpenMapSettings,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 8.dp,
+                                vertical = 0.dp,
+                            ),
+                            modifier = Modifier.height(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "지도 설정 (${externalMapPreference.shortLabel})",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
-                        onClick = { ExternalMapIntents.openNaverDirections(context, store) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("네이버지도")
+                    if (externalMapPreference.showNaver) {
+                        Button(
+                            onClick = { ExternalMapIntents.openNaverDirections(context, store) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (externalMapPreference == ExternalMapPreference.NAVER) {
+                                    "네이버지도 길찾기"
+                                } else {
+                                    "네이버지도"
+                                },
+                            )
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = { ExternalMapIntents.openKakaoDirections(context, store) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("카카오맵")
+                    if (externalMapPreference.showKakao) {
+                        if (externalMapPreference == ExternalMapPreference.KAKAO) {
+                            Button(
+                                onClick = { ExternalMapIntents.openKakaoDirections(context, store) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("카카오맵 길찾기")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { ExternalMapIntents.openKakaoDirections(context, store) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("카카오맵")
+                            }
+                        }
                     }
                 }
             }
 
             // 플레이스 검색 바로가기 (전화번호·영업시간·리뷰 확인)
             Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "매장 정보 더보기 (영업시간·전화번호·리뷰)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "매장 정보 더보기 (영업시간·전화번호·리뷰)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!store.hasLocation && onOpenMapSettings != null) {
+                    TextButton(
+                        onClick = onOpenMapSettings,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            horizontal = 8.dp,
+                            vertical = 0.dp,
+                        ),
+                        modifier = Modifier.height(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "지도 설정",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
-                    onClick = { ExternalMapIntents.openNaverPlaceSearch(context, store) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("네이버 검색")
+                if (externalMapPreference.showNaver) {
+                    OutlinedButton(
+                        onClick = { ExternalMapIntents.openNaverPlaceSearch(context, store) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("네이버 검색")
+                    }
                 }
-                OutlinedButton(
-                    onClick = { ExternalMapIntents.openKakaoPlaceSearch(context, store) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("카카오 검색")
+                if (externalMapPreference.showKakao) {
+                    OutlinedButton(
+                        onClick = { ExternalMapIntents.openKakaoPlaceSearch(context, store) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("카카오 검색")
+                    }
                 }
             }
         }

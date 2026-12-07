@@ -10,10 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamedumap.ui.main.MainScreen
 import com.darkkaiser.jeonnamedumap.ui.theme.JeonnamEduMapTheme
@@ -32,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var hasLocationPermission by mutableStateOf(false)
     private var locationUpdatesActive = false
+    private var hasRequestedInitialLocationPermission = false
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -57,11 +60,17 @@ class MainActivity : ComponentActivity() {
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         hasLocationPermission = checkLocationPermission()
-        if (!hasLocationPermission) {
-            requestLocationPermissions()
-        }
 
         setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.isSplashVisible) {
+                if (!uiState.isSplashVisible && !hasLocationPermission && !hasRequestedInitialLocationPermission) {
+                    hasRequestedInitialLocationPermission = true
+                    requestLocationPermissions()
+                }
+            }
+
             JeonnamEduMapTheme {
                 MainScreen(
                     viewModel = viewModel,

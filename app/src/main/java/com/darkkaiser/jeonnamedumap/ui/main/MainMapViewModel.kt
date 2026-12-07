@@ -2,10 +2,14 @@ package com.darkkaiser.jeonnamedumap.ui.main
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.darkkaiser.jeonnamedumap.data.preferences.AppPreferencesStore
 import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.data.sync.SyncResult
+import com.darkkaiser.jeonnamedumap.data.sync.SyncStage
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
+import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
@@ -20,6 +24,7 @@ import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.domain.util.ZoomDisplayPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +59,8 @@ data class FilterState(
 )
 
 data class OverlayUiState(
+    val isSplashVisible: Boolean = true,
+    val syncProgress: SyncProgress = SyncProgress(),
     val isSearchActive: Boolean = false,
     val selectedStoreId: String? = null,
     val selectedStoreSnapshot: Store? = null,
@@ -61,12 +68,15 @@ data class OverlayUiState(
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
+    val showAppInfoSheet: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val pendingCameraCommand: CameraMoveCommand? = null,
 )
 
 data class MainUiState(
+    val isSplashVisible: Boolean = true,
+    val syncProgress: SyncProgress = SyncProgress(),
     val filter: FilterState = FilterState(),
     val cameraZoom: Double = JeonnamSigungu.DEFAULT_ZOOM,
     val displayMode: MapDisplayMode = MapDisplayMode.CLUSTER,
@@ -78,12 +88,14 @@ data class MainUiState(
     val recentSearches: List<String> = emptyList(),
     val datasetStats: DatasetStats = DatasetStats(),
     val syncMetadata: SyncMetadata = SyncMetadata(),
+    val externalMapPreference: ExternalMapPreference = ExternalMapPreference.BOTH,
     val isSearchActive: Boolean = false,
     val selectedStore: Store? = null,
     val selectedBuildingStores: List<Store> = emptyList(),
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
+    val showAppInfoSheet: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val pendingCameraCommand: CameraMoveCommand? = null,
@@ -97,6 +109,7 @@ data class MainUiState(
 class MainMapViewModel @Inject constructor(
     private val repository: StoreRepository,
     private val syncManager: StoreSyncManager,
+    private val appPreferencesStore: AppPreferencesStore,
 ) : ViewModel() {
 
     private val filterState = MutableStateFlow(FilterState())
@@ -202,7 +215,8 @@ class MainMapViewModel @Inject constructor(
         mapDataFlow,
         auxDataFlow,
         overlayState,
-    ) { mapData, aux, overlay ->
+        appPreferencesStore.externalMapPreferenceFlow,
+    ) { mapData, aux, overlay, externalMapPreference ->
         val enrichedSearch = enrichAndSort(
             stores = aux.searchResults,
             userLocation = mapData.userLocation,
@@ -236,6 +250,8 @@ class MainMapViewModel @Inject constructor(
         }
 
         MainUiState(
+            isSplashVisible = overlay.isSplashVisible,
+            syncProgress = overlay.syncProgress,
             filter = mapData.filter,
             cameraZoom = mapData.cameraZoom,
             displayMode = mapData.displayMode,
@@ -247,12 +263,14 @@ class MainMapViewModel @Inject constructor(
             recentSearches = aux.recentSearches,
             datasetStats = aux.datasetStats,
             syncMetadata = aux.syncMetadata,
+            externalMapPreference = externalMapPreference,
             isSearchActive = overlay.isSearchActive,
             selectedStore = selectedStore,
             selectedBuildingStores = buildingStores,
             showCategoryPicker = overlay.showCategoryPicker,
             showSigunguPicker = overlay.showSigunguPicker,
             showGuideSheet = overlay.showGuideSheet,
+            showAppInfoSheet = overlay.showAppInfoSheet,
             isSyncing = overlay.isSyncing,
             syncStatusMessage = overlay.syncStatusMessage,
             pendingCameraCommand = overlay.pendingCameraCommand,
@@ -269,8 +287,67 @@ class MainMapViewModel @Inject constructor(
 
     private fun initializeData() {
         viewModelScope.launch {
-            syncManager.ensureSeedLoaded()
-            triggerRemoteSync(force = false)
+            overlayState.update {
+                it.copy(
+                    isSplashVisible = true,
+                    isSyncing = true,
+                    syncProgress = SyncProgress(
+                        stage = SyncStage.PREPARING,
+                        progress = 0.05f,
+                        message = "앱 데이터를 준비하는 중...",
+                    ),
+                )
+            }
+
+            syncManager.ensureSeedLoaded { progress ->
+                overlayState.update { it.copy(syncProgress = progress) }
+            }
+
+            val result = syncManager.syncFromRemote(force = false) { progress ->
+                overlayState.update { it.copy(syncProgress = progress) }
+            }
+            val shouldNotify = showFeedbackOnSyncFinish
+            showFeedbackOnSyncFinish = false
+
+            val finalProgress = when (result) {
+                is SyncResult.Updated -> SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "최신 사용처 ${result.totalCount}곳 동기화 완료",
+                )
+                is SyncResult.UpToDate -> SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "최신 사용처 데이터가 준비되었습니다",
+                )
+                is SyncResult.SkippedNotConfigured -> SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "내장 사용처 데이터로 시작합니다",
+                )
+                is SyncResult.SeedLoaded -> SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "초기 데이터 ${result.count}곳 준비 완료",
+                )
+                is SyncResult.Failed -> SyncProgress(
+                    stage = SyncStage.COMPLETED,
+                    progress = 1f,
+                    message = "저장된 데이터로 시작합니다",
+                )
+            }
+
+            val message = resolveSyncMessage(result, shouldNotify)
+            overlayState.update {
+                it.copy(
+                    isSyncing = false,
+                    syncProgress = finalProgress,
+                    syncStatusMessage = message,
+                )
+            }
+
+            delay(SPLASH_FINISH_DELAY_MS)
+            overlayState.update { it.copy(isSplashVisible = false) }
         }
     }
 
@@ -279,24 +356,40 @@ class MainMapViewModel @Inject constructor(
             showFeedbackOnSyncFinish = true
         }
         if (overlayState.value.isSyncing) return
-        overlayState.update { it.copy(isSyncing = true, syncStatusMessage = null) }
+        overlayState.update {
+            it.copy(
+                isSyncing = true,
+                syncStatusMessage = null,
+                syncProgress = SyncProgress(
+                    stage = SyncStage.CHECKING_MANIFEST,
+                    progress = 0.1f,
+                    message = "서버에서 최신 데이터를 확인하는 중...",
+                ),
+            )
+        }
         viewModelScope.launch {
-            val result = syncManager.syncFromRemote(force = force)
+            val result = syncManager.syncFromRemote(force = force) { progress ->
+                overlayState.update { it.copy(syncProgress = progress) }
+            }
             val shouldNotify = force || showFeedbackOnSyncFinish
             showFeedbackOnSyncFinish = false
-            val message = when (result) {
-                is SyncResult.Updated ->
-                    "최신 사용처 ${result.totalCount}곳 동기화 완료"
-                is SyncResult.UpToDate ->
-                    if (shouldNotify) "이미 최신 데이터입니다 (${result.version})" else null
-                is SyncResult.SkippedNotConfigured ->
-                    if (shouldNotify) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
-                is SyncResult.SeedLoaded ->
-                    "초기 데이터 ${result.count}곳 로드 완료"
-                is SyncResult.Failed ->
-                    if (shouldNotify) result.message else null
-            }
+            val message = resolveSyncMessage(result, shouldNotify)
             overlayState.update { it.copy(isSyncing = false, syncStatusMessage = message) }
+        }
+    }
+
+    private fun resolveSyncMessage(result: SyncResult, shouldNotify: Boolean): String? {
+        return when (result) {
+            is SyncResult.Updated ->
+                "최신 사용처 ${result.totalCount}곳 동기화 완료"
+            is SyncResult.UpToDate ->
+                if (shouldNotify) "이미 최신 데이터입니다 (${result.version})" else null
+            is SyncResult.SkippedNotConfigured ->
+                if (shouldNotify) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
+            is SyncResult.SeedLoaded ->
+                "초기 데이터 ${result.count}곳 로드 완료"
+            is SyncResult.Failed ->
+                if (shouldNotify) result.message else null
         }
     }
 
@@ -420,6 +513,16 @@ class MainMapViewModel @Inject constructor(
         overlayState.update { it.copy(showGuideSheet = show) }
     }
 
+    fun setShowAppInfoSheet(show: Boolean) {
+        overlayState.update { it.copy(showAppInfoSheet = show) }
+    }
+
+    fun setExternalMapPreference(preference: ExternalMapPreference) {
+        viewModelScope.launch {
+            appPreferencesStore.setExternalMapPreference(preference)
+        }
+    }
+
     fun consumeCameraCommand(commandId: Long) {
         overlayState.update { current ->
             if (current.pendingCameraCommand?.id == commandId) {
@@ -519,5 +622,6 @@ class MainMapViewModel @Inject constructor(
 
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
+        const val SPLASH_FINISH_DELAY_MS = 350L
     }
 }
