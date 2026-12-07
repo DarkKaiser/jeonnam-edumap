@@ -134,6 +134,20 @@ class StoreSyncManagerTest {
         assertTrue(hashFail is SyncResult.Failed)
         assertEquals(listOf(originalId), writer.stores.map { it.id })
 
+        // SHA-256 누락(빈 문자열) 시에도 무결성 검증 우회를 차단하고 기존 데이터 유지
+        val missingShaManifest = """
+            {
+              "version": "v-no-sha",
+              "dataFile": "stores.json.gz",
+              "sha256": ""
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(missingShaManifest))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+        val missingShaFail = manager.syncFromRemote(force = true)
+        assertTrue(missingShaFail is SyncResult.Failed)
+        assertEquals(listOf(originalId), writer.stores.map { it.id })
+
         // HTTP 500 오류 시에도 기존 데이터 유지
         server.enqueue(MockResponse().setResponseCode(500))
         val serverFail = manager.syncFromRemote(force = true)

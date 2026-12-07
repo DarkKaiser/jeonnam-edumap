@@ -156,11 +156,13 @@ class StoreSyncManager(
                         ?: return@withContext SyncResult.Failed("데이터 번들이 비어 있습니다.")
                 }
 
-            if (manifest.sha256.isNotBlank()) {
-                val actualSha = sha256Hex(gzipBytes)
-                if (!actualSha.equals(manifest.sha256.trim(), ignoreCase = true)) {
-                    return@withContext SyncResult.Failed("데이터 무결성(SHA-256) 검증에 실패했습니다.")
-                }
+            val expectedSha = manifest.sha256.trim()
+            if (expectedSha.isEmpty()) {
+                return@withContext SyncResult.Failed("메타데이터에 무결성 해시(SHA-256)가 누락되었습니다.")
+            }
+            val actualSha = sha256Hex(gzipBytes)
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                return@withContext SyncResult.Failed("데이터 무결성(SHA-256) 검증에 실패했습니다.")
             }
 
             val decompressedJson = GZIPInputStream(ByteArrayInputStream(gzipBytes))
