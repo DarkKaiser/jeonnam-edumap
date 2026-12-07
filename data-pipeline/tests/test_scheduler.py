@@ -959,3 +959,62 @@ def test_lightweight_bundle_check_and_sync_progress_reporting(
     state.mark_succeeded({"version": "v1", "totalCount": 1, "geocodedCount": 1})
     assert state.admin_snapshot()["syncPhase"] is None
     assert state.admin_snapshot()["syncProcessed"] == 0
+
+
+def test_cli_max_pages_guard_and_interrupted_sync_no_error_notification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """⑤ CLI --max-pages 기본 운영 경로 덮어쓰기 차단 및 ⑥ InterruptedError 정상 종료 시 오류 알림 생략 검증."""
+    from scripts.build_dataset import main as cli_main
+
+    # 1. --max-pages로 기본 운영 DATA_DIR/public 덮어쓰기 시도 시 차단
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_ENABLED", "false")
+    with pytest.raises(SystemExit, match="allow-partial-overwrite"):
+        cli_main(["--max-pages", "1", "--geocoder", "none"])
+
+    with pytest.raises(SystemExit, match="1 이상"):
+        cli_main(["--max-pages", "0", "--output-dir", str(tmp_path / "out"), "--geocoder", "none"])
+
+    # 2. execute_sync 중 InterruptedError 발생 시 이력 DB에는 기록하되 오류 텔레그램 알림은 생략
+    class InterruptFetcher:
+        last_source_total_count = None
+
+        def fetch_full_with_categories(self, max_pages_per_category=None):
+            raise InterruptedError("서버 종료 요청으로 수집 중단")
+
+    public_dir = tmp_path / "public_int"
+    history = HistoryStore(tmp_path / "history" / "int.db")
+    notifier = SpyNotifier()
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(tmp_path / "cache" / "int.db"),
+        request_delay_seconds=0.0,
+    )
+
+    with pytest.raises(InterruptedError):
+        execute_sync(
+            InterruptFetcher(),  # type: ignore[arg-type]
+            geocoder,
+            public_dir,
+            notifier=notifier,
+            history_store=history,
+        )
+    assert notifier.error_messages == []
+    assert notifier.info_messages == []
+    runs = history.list_runs()["items"]
+    assert len(runs) == 1
+    assert runs[0]["status"] == "failed"
+    assert runs[0]["errorType"] == "InterruptedError"
+
+    # BackgroundSyncScheduler._run_with_lock_held도 InterruptedError 시 lastSyncStatus='failed'로 오염시키지 않음
+    state = SyncState(public_dir)
+    sched = BackgroundSyncScheduler(
+        sync_fn=lambda trigger_source="scheduler": (_ for _ in ()).throw(InterruptedError("종료")),
+        state=state,
+        public_dir=public_dir,
+    )
+    res = sched._dispatch_once("scheduler")
+    assert res.status == "busy"
+    assert state.snapshot()["lastSyncStatus"] != "failed"
+    assert state.snapshot()["lastError"] is None

@@ -382,3 +382,11 @@ def test_short_sigungu_building_prefix_protection_and_metro_outside_combo():
         out_addr, out_sg = normalize_address_with_sigungu(raw_addr, "담양군")
         assert out_sg == "전남 외"
         assert out_addr == raw_addr
+
+    # 3. 시·군 약칭 뒤 가운뎃점 도로명('3·1길', '5·18로') 정상 시·군 감지 및 정규화
+    assert normalize_sigungu("", "순천 3·1길 10") == "순천시"
+    assert (
+        normalize_address("순천 3·1길 10", "순천시")
+        == "전남광주통합특별시 순천시 3·1길 10"
+    )
+    assert normalize_sigungu("전남 외", "목포 5·18로 22") == "목포시"

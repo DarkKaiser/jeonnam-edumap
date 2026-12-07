@@ -150,7 +150,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-pages",
         type=int,
         default=None,
-        help="테스트용 최대 수집 페이지 수 제한",
+        help="테스트용 최대 수집 페이지 수 제한 (운영 기본 --output-dir 덮어쓰기 시 보호 차단)",
+    )
+    parser.add_argument(
+        "--allow-partial-overwrite",
+        action="store_true",
+        help="--max-pages 부분 수집으로 기본 운영 --output-dir 덮어쓰기를 명시적으로 허용",
     )
     parser.add_argument(
         "--delay",
@@ -212,6 +217,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     logger = logging.getLogger(__name__)
     args = parse_args(argv)
+    if args.max_pages is not None:
+        if args.max_pages <= 0:
+            raise SystemExit("--max-pages 값은 1 이상의 정수여야 합니다.")
+        default_public_dir = (data_dir / "public").resolve()
+        if (
+            args.output_dir.resolve() == default_public_dir
+            and not args.allow_partial_overwrite
+        ):
+            raise SystemExit(
+                f"--max-pages 부분 수집으로 기본 운영 출력 디렉토리({args.output_dir})를 덮어쓸 수 없습니다. "
+                "별도의 --output-dir을 지정하거나 --allow-partial-overwrite 플래그를 사용하세요."
+            )
     logged_in_execute_sync = False
     notifier = None
     geocoder_client: BaseGeocoderClient | None = None

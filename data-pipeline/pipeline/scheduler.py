@@ -771,6 +771,25 @@ def _execute_sync_locked(
                 logger.exception("데이터 갱신 완료 알림 발송 중 오류가 발생했습니다.")
 
         return outcome
+    except InterruptedError as exc:
+        elapsed = time.monotonic() - started_at
+        if history_store is not None and run_id is not None:
+            try:
+                history_store.fail_run(
+                    run_id,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                    elapsed_seconds=elapsed,
+                )
+            except Exception:
+                logger.exception("수집 중단 이력 DB 기록 중 추가 오류가 발생했습니다.")
+        logger.warning(
+            "데이터 수집 중단 (모드=%s, 소요=%.1f초, 사유=%s) — 정상 종료 중단으로 오류 알림을 생략합니다.",
+            _mode_label(mode),
+            elapsed,
+            exc,
+        )
+        raise
     except Exception as exc:
         elapsed = time.monotonic() - started_at
         if history_store is not None and run_id is not None:
@@ -941,6 +960,10 @@ class BackgroundSyncScheduler:
             return SyncDispatchResult(status="ok", outcome=outcome)
         except SyncAlreadyRunningError as exc:
             logger.info("외부 프로세스(CLI 등)에서 수집이 진행 중이어서 이번 실행을 건너뜁니다: %s", exc)
+            self.state.clear_in_progress()
+            return SyncDispatchResult(status="busy", outcome=None)
+        except InterruptedError as exc:
+            logger.info("종료 요청으로 진행 중이던 동기화가 안전하게 중단되었습니다: %s", exc)
             self.state.clear_in_progress()
             return SyncDispatchResult(status="busy", outcome=None)
         except Exception as exc:

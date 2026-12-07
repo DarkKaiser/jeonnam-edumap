@@ -375,9 +375,12 @@
         ? (pct !== null ? `수집 진행 중 (${Math.round(pct)}%)...` : "수집 진행 중...")
         : "지금 즉시 수집 실행";
 
-      // KPI 1: 이전 수집
+      // KPI 1: 이전 수집 (진행 중일 때는 직전 완료 회차 시각을 유지하고 하단에 진행률 표시)
       const latestRun = data.history?.latestRun;
-      const lastSyncAt = latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt;
+      const latestCompleted = data.history?.latestCompletedRun;
+      const lastSyncAt = inProgress
+        ? (latestCompleted?.finishedAt || latestCompleted?.startedAt || data.sync?.lastSyncAt)
+        : (latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt);
       document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
       if (inProgress) {
         document.getElementById("kpi-last-sync-sub").textContent = progressText;
@@ -419,9 +422,9 @@
       document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
       document.getElementById("kpi-geo-sub").textContent =
         `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}${onlineNote}`;
-      const latestCompleted = hist.latestCompletedRun;
-      document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
-        ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
+      const latestCompletedForMeta = hist.latestCompletedRun;
+      document.getElementById("kpi-geo-sub-meta").textContent = latestCompletedForMeta
+        ? `최근 수집: API ${fmtNum(latestCompletedForMeta.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompletedForMeta.geocodeCacheHits)}건`
         : "최근 수집 이력 없음";
 
       const failBadge = document.getElementById("tab-badge-failures");
@@ -1077,7 +1080,7 @@
 
   async function openStoreDrawer(storeId) {
     if (!storeId) return;
-    const reqSeq = ++drawerRequestSeq;
+    const mySeq = ++drawerRequestSeq;
     const drawer = document.getElementById("store-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     const body = document.getElementById("drawer-body");
@@ -1094,7 +1097,7 @@
     let data;
     try {
       const resp = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}`);
-      if (reqSeq !== drawerRequestSeq) return;
+      if (mySeq !== drawerRequestSeq) return;
       if (!resp.ok) {
         body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
         return;
@@ -1102,11 +1105,11 @@
       data = await resp.json();
     } catch (err) {
       if (err && err.message === "unauthorized") return;
-      if (reqSeq !== drawerRequestSeq) return;
+      if (mySeq !== drawerRequestSeq) return;
       body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 불러오는 중 오류가 발생했습니다.</div>`;
       return;
     }
-    if (reqSeq !== drawerRequestSeq) return;
+    if (mySeq !== drawerRequestSeq) return;
     const s = data.store;
     const timeline = data.timeline || [];
     const failure = s.geocodeStatus === "geocoded" ? null : data.latestGeocodeFailure;

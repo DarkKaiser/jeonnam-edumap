@@ -174,13 +174,27 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert r_root.headers["Location"] == "/login"
         assert http.get(f"{base}/api/overview", timeout=5).status_code == 401
         assert http.get(f"{base}/login", timeout=5).status_code == 200
-        assert http.get(f"{base}/static/styles.css", timeout=5).status_code == 200
+        r_css = http.get(f"{base}/static/styles.css", timeout=5)
+        assert r_css.status_code == 200
+        assert r_css.headers.get("Cache-Control") == "no-cache"
+        css_etag = r_css.headers.get("ETag")
+        assert css_etag
+        r_css_304 = http.get(
+            f"{base}/static/styles.css",
+            headers={"If-None-Match": css_etag},
+            timeout=5,
+        )
+        assert r_css_304.status_code == 304
+        assert r_css_304.content == b""
+        assert r_css_304.headers.get("ETag") == css_etag
         r_logo = http.get(f"{base}/static/logo.svg", timeout=5)
         assert r_logo.status_code == 200
         assert "image/svg+xml" in r_logo.headers["Content-Type"]
+        assert r_logo.headers.get("ETag")
         r_fav = http.get(f"{base}/favicon.ico", timeout=5)
         assert r_fav.status_code == 200
         assert "image/svg+xml" in r_fav.headers["Content-Type"]
+        assert r_fav.headers.get("ETag")
 
         # 2. 로그인 Content-Type 검증(415) 및 실패 -> 성공
         r_ct = http.post(

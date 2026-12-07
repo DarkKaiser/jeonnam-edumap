@@ -145,3 +145,41 @@ def test_rate_limiter_lru_eviction_preserves_active_attacker():
     assert "10.0.0.1" in limiter._state
     assert limiter._state["10.0.0.1"][0] == 2
     assert "10.0.0.2" not in limiter._state
+
+
+def test_rate_limiter_preserves_locked_ip_on_eviction_and_invalid_hash_skips_lockout():
+    """3-2: max_entries 초과 시 잠긴 IP 보호(미잠금 우선 축출) 및 잘못된 해시 형식 시 잠금 없는 명확한 오류 반환 검증."""
+    from pipeline.admin_auth import LoginRateLimiter
+
+    now = [1000.0]
+    limiter = LoginRateLimiter(
+        max_attempts=2,
+        lockout_seconds=300,
+        time_provider=lambda: now[0],
+        max_entries=100,
+    )
+    # 가장 먼저 등록된 10.0.0.1을 잠금 상태로 전환
+    limiter.record_failure("10.0.0.1")
+    locked, _ = limiter.record_failure("10.0.0.1")
+    assert locked is True
+    # 100개 추가 IP로 max_entries 초과 유발 -> 잠긴 10.0.0.1은 유지되고 미잠금 10.0.0.2가 먼저 축출
+    for i in range(2, 102):
+        limiter.record_failure(f"10.0.0.{i}")
+    assert "10.0.0.1" in limiter._state
+    assert limiter.check_locked("10.0.0.1") > 0
+    assert "10.0.0.2" not in limiter._state
+
+    # 잘못된 ADMIN_PASSWORD_HASH 형식은 브루트포스 잠금 없이 명확한 설정 오류 메시지 반환
+    cfg = AdminAuthConfig(
+        username="admin",
+        password_hash="invalid-hash-format",
+        max_failed_attempts=2,
+        lockout_seconds=60,
+    )
+    assert cfg.has_invalid_password_hash is True
+    auth = AdminAuthenticator(cfg, time_provider=lambda: now[0])
+    for _ in range(4):
+        res = auth.authenticate("admin", "any", "192.168.1.9")
+        assert res.ok is False
+        assert res.locked is False
+        assert "ADMIN_PASSWORD_HASH" in res.error_message

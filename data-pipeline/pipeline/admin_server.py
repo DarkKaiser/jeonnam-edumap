@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -108,6 +109,9 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self._reject_semaphore = threading.BoundedSemaphore(16)
         self._active_workers_lock = threading.Lock()
         self._active_workers = 0
+        self._static_etag_lock = threading.Lock()
+        # key(filename) -> (st_ino, st_mtime_ns, st_size, etag)
+        self._static_etag_cache: dict[str, tuple[int, int, int, str]] = {}
         if sync_lock_path is not None:
             self.sync_lock_path: Optional[Path] = sync_lock_path
         elif scheduler is not None:
@@ -122,6 +126,30 @@ class AdminHTTPServer(ThreadingHTTPServer):
             return False
         with self._active_workers_lock:
             return self._active_workers * 2 >= self.max_workers
+
+    def get_static_etag(
+        self,
+        file_path: Path,
+        st_ino: int,
+        st_mtime_ns: int,
+        st_size: int,
+    ) -> tuple[str, Optional[bytes]]:
+        """정적 UI 파일의 (ino, mtime_ns, size) 기준 ETag를 캐싱한다. 캐시 미스 시 읽은 바이트도 함께 반환한다."""
+        key = str(file_path)
+        with self._static_etag_lock:
+            cached = self._static_etag_cache.get(key)
+            if (
+                cached is not None
+                and cached[0] == st_ino
+                and cached[1] == st_mtime_ns
+                and cached[2] == st_size
+            ):
+                return cached[3], None
+        raw = file_path.read_bytes()
+        etag = f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+        with self._static_etag_lock:
+            self._static_etag_cache[key] = (st_ino, st_mtime_ns, st_size, etag)
+        return etag, raw
 
     def _send_busy_503_and_close(self, request) -> None:
         """M-7: 별도 경량 거절 스레드에서 요청 헤더를 최대 20ms 드레인 후 503과 SHUT_WR을 전송해 메인 루프 블로킹과 TCP RST를 모두 방지한다."""
@@ -266,11 +294,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return "; ".join(parts)
 
-    def _send_common_security_headers(self) -> None:
+    def _send_common_security_headers(self, *, cache_control: str = "no-store") -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Security-Policy", _ADMIN_CSP)
 
     def _send_bytes(
@@ -279,6 +307,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         body: bytes,
         content_type: str,
         *,
+        cache_control: str = "no-store",
         extra_headers: Optional[list[tuple[str, str]]] = None,
     ) -> None:
         self.send_response(status)
@@ -286,7 +315,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if self.close_connection:
             self.send_header("Connection", "close")
-        self._send_common_security_headers()
+        self._send_common_security_headers(cache_control=cache_control)
         if extra_headers:
             for k, v in extra_headers:
                 self.send_header(k, v)
@@ -398,12 +427,60 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         v = vals[0].strip()
         return v or None
 
-    def _serve_ui_file(self, filename: str, content_type: str) -> None:
+    @staticmethod
+    def _etag_matches(if_none_match: Optional[str], current_etag: str) -> bool:
+        if not if_none_match:
+            return False
+        raw = if_none_match.strip()
+        if raw == "*":
+            return True
+        norm_current = current_etag[2:] if current_etag.startswith("W/") else current_etag
+        for token in raw.split(","):
+            cand = token.strip()
+            if cand.startswith("W/"):
+                cand = cand[2:].strip()
+            if cand == norm_current:
+                return True
+        return False
+
+    def _serve_ui_file(
+        self,
+        filename: str,
+        content_type: str,
+        *,
+        cacheable: bool = False,
+    ) -> None:
         target = self.server.ui_dir / filename
         if not target.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "ui_asset_not_found"})
             return
-        self._send_bytes(HTTPStatus.OK, target.read_bytes(), content_type)
+        if not cacheable:
+            self._send_bytes(HTTPStatus.OK, target.read_bytes(), content_type)
+            return
+        try:
+            st = target.stat()
+            etag, cached_body = self.server.get_static_etag(
+                target, st.st_ino, st.st_mtime_ns, st.st_size
+            )
+        except OSError:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "ui_asset_not_found"})
+            return
+        if self._etag_matches(self.headers.get("If-None-Match"), etag):
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self._send_common_security_headers(cache_control="no-cache")
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
+        body = cached_body if cached_body is not None else target.read_bytes()
+        self._send_bytes(
+            HTTPStatus.OK,
+            body,
+            content_type,
+            cache_control="no-cache",
+            extra_headers=[("ETag", etag)],
+        )
 
     # ------------------------------------------------------------------
     # 라우팅
@@ -419,12 +496,12 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
             # 1. 인증 불필요 경로 (파비콘, 정적 리소스 & 로그인)
             if method == "GET" and path == "/favicon.ico":
-                self._serve_ui_file("logo.svg", "image/svg+xml; charset=utf-8")
+                self._serve_ui_file("logo.svg", "image/svg+xml; charset=utf-8", cacheable=True)
                 return
 
             if method == "GET" and path in _STATIC_ASSETS:
                 fname, ctype = _STATIC_ASSETS[path]
-                self._serve_ui_file(fname, ctype)
+                self._serve_ui_file(fname, ctype, cacheable=True)
                 return
 
             if method == "GET" and path == "/login":

@@ -113,9 +113,9 @@ _ADDRESS_ONLY_STAGES: frozenset[str] = frozenset(
         "stage3_core_stripped",
     }
 )
-# 지번 주소 핵심 추출 (예: '순천시 덕월동 15-25', '함평군 함평읍 수호리 130-2')
+# 지번 주소 핵심 추출 (예: '순천시 덕월동 15-25', '함평군 함평읍 수호리 130-2', '광주광역시 북구 오룡동 100')
 _LOT_CORE_RE = re.compile(
-    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9]+(?:동|리|가)\s+(?:산\s*)?\d+(?:-\d+)?)"
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:구|읍|면))?\s+[가-힣0-9]+(?:동|리|가)\s+(?:산\s*)?\d+(?:-\d+)?)"
 )
 # 도로명 뒤에 병기된 동·리 지번 보조 추출 (예: '천마로 2234-4 당오리 1147-12', '시청로 249-10 여천동887-8')
 _EMBEDDED_LOT_RE = re.compile(
@@ -217,6 +217,115 @@ def _eupmyeondong_matches_text(expected_emd: str, addr_text: str) -> bool:
             addr_text,
         )
     )
+
+
+def _sigungu_matches_addr_text(
+    expected_sigungu: str,
+    short_name: str,
+    addr_text: str,
+    *,
+    expected_sido: Optional[str] = None,
+) -> bool:
+    """주소 문자열에서 시·군·구 토큰이 부분 문자열 오매칭('북구' in '북구청로', '남구' in '강남구') 없이 독립 토큰으로 일치하는지 검사한다."""
+    if not expected_sigungu or not addr_text:
+        return False
+    if re.search(rf"(?:^|[\s,(]){re.escape(expected_sigungu)}(?=$|[\s,)])", addr_text):
+        return True
+    if not short_name:
+        return False
+    prefixes = ["전남", "전라남도", OFFICIAL_METRO_PREFIX]
+    if expected_sido and expected_sido not in prefixes:
+        prefixes.append(expected_sido)
+    for prefix in prefixes:
+        if re.search(
+            rf"(?:^|[\s,(]){re.escape(prefix)}\s+{re.escape(short_name)}(?=$|[\s,)])",
+            addr_text,
+        ):
+            return True
+    return False
+
+
+_PLACE_NAME_NON_ALNUM_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
+_PLACE_NAME_GENERIC_WORDS: tuple[str, ...] = tuple(
+    sorted(
+        {
+            *_GENERIC_STORE_NAMES,
+            "음악학원",
+            "영어학원",
+            "수학학원",
+            "국어학원",
+            "보습학원",
+            "종합학원",
+            "입시학원",
+            "속셈학원",
+            "바둑학원",
+            "컴퓨터학원",
+            "무용학원",
+            "발레학원",
+            "댄스학원",
+            "합기도장",
+            "검도관",
+            "교습소",
+            "공부방",
+            "어학원",
+            "센터",
+            "아카데미",
+            "클리닉",
+            "본점",
+            "지점",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def _strip_generic_place_words(compact: str) -> str:
+    core = compact
+    for word in _PLACE_NAME_GENERIC_WORDS:
+        if word in core:
+            core = core.replace(word, "")
+    return core
+
+
+def _place_name_matches_store(expected_name: str, place_name: str) -> bool:
+    """카카오 키워드 검색 결과의 place_name이 대상 매장명과 최소한의 상호 일치성을 갖는지 검증한다."""
+    clean_exp = clean_store_name_for_keyword(expected_name)
+    clean_place = clean_store_name_for_keyword(place_name)
+    norm_exp = _PLACE_NAME_NON_ALNUM_RE.sub("", clean_exp).lower()
+    norm_place = _PLACE_NAME_NON_ALNUM_RE.sub("", clean_place).lower()
+    if not norm_exp or not norm_place:
+        return True
+
+    # 1. 정규화 상호 직접 포함 (최소 2글자 이상)
+    if len(norm_exp) >= 2 and norm_exp in norm_place:
+        return True
+    if len(norm_place) >= 2 and norm_place in norm_exp:
+        return True
+
+    # 2. 공백 분리 고유 토큰(업종 일반명사 제외, 2글자 이상) 교집합 검사
+    exp_tokens = {
+        _PLACE_NAME_NON_ALNUM_RE.sub("", tok).lower()
+        for tok in clean_exp.split()
+    }
+    place_tokens = {
+        _PLACE_NAME_NON_ALNUM_RE.sub("", tok).lower()
+        for tok in clean_place.split()
+    }
+    generic_set = {w.lower() for w in _PLACE_NAME_GENERIC_WORDS}
+    distinct_exp = {t for t in exp_tokens if len(t) >= 2 and t not in generic_set}
+    distinct_place = {t for t in place_tokens if len(t) >= 2 and t not in generic_set}
+    if distinct_exp and distinct_place and (distinct_exp & distinct_place):
+        return True
+
+    # 3. 업종 일반 접미어를 제거한 핵심 상호 비교 ('하늘피아노미술학원' <-> '하늘피아노학원' 허용, '하늘피아노학원' <-> '별빛피아노학원' 차단)
+    core_exp = _strip_generic_place_words(norm_exp)
+    core_place = _strip_generic_place_words(norm_place)
+    if len(core_exp) >= 2 and len(core_place) >= 2:
+        if core_exp in core_place or core_place in core_exp:
+            return True
+
+    return False
 DEFAULT_ADDRESS_TYPOS_FILENAME = "address_typos.json"
 DEFAULT_GEOCODE_CACHE_DB_NAME = "geocode_cache.db"
 LEGACY_GEOCODE_CACHE_JSON_NAME = "geocode_cache.json"
@@ -540,10 +649,16 @@ def build_fallback_address_queries(
     # 1차: 정규화된 공식 주소 (전남광주통합특별시 ...)
     _add("stage1_official", cleaned)
 
-    # 2차: 구 '전라남도' 접두사 변환 (지오코딩 API 통합특별시 반영 과도기 대응)
+    # 2차: 구 광역 접두사 변환 (광주 5개 구는 '광주광역시', 전남 시·군은 '전라남도')
+    is_gwangju_5gu_metro = False
     if cleaned.startswith(OFFICIAL_METRO_PREFIX):
-        legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
-        _add("stage2_legacy_prefix", legacy)
+        after_metro = cleaned[len(OFFICIAL_METRO_PREFIX) :].strip()
+        if _GWANGJU_5GU_RE.match(after_metro):
+            is_gwangju_5gu_metro = True
+            _add("stage2_legacy_prefix", f"광주광역시 {after_metro}")
+        else:
+            legacy = cleaned.replace(OFFICIAL_METRO_PREFIX, "전라남도", 1)
+            _add("stage2_legacy_prefix", legacy)
 
     # 3차: 괄호·쉼표 뒤 복수지번·통반(15/1)·층/호수 꼬리표 제거 + 실측 오타 보정된 핵심 도로명/지번 주소
     stripped = _PAREN_RE.sub(" ", cleaned)
@@ -551,7 +666,11 @@ def build_fallback_address_queries(
     stripped = _TONG_BAN_RE.sub("", stripped)
     stripped = _FLOOR_UNIT_RE.sub("", stripped).strip()
     if stripped.startswith(OFFICIAL_METRO_PREFIX):
-        stripped_no_metro = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
+        after_stripped = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
+        if is_gwangju_5gu_metro or _GWANGJU_5GU_RE.match(after_stripped):
+            stripped_no_metro = f"광주광역시 {after_stripped}"
+        else:
+            stripped_no_metro = after_stripped
     else:
         stripped_no_metro = stripped
     stripped_no_metro = _apply_known_address_typos(stripped_no_metro, extra_typos=extra_typos)
@@ -759,11 +878,11 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         if not has_sigungu:
             return True
         assert expected_sigungu is not None
-        return expected_sigungu in addr_text or (
-            f"전남 {short_name}" in addr_text
-            or f"전라남도 {short_name}" in addr_text
-            or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
-            or (has_sido and f"{expected_sido} {short_name}" in addr_text)
+        return _sigungu_matches_addr_text(
+            expected_sigungu,
+            short_name,
+            addr_text,
+            expected_sido=expected_sido if has_sido else None,
         )
 
     @staticmethod
@@ -797,6 +916,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         preferred_eupmyeondong: Optional[str] = None,
         strict_eupmyeondong: bool = False,
         reject_region_center: bool = False,
+        expected_place_name: Optional[str] = None,
     ) -> Optional[tuple[float, float]]:
         resp = None
         last_transient: Optional[str] = None
@@ -864,6 +984,12 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 doc, expected_sigungu, expected_sido=expected_sido
             ):
                 continue
+            if expected_place_name:
+                raw_place_name = str(doc.get("place_name") or "").strip()
+                if raw_place_name and not _place_name_matches_store(
+                    expected_place_name, raw_place_name
+                ):
+                    continue
             try:
                 lat = float(doc["y"])
                 lng = float(doc["x"])
@@ -910,12 +1036,14 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         preferred_eupmyeondong: Optional[str] = None,
         strict_eupmyeondong: bool = False,
         expected_sido: Optional[str] = None,
+        expected_place_name: Optional[str] = None,
     ) -> Optional[tuple[float, float]]:
         size = (
             5
             if (expected_sigungu and expected_sigungu != "전남 외")
             or expected_sido
             or preferred_eupmyeondong
+            or expected_place_name
             else 1
         )
         return self._request(
@@ -926,6 +1054,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             expected_sido=expected_sido,
             preferred_eupmyeondong=preferred_eupmyeondong,
             strict_eupmyeondong=strict_eupmyeondong,
+            expected_place_name=expected_place_name,
         )
 
 
@@ -1037,12 +1166,34 @@ class NaverGeocoderClient(BaseGeocoderClient):
         if not has_sigungu:
             return True
         assert expected_sigungu is not None
-        return expected_sigungu in addr_text or (
-            f"전남 {short_name}" in addr_text
-            or f"전라남도 {short_name}" in addr_text
-            or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
-            or (has_sido and f"{expected_sido} {short_name}" in addr_text)
+        return _sigungu_matches_addr_text(
+            expected_sigungu,
+            short_name,
+            addr_text,
+            expected_sido=expected_sido if has_sido else None,
         )
+
+    @staticmethod
+    def _is_imprecise_address_doc(addr: dict) -> bool:
+        """네이버 Geocoding 응답이 건물/지번이 아닌 행정구역 중심점인지 판별한다."""
+        elements = addr.get("addressElements")
+        if not isinstance(elements, list):
+            return False
+        has_no_element = False
+        has_valid_no = False
+        for elem in elements:
+            if not isinstance(elem, dict):
+                continue
+            types = elem.get("types")
+            if not isinstance(types, list):
+                continue
+            if "BUILDING_NUMBER" in types or "LAND_NUMBER" in types:
+                has_no_element = True
+                long_val = str(elem.get("longName") or "").strip()
+                short_val = str(elem.get("shortName") or "").strip()
+                if long_val or short_val:
+                    has_valid_no = True
+        return has_no_element and not has_valid_no
 
     def geocode_address(
         self,
@@ -1104,6 +1255,8 @@ class NaverGeocoderClient(BaseGeocoderClient):
             return None
         for addr in addresses:
             if not isinstance(addr, dict):
+                continue
+            if self._is_imprecise_address_doc(addr):
                 continue
             if (expected_sigungu or expected_sido) and not self._addr_matches_sigungu(
                 addr, expected_sigungu, expected_sido=expected_sido
@@ -1500,11 +1653,13 @@ class StoreGeocoder:
             self._keyword_accepts_sido = "expected_sido" in sig.parameters
             self._keyword_accepts_emd = "preferred_eupmyeondong" in sig.parameters
             self._keyword_accepts_strict_emd = "strict_eupmyeondong" in sig.parameters
+            self._keyword_accepts_place_name = "expected_place_name" in sig.parameters
         except (TypeError, ValueError):
             self._keyword_accepts_sigungu = False
             self._keyword_accepts_sido = False
             self._keyword_accepts_emd = False
             self._keyword_accepts_strict_emd = False
+            self._keyword_accepts_place_name = False
         self._supports_keyword = bool(
             getattr(client, "supports_keyword_search", False)
         ) or (type(client).geocode_keyword is not BaseGeocoderClient.geocode_keyword)
@@ -1711,6 +1866,8 @@ class StoreGeocoder:
                         kw_kwargs["preferred_eupmyeondong"] = expected_emd
                     if self._keyword_accepts_strict_emd:
                         kw_kwargs["strict_eupmyeondong"] = strict_emd
+                    if self._keyword_accepts_place_name and kw_stage != "stage3_building_keyword":
+                        kw_kwargs["expected_place_name"] = store.name
                     coords = self.client.geocode_keyword(kw, **kw_kwargs)  # type: ignore[arg-type]
                 except GeocoderTransientError as exc:
                     return (

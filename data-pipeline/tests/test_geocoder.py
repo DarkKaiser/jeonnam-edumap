@@ -1314,3 +1314,170 @@ def test_sqlite_lock_not_treated_as_corruption_emd_noise_filter_and_jeonnam_sido
     with NaverGeocoderClient("id", "sec", session=s_naver):  # type: ignore[arg-type]
         pass
     assert s_naver.closed is True
+
+
+def test_gwangju_5gu_fallback_place_name_guard_sigungu_boundary_and_naver_region_reject(
+    tmp_path: Path,
+):
+    """① 광주 5개 구 통합특별시 폴백('광주광역시'), ③ 키워드 상호명(place_name) 검증,
+    ④-A 시·군 경계 매칭, ④-B 네이버 행정구역 중심점 차단을 검증한다."""
+    from pipeline.geocoder import NaverGeocoderClient, _place_name_matches_store
+
+    # 1. 광주 5개 구 통합특별시 도로명·지번 주소 -> '전라남도'가 아닌 '광주광역시'로 2·3단계 폴백 생성
+    gj_road = dict(
+        build_fallback_address_queries("전남광주통합특별시 북구 첨단과기로 235 1층", "전남 외")
+    )
+    assert gj_road["stage2_legacy_prefix"] == "광주광역시 북구 첨단과기로 235 1층"
+    assert gj_road["stage3_core_road"] == "광주광역시 북구 첨단과기로 235"
+
+    gj_lot = dict(
+        build_fallback_address_queries("전남광주통합특별시 북구 오룡동 100 1층", "전남 외")
+    )
+    assert gj_lot["stage2_legacy_prefix"] == "광주광역시 북구 오룡동 100 1층"
+    assert gj_lot["stage3_core_lot"] == "광주광역시 북구 오룡동 100"
+
+    # 2. 상호명 일치 검증: 동종 타 매장 차단, 변형/축약 동일 매장 허용
+    assert _place_name_matches_store("하늘피아노미술학원", "하늘피아노학원") is True
+    assert _place_name_matches_store("하늘피아노학원", "별빛피아노학원") is False
+    assert _place_name_matches_store("김철수태권도장", "박영희태권도장") is False
+    assert _place_name_matches_store("(주)꿈나무서점 여수점", "꿈나무서점") is True
+
+    class PlaceNameKakaoSession:
+        def get(self, url, headers=None, params=None, timeout=None):
+            class R:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    if "address.json" in url:
+                        return {"documents": []}
+                    q = (params or {}).get("query", "")
+                    if "금광블루빌아파트" in q:
+                        return {
+                            "documents": [
+                                {
+                                    "place_name": "금광블루빌아파트",
+                                    "x": "127.6959",
+                                    "y": "34.9407",
+                                    "address_name": "전남 광양시 마동 10",
+                                }
+                            ]
+                        }
+                    return {
+                        "documents": [
+                            {
+                                "place_name": "별빛피아노학원",
+                                "x": "127.6601",
+                                "y": "34.7601",
+                                "address_name": "전남 여수시 학동 10",
+                            },
+                            {
+                                "place_name": "하늘피아노학원",
+                                "x": "127.6622",
+                                "y": "34.7568",
+                                "address_name": "전남 여수시 학동 20",
+                            },
+                        ]
+                    }
+
+            return R()
+
+    kakao = KakaoGeocoderClient("key", session=PlaceNameKakaoSession(), max_retries=0)  # type: ignore[arg-type]
+    # 1순위 '별빛피아노학원'은 상호 불일치로 스킵하고 2순위 '하늘피아노학원' 채택
+    s_match = NormalizedStore(
+        "pm1", 1, "하늘피아노미술학원", "CAREER_APTITUDE", "학원", "여수시", "전남광주통합특별시 여수시 학동 없는길 1"
+    )
+    res_match, _ = StoreGeocoder(
+        client=kakao,
+        cache=GeocodeCache(tmp_path / "pm_cache.db"),
+        request_delay_seconds=0.0,
+    ).geocode_store(s_match)
+    assert res_match.latitude == pytest.approx(34.7568)
+    assert res_match.longitude == pytest.approx(127.6622)
+
+    # 전혀 일치하는 매장이 없으면 타 매장 좌표를 오매핑하지 않고 실패 처리
+    s_wrong = NormalizedStore(
+        "pm2", 2, "무지개피아노학원", "CAREER_APTITUDE", "학원", "여수시", "전남광주통합특별시 여수시 학동 없는길 2"
+    )
+    res_wrong, _ = StoreGeocoder(
+        client=kakao,
+        cache=GeocodeCache(tmp_path / "pm_cache2.db"),
+        request_delay_seconds=0.0,
+    ).geocode_store(s_wrong)
+    assert res_wrong.latitude is None
+
+    # 건물명 키워드 폴백(stage3_building_keyword)은 place_name 상호 검증을 적용하지 않고 건물 좌표 정상 확보
+    s_bldg = NormalizedStore(
+        "pm3", 3, "무지개음악학원", "CAREER_APTITUDE", "학원", "광양시", "전남광주통합특별시 광양시 마동 금광블루빌아파트 상가 1층"
+    )
+    res_bldg, _ = StoreGeocoder(
+        client=kakao,
+        cache=GeocodeCache(tmp_path / "pm_cache3.db"),
+        request_delay_seconds=0.0,
+    ).geocode_store(s_bldg)
+    assert res_bldg.latitude == pytest.approx(34.9407)
+    assert res_bldg.stage == "stage3_building_keyword"
+
+    # 3. 시·군·구 2순위 텍스트 검증에서 부분 문자열 오매칭 차단 ('북구' in '북구청로', '남구' in '강남구')
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "광주 서구 북구청로 10"}, expected_sigungu="북구", expected_sido="광주"
+    ) is False
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "서울 강남구 역삼동 10"}, expected_sigungu="남구", expected_sido="서울"
+    ) is False
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "광주 북구 첨단과기로 235"}, expected_sigungu="북구", expected_sido="광주"
+    ) is True
+
+    # 4. NaverGeocoderClient 행정구역 중심점(BUILDING_NUMBER/LAND_NUMBER 모두 빈 문자열) 차단
+    class NaverRegionAndValidSession:
+        def __init__(self, addresses: list[dict]) -> None:
+            self.addresses = addresses
+
+        def get(self, *args, **kwargs):
+            addresses = self.addresses
+
+            class R:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    return {"addresses": addresses}
+
+            return R()
+
+    region_only_addr = {
+        "x": "127.6600",
+        "y": "34.7600",
+        "roadAddress": "",
+        "jibunAddress": "전라남도 여수시 학동",
+        "addressElements": [
+            {"types": ["SIDO"], "longName": "전라남도", "shortName": "전남"},
+            {"types": ["SIGUGUN"], "longName": "여수시", "shortName": "여수시"},
+            {"types": ["BUILDING_NUMBER"], "longName": "", "shortName": ""},
+            {"types": ["LAND_NUMBER"], "longName": "", "shortName": ""},
+        ],
+    }
+    valid_addr = {
+        "x": "127.6622",
+        "y": "34.7568",
+        "roadAddress": "전라남도 여수시 망마로 61",
+        "jibunAddress": "전라남도 여수시 학동 100",
+        "addressElements": [
+            {"types": ["SIDO"], "longName": "전라남도", "shortName": "전남"},
+            {"types": ["SIGUGUN"], "longName": "여수시", "shortName": "여수시"},
+            {"types": ["BUILDING_NUMBER"], "longName": "61", "shortName": "61"},
+            {"types": ["LAND_NUMBER"], "longName": "100", "shortName": "100"},
+        ],
+    }
+    nv_region_only = NaverGeocoderClient(
+        "id", "sec", session=NaverRegionAndValidSession([region_only_addr]), max_retries=0  # type: ignore[arg-type]
+    )
+    assert nv_region_only.geocode_address("전라남도 여수시 학동", expected_sigungu="여수시") is None
+
+    nv_mixed = NaverGeocoderClient(
+        "id", "sec", session=NaverRegionAndValidSession([region_only_addr, valid_addr]), max_retries=0  # type: ignore[arg-type]
+    )
+    assert nv_mixed.geocode_address("전라남도 여수시 망마로 61", expected_sigungu="여수시") == pytest.approx(
+        (34.7568, 127.6622)
+    )

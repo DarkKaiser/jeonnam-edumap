@@ -98,6 +98,12 @@ class AdminAuthConfig:
     def is_configured(self) -> bool:
         return bool(self.password_hash.strip() or self.password)
 
+    @property
+    def has_invalid_password_hash(self) -> bool:
+        return bool(self.password_hash.strip()) and not is_valid_password_hash_format(
+            self.password_hash
+        )
+
 
 @dataclass(frozen=True)
 class AdminSession:
@@ -205,6 +211,23 @@ class LoginRateLimiter:
         # key -> 현재 PBKDF2 검증 진행 중인 요청 수 (TOCTOU 우회 차단)
         self._in_flight: dict[str, int] = {}
 
+    def _evict_overflow_locked(self, now: float) -> None:
+        """max_entries 초과 시 현재 잠금 중인 IP를 보호하고 미잠금 오래된 IP부터 우선 축출한다."""
+        if len(self._state) <= self.max_entries:
+            return
+        unlocked_keys = [
+            k
+            for k, (_count, locked_until, _last_failed_at) in self._state.items()
+            if locked_until <= now and self._in_flight.get(k, 0) == 0
+        ]
+        for k in unlocked_keys:
+            if len(self._state) <= self.max_entries:
+                return
+            del self._state[k]
+        while len(self._state) > self.max_entries:
+            oldest = next(iter(self._state))
+            del self._state[oldest]
+
     def _purge_expired_locked(self, now: float) -> None:
         stale: list[str] = []
         for k, (_count, locked_until, last_failed_at) in self._state.items():
@@ -216,9 +239,7 @@ class LoginRateLimiter:
                 stale.append(k)
         for k in stale:
             del self._state[k]
-        while len(self._state) > self.max_entries:
-            oldest = next(iter(self._state))
-            del self._state[oldest]
+        self._evict_overflow_locked(now)
 
     def check_locked(self, client_key: str) -> int:
         now = self._now()
@@ -281,9 +302,7 @@ class LoginRateLimiter:
             else:
                 self._state[client_key] = (count, 0.0, now)
                 result = (False, 0)
-            while len(self._state) > self.max_entries:
-                oldest = next(iter(self._state))
-                del self._state[oldest]
+            self._evict_overflow_locked(now)
             return result
 
     def reset(self, client_key: str) -> None:
@@ -344,6 +363,18 @@ class AdminAuthenticator:
             return AuthAttemptResult(
                 ok=False,
                 error_message="관리자 비밀번호가 설정되지 않아 로그인할 수 없습니다.",
+            )
+
+        if self.config.has_invalid_password_hash:
+            safe_user = _sanitize_log_username(username)
+            logger.warning(
+                "관리자 로그인 차단 - ADMIN_PASSWORD_HASH 형식 오류 (user=%s, ip=%s)",
+                safe_user,
+                client_key,
+            )
+            return AuthAttemptResult(
+                ok=False,
+                error_message="관리자 비밀번호 해시(ADMIN_PASSWORD_HASH) 형식이 올바르지 않아 로그인할 수 없습니다.",
             )
 
         remaining = self.rate_limiter.try_begin_attempt(client_key)
