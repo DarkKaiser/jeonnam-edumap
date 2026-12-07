@@ -72,7 +72,7 @@ fun AppInfoSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = "전남학생교육수당 사용처 맵",
+                text = "전남학생교육수당 사용처",
                 style = MaterialTheme.typography.titleLarge,
             )
 

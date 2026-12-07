@@ -88,9 +88,9 @@ fun SplashScreen(
             Spacer(modifier = Modifier.height(22.dp))
 
             Text(
-                text = "전남학생교육수당",
+                text = "전남학생교육수당 사용처",
                 color = Color.White,
-                fontSize = 26.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.3).sp,
                 textAlign = TextAlign.Center,
@@ -99,7 +99,7 @@ fun SplashScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "전남 꿈 실현 공생카드 사용처 맵",
+                text = "전남 꿈 실현 공생카드 지도·검색",
                 style = MaterialTheme.typography.bodyLarge,
                 color = Color.White.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
@@ -210,7 +210,7 @@ fun AppBrandLogo(
             )
             Image(
                 painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                contentDescription = "전남학생교육수당 앱 로고",
+                contentDescription = "전남학생교육수당 사용처 앱 로고",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )

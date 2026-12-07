@@ -92,14 +92,14 @@ fun AppMenuDrawerSheet(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column {
                         Text(
-                            text = "전남학생교육수당",
+                            text = "전남학생교육수당 사용처",
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "공생카드 사용처 맵 · v${BuildConfig.VERSION_NAME}",
+                            text = "전남 꿈 실현 공생카드 · v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.86f),
                         )
