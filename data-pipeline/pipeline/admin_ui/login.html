@@ -37,14 +37,24 @@
       </div>
       <div class="form-group">
         <label for="password">비밀번호</label>
-        <input
-          id="password"
-          name="password"
-          type="password"
-          placeholder="관리자 비밀번호 입력"
-          autocomplete="current-password"
-          required
-        />
+        <div class="password-wrap">
+          <input
+            id="password"
+            name="password"
+            type="password"
+            placeholder="관리자 비밀번호 입력"
+            autocomplete="current-password"
+            required
+          />
+          <button
+            id="btn-toggle-password"
+            class="password-toggle-btn"
+            type="button"
+            aria-label="비밀번호 표시"
+            aria-pressed="false"
+            title="비밀번호 표시/숨김"
+          >표시</button>
+        </div>
       </div>
       <label class="checkbox-row">
         <input id="remember-username" type="checkbox" />

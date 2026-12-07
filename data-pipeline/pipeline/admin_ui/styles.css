@@ -864,6 +864,11 @@ a {
   background: var(--surface-hover);
 }
 
+.data-table tbody tr.selected-row {
+  background: var(--surface-active);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
 .data-table tbody tr:last-child td {
   border-bottom: none;
 }
@@ -1267,6 +1272,154 @@ a {
 
 .custom-query-row .input {
   flex: 1;
+}
+
+/* KPI 수동 지정 칩 */
+.kpi-label-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kpi-manual-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.kpi-manual-chip:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+:root[data-theme="light"] .kpi-manual-chip {
+  color: #0369a1;
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+}
+
+:root[data-theme="light"] .kpi-manual-chip:hover {
+  background: #bae6fd;
+}
+
+/* 툴바 체크박스 칩 (온라인 URL 제외 등) */
+.filter-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.filter-check-chip:hover {
+  border-color: var(--primary);
+}
+
+.filter-check-chip input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  margin: 0;
+}
+
+/* 상세 드로어 연속 탐색 컨트롤 */
+.drawer-header-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.drawer-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.drawer-nav-pos {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 36px;
+  text-align: center;
+}
+
+/* 맨 위로 플로팅 버튼 */
+.scroll-top-btn {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 35;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+
+.scroll-top-btn:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  transform: translateY(-2px);
+}
+
+/* 로그인 비밀번호 표시/숨김 토글 */
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrap input {
+  padding-right: 60px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  color: var(--text-strong);
+  border-color: var(--primary);
 }
 
 /* 페이지네이션 */

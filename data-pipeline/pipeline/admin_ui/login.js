@@ -8,9 +8,21 @@
   const form = document.getElementById("login-form");
   const usernameInput = document.getElementById("username");
   const passwordInput = document.getElementById("password");
+  const togglePasswordBtn = document.getElementById("btn-toggle-password");
   const rememberCheck = document.getElementById("remember-username");
   const errorBox = document.getElementById("login-error");
   const submitBtn = document.getElementById("login-submit");
+
+  if (togglePasswordBtn && passwordInput) {
+    togglePasswordBtn.addEventListener("click", () => {
+      const showing = passwordInput.type === "text";
+      passwordInput.type = showing ? "password" : "text";
+      togglePasswordBtn.textContent = showing ? "표시" : "숨김";
+      togglePasswordBtn.setAttribute("aria-pressed", showing ? "false" : "true");
+      togglePasswordBtn.setAttribute("aria-label", showing ? "비밀번호 표시" : "비밀번호 숨김");
+      passwordInput.focus();
+    });
+  }
 
   function applyTheme(theme) {
     const next = theme === "light" ? "light" : "dark";

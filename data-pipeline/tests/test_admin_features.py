@@ -25,6 +25,7 @@ from pipeline.builder import KST, load_existing_manifest, load_existing_stores
 from pipeline.geocoder import (
     BaseGeocoderClient,
     FAIL_REASON_NO_RESULT,
+    FAIL_REASON_ONLINE_URL,
     GeocodeCache,
     GeocodeFailureRecord,
     GeocodeResult,
@@ -346,7 +347,7 @@ def test_manual_coords_bundle_rebuild_single_retry_csv_distribution_logs_and_not
         assert del_data["detail"]["store"]["geocodeStatus"] == "failed"
         assert load_existing_manifest(public_dir)["geocodedCount"] == 2
 
-        # 6. 단건 지오코딩 재시도 (자동 실패 -> 커스텀 쿼리 성공 & 즉시 번들 반영)
+        # 6. 단건 지오코딩 재시도 (자동 실패 -> 커스텀 쿼리 미리 조회(apply=False) -> 바로 반영(apply=True))
         retry_fail = http.post(
             f"{base}/api/stores/st02/geocode-retry",
             headers=headers,
@@ -356,6 +357,20 @@ def test_manual_coords_bundle_rebuild_single_retry_csv_distribution_logs_and_not
         assert retry_fail.status_code == 200
         assert retry_fail.json()["matched"] is False
         assert retry_fail.json()["applied"] is False
+
+        retry_preview = http.post(
+            f"{base}/api/stores/st02/geocode-retry",
+            headers=headers,
+            json={"customQuery": "전라남도 목포시 백년대로 100", "apply": False},
+            timeout=5,
+        )
+        assert retry_preview.status_code == 200
+        rp = retry_preview.json()
+        assert rp["matched"] is True
+        assert rp["applied"] is False
+        assert rp["bundleRebuilt"] is False
+        assert rp["latitude"] == 34.81182
+        assert load_existing_manifest(public_dir)["geocodedCount"] == 2  # 미리 조회만 했으므로 번들 미변경
 
         retry_custom = http.post(
             f"{base}/api/stores/st02/geocode-retry",
@@ -532,3 +547,117 @@ def test_notify_test_unconfigured_and_failure_responses(tmp_path: Path):
         server2.shutdown()
         server2.server_close()
         t2.join(timeout=5)
+
+
+def test_geocode_failures_exclude_online_url_filter_and_csv(tmp_path: Path):
+    """지오코딩 실패 목록 및 CSV 내보내기에서 exclude_online_url=1 필터 동작을 검증한다."""
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+
+    t0 = datetime(2026, 12, 6, 10, 0, tzinfo=KST)
+    s_offline = NormalizedStore(
+        id="st_off",
+        source_seq_no=1,
+        name="목포오프라인실패",
+        category="EDUCATION",
+        raw_category="서점",
+        sigungu="목포시",
+        address="전라남도 목포시 없는길 1",
+    )
+    s_online = NormalizedStore(
+        id="st_on",
+        source_seq_no=2,
+        name="온라인몰",
+        category="EDUCATION",
+        raw_category="쇼핑몰",
+        sigungu="전남 외",
+        address="https://shop.example.com",
+    )
+    run_id = history.start_run(mode="initial", trigger_source="scheduler", started_at=t0)
+    history.complete_run(
+        run_id,
+        changed=True,
+        version="v-online-test",
+        total_count=2,
+        added_count=2,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=0,
+        ungeocoded_count=2,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=2,
+            cache_hits=0,
+            api_calls=1,
+            succeeded=0,
+            failed=2,
+            failures=(
+                GeocodeFailureRecord(
+                    store_id="st_off",
+                    source_seq_no=1,
+                    sigungu="목포시",
+                    name="목포오프라인실패",
+                    category="EDUCATION",
+                    address=s_offline.address,
+                    reason_code=FAIL_REASON_NO_RESULT,
+                    reason_detail="결과 없음",
+                ),
+                GeocodeFailureRecord(
+                    store_id="st_on",
+                    source_seq_no=2,
+                    sigungu="전남 외",
+                    name="온라인몰",
+                    category="EDUCATION",
+                    address=s_online.address,
+                    reason_code=FAIL_REASON_ONLINE_URL,
+                    reason_detail="온라인 URL",
+                ),
+            ),
+            store_results={
+                "st_off": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+                "st_on": GeocodeResult(None, None, stage="online_url", fail_reason_code=FAIL_REASON_ONLINE_URL),
+            },
+        ),
+        merged_stores=[s_offline, s_online],
+        added_ids={"st_off", "st_on"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="test-password", cookie_secure=False)
+    )
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v2.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    http, _csrf = _login_session(base)
+    try:
+        all_fails = http.get(f"{base}/api/geocode-failures", timeout=5).json()
+        assert all_fails["total"] == 2
+
+        ex_fails = http.get(f"{base}/api/geocode-failures?exclude_online_url=1", timeout=5).json()
+        assert ex_fails["total"] == 1
+        assert ex_fails["items"][0]["storeId"] == "st_off"
+
+        csv_ex = http.get(f"{base}/api/geocode-failures/export.csv?exclude_online_url=1", timeout=5)
+        assert csv_ex.status_code == 200
+        csv_body = csv_ex.content.decode("utf-8-sig")
+        assert "목포오프라인실패" in csv_body
+        assert "온라인몰" not in csv_body
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

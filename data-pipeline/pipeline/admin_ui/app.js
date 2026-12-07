@@ -48,6 +48,7 @@
     failuresReason: "",
     failuresSigungu: "",
     failuresSearch: "",
+    failuresExcludeOnline: false,
     logFiles: [],
     selectedLogFile: null,
     logLevel: "all",
@@ -55,6 +56,8 @@
     logFollowTimer: null,
     lastLogLines: [],
     currentDrawerStoreId: null,
+    drawerListIds: [],
+    drawerListIndex: -1,
   };
 
   function applyTheme(theme) {
@@ -506,6 +509,16 @@
         ? `최근 수집: API ${fmtNum(latestCompletedForMeta.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompletedForMeta.geocodeCacheHits)}건`
         : "최근 수집 이력 없음";
 
+      const manualBadge = document.getElementById("kpi-manual-badge");
+      if (manualBadge) {
+        if (manualCount > 0) {
+          manualBadge.textContent = `수동 ${fmtNum(manualCount)}건`;
+          manualBadge.classList.remove("hidden");
+        } else {
+          manualBadge.classList.add("hidden");
+        }
+      }
+
       renderDistribution();
 
       const failBadge = document.getElementById("tab-badge-failures");
@@ -875,12 +888,16 @@
         )
         .join("");
 
+      const runChangeStoreIds = Array.from(
+        new Set(data.items.map((item) => item.storeId).filter(Boolean))
+      );
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
         tr.addEventListener("click", (e) => {
           if (e.target && e.target.closest(".map-links")) return;
-          openStoreDrawer(tr.getAttribute("data-store-id"));
+          openStoreDrawer(tr.getAttribute("data-store-id"), runChangeStoreIds);
         });
       });
+      syncSelectedTableRow(state.currentDrawerStoreId);
     }
 
     renderPagination(
@@ -974,12 +991,16 @@
         })
         .join("");
 
+      const storeListIds = Array.from(
+        new Set(data.items.map((s) => s.id).filter(Boolean))
+      );
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
         tr.addEventListener("click", (e) => {
           if (e.target && e.target.closest(".map-links")) return;
-          openStoreDrawer(tr.getAttribute("data-store-id"));
+          openStoreDrawer(tr.getAttribute("data-store-id"), storeListIds);
         });
       });
+      syncSelectedTableRow(state.currentDrawerStoreId);
     }
 
     renderPagination(
@@ -1005,6 +1026,7 @@
     }
     if (state.failuresRunId) qs.set("run_id", state.failuresRunId);
     if (state.failuresReason) qs.set("reason_code", state.failuresReason);
+    else if (state.failuresExcludeOnline) qs.set("exclude_online_url", "1");
     if (state.failuresSigungu) qs.set("sigungu", state.failuresSigungu);
     if (state.failuresSearch) qs.set("q", state.failuresSearch);
     return qs;
@@ -1066,6 +1088,11 @@
         btn.addEventListener("click", () => {
           const code = btn.getAttribute("data-reason");
           state.failuresReason = state.failuresReason === code ? "" : code;
+          if (state.failuresReason === "online_url") {
+            state.failuresExcludeOnline = false;
+            const chk = document.getElementById("failures-exclude-online");
+            if (chk) chk.checked = false;
+          }
           state.failuresPage = 1;
           document.getElementById("failures-filter-reason").value = state.failuresReason;
           loadFailures();
@@ -1109,12 +1136,16 @@
         })
         .join("");
 
+      const failureStoreIds = Array.from(
+        new Set(data.items.map((item) => item.storeId).filter(Boolean))
+      );
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
         tr.addEventListener("click", (e) => {
           if (e.target && e.target.closest(".map-links")) return;
-          openStoreDrawer(tr.getAttribute("data-store-id"));
+          openStoreDrawer(tr.getAttribute("data-store-id"), failureStoreIds);
         });
       });
+      syncSelectedTableRow(state.currentDrawerStoreId);
     }
 
     renderPagination(
@@ -1301,12 +1332,73 @@
   // ------------------------------------------------------------------
   let drawerRequestSeq = 0;
 
-  async function openStoreDrawer(storeId) {
+  function syncSelectedTableRow(storeId) {
+    document.querySelectorAll(".data-table tbody tr.selected-row").forEach((tr) => {
+      tr.classList.remove("selected-row");
+    });
+    if (!storeId) return;
+    const activePanel = document.getElementById(`panel-${state.activeTab}`);
+    if (!activePanel) return;
+    activePanel.querySelectorAll("tr[data-store-id]").forEach((tr) => {
+      if (tr.getAttribute("data-store-id") === storeId) {
+        tr.classList.add("selected-row");
+      }
+    });
+  }
+
+  function updateDrawerNavUi() {
+    const navEl = document.getElementById("drawer-nav");
+    const posEl = document.getElementById("drawer-nav-pos");
+    const prevBtn = document.getElementById("drawer-prev");
+    const nextBtn = document.getElementById("drawer-next");
+    if (!navEl || !posEl || !prevBtn || !nextBtn) return;
+    const total = state.drawerListIds.length;
+    const idx = state.drawerListIndex;
+    if (total > 1 && idx >= 0 && idx < total) {
+      navEl.classList.remove("hidden");
+      posEl.textContent = `${idx + 1}/${total}`;
+      prevBtn.disabled = idx <= 0;
+      nextBtn.disabled = idx >= total - 1;
+    } else {
+      navEl.classList.add("hidden");
+    }
+  }
+
+  function navigateDrawer(delta) {
+    const total = state.drawerListIds.length;
+    if (total <= 1 || state.drawerListIndex < 0) return;
+    const nextIdx = state.drawerListIndex + delta;
+    if (nextIdx < 0 || nextIdx >= total) return;
+    const nextId = state.drawerListIds[nextIdx];
+    openStoreDrawer(nextId, state.drawerListIds);
+    const activePanel = document.getElementById(`panel-${state.activeTab}`);
+    if (activePanel) {
+      const targetRow = Array.from(activePanel.querySelectorAll("tr[data-store-id]")).find(
+        (tr) => tr.getAttribute("data-store-id") === nextId
+      );
+      targetRow?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  async function openStoreDrawer(storeId, listIds = null) {
     if (!storeId) return;
     const mySeq = ++drawerRequestSeq;
     const drawer = document.getElementById("store-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     const body = document.getElementById("drawer-body");
+
+    if (Array.isArray(listIds) && listIds.length) {
+      state.drawerListIds = listIds;
+      state.drawerListIndex = listIds.indexOf(storeId);
+    } else if (state.drawerListIds.includes(storeId)) {
+      state.drawerListIndex = state.drawerListIds.indexOf(storeId);
+    } else {
+      state.drawerListIds = [storeId];
+      state.drawerListIndex = 0;
+    }
+    state.currentDrawerStoreId = storeId;
+    syncSelectedTableRow(storeId);
+    updateDrawerNavUi();
 
     drawer.classList.add("open");
     drawer.setAttribute("aria-hidden", "false");
@@ -1460,7 +1552,7 @@
 
       <div class="drawer-section">
         <h4>단건 지오코딩 재시도 / 커스텀 검색</h4>
-        <div class="drawer-hint">전체 수집을 기다리지 않고 이 매장 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 직접 좌표를 검색·반영할 수 있습니다.</div>
+        <div class="drawer-hint">전체 수집을 기다리지 않고 이 매장 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 반영할 수 있습니다.</div>
         <div class="drawer-form-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${canRetry ? "" : "disabled"}>
             자동 지오코딩 재시도
@@ -1468,8 +1560,13 @@
         </div>
         <div class="custom-query-row">
           <input id="custom-geo-query" class="input" type="text" placeholder="수정할 주소 또는 상호 (예: ${esc(suggestedQuery)})" value="${esc(suggestedQuery)}" ${canRetry ? "" : "disabled"} />
+        </div>
+        <div class="drawer-form-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="번들에 반영하지 않고 좌표만 먼저 조회해 지도에서 확인합니다">
+            좌표 미리 조회
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-search" ${canRetry ? "" : "disabled"}>
-            쿼리로 검색·반영
+            쿼리로 검색·바로 반영
           </button>
         </div>
         ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다.</div>`}
@@ -1594,24 +1691,26 @@
       }
     });
 
-    // 단건 지오코딩 재시도 / 커스텀 검색 공통 핸들러
-    const runSingleGeocode = async (customQuery) => {
+    // 단건 지오코딩 재시도 / 커스텀 검색(미리 조회 / 바로 반영) 공통 핸들러
+    const runSingleGeocode = async (customQuery, apply = true) => {
       const retryBtn = document.getElementById("btn-single-geocode-retry");
+      const previewBtn = document.getElementById("btn-custom-geocode-preview");
       const customBtn = document.getElementById("btn-custom-geocode-search");
       const resBox = document.getElementById("geocode-retry-result");
       if (retryBtn) retryBtn.disabled = true;
+      if (previewBtn) previewBtn.disabled = true;
       if (customBtn) customBtn.disabled = true;
       if (resBox) {
         resBox.className = "retry-result-box";
         resBox.textContent = customQuery
-          ? `'${customQuery}' 쿼리로 좌표를 검색하는 중...`
+          ? `'${customQuery}' 쿼리로 좌표를 ${apply ? "검색·반영" : "미리 조회"}하는 중...`
           : "자동 지오코딩 3단계 폴백을 재시도하는 중...";
       }
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(s.id)}/geocode-retry`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ customQuery: customQuery || "", apply: true }),
+          body: JSON.stringify({ customQuery: customQuery || "", apply }),
         });
         if (res.matched && res.applied) {
           showToast(res.message || "좌표를 찾아 반영했습니다.");
@@ -1624,6 +1723,29 @@
             }
           }
           await refreshAfterStoreMutation();
+        } else if (res.matched && !res.applied) {
+          // 미리 조회 성공: 수동 입력란에 좌표를 채우고 지도 미리보기 링크 제공 (번들 미변경)
+          if (latInput) latInput.value = Number(res.latitude).toFixed(6);
+          if (lngInput) lngInput.value = Number(res.longitude).toFixed(6);
+          const previewItem = {
+            name: s.name,
+            sigungu: s.sigungu,
+            latitude: res.latitude,
+            longitude: res.longitude,
+          };
+          if (resBox) {
+            resBox.className = "retry-result-box is-success";
+            resBox.innerHTML = `
+              <strong>좌표 미리 조회 성공 (아직 미반영)</strong>
+              <div class="cell-mono" style="margin:4px 0;">${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} · ${esc(res.matchedQuery || customQuery)}</div>
+              <div style="margin:6px 0;">${buildMapLinks(previewItem, { extended: true })}</div>
+              <div class="drawer-hint">위 지도 링크로 위치가 맞는지 확인한 뒤, 위의 <strong>수동 좌표 저장 및 번들 반영</strong>을 눌러 확정하세요.</div>
+            `;
+          }
+          showToast("좌표를 미리 조회했습니다. 지도로 확인 후 저장해 주세요.");
+          if (retryBtn) retryBtn.disabled = false;
+          if (previewBtn) previewBtn.disabled = false;
+          if (customBtn) customBtn.disabled = false;
         } else {
           if (resBox) {
             const tried = (res.attemptedQueries || []).length
@@ -1633,6 +1755,7 @@
             resBox.innerHTML = `<strong>좌표를 찾지 못했습니다</strong><div class="cell-sub">${esc(res.reasonDetail || res.message || "")}</div>${tried}`;
           }
           if (retryBtn) retryBtn.disabled = false;
+          if (previewBtn) previewBtn.disabled = false;
           if (customBtn) customBtn.disabled = false;
         }
       } catch (err) {
@@ -1644,12 +1767,21 @@
           resBox.textContent = msg;
         }
         if (retryBtn) retryBtn.disabled = false;
+        if (previewBtn) previewBtn.disabled = false;
         if (customBtn) customBtn.disabled = false;
       }
     };
 
     document.getElementById("btn-single-geocode-retry")?.addEventListener("click", () => {
-      runSingleGeocode("");
+      runSingleGeocode("", true);
+    });
+    document.getElementById("btn-custom-geocode-preview")?.addEventListener("click", () => {
+      const qVal = document.getElementById("custom-geo-query")?.value.trim() || "";
+      if (!qVal) {
+        showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
+        return;
+      }
+      runSingleGeocode(qVal, false);
     });
     document.getElementById("btn-custom-geocode-search")?.addEventListener("click", () => {
       const qVal = document.getElementById("custom-geo-query")?.value.trim() || "";
@@ -1657,12 +1789,12 @@
         showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
         return;
       }
-      runSingleGeocode(qVal);
+      runSingleGeocode(qVal, true);
     });
     document.getElementById("custom-geo-query")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        document.getElementById("btn-custom-geocode-search")?.click();
+        document.getElementById("btn-custom-geocode-preview")?.click();
       }
     });
   }
@@ -1670,6 +1802,10 @@
   function closeStoreDrawer() {
     drawerRequestSeq++;
     state.currentDrawerStoreId = null;
+    state.drawerListIds = [];
+    state.drawerListIndex = -1;
+    syncSelectedTableRow(null);
+    updateDrawerNavUi();
     const drawer = document.getElementById("store-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     drawer.classList.remove("open");
@@ -1724,6 +1860,27 @@
         }
         switchTab(targetTab);
       });
+    });
+
+    document.getElementById("kpi-stores-card")?.addEventListener("click", () => {
+      document.getElementById("stores-search").value = "";
+      document.getElementById("stores-filter-status").value = "active";
+      document.getElementById("stores-filter-sigungu").value = "";
+      document.getElementById("stores-filter-category").value = "";
+      document.getElementById("stores-filter-geocode").value = "";
+      state.storesPage = 1;
+      switchTab("stores");
+    });
+
+    document.getElementById("kpi-manual-badge")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      document.getElementById("stores-search").value = "";
+      document.getElementById("stores-filter-status").value = "active";
+      document.getElementById("stores-filter-sigungu").value = "";
+      document.getElementById("stores-filter-category").value = "";
+      document.getElementById("stores-filter-geocode").value = "manual";
+      state.storesPage = 1;
+      switchTab("stores");
     });
 
     document.getElementById("kpi-geo-card").addEventListener("click", () => {
@@ -1899,18 +2056,32 @@
       state.failuresReason = document.getElementById("failures-filter-reason").value;
       state.failuresSigungu = document.getElementById("failures-filter-sigungu").value;
       state.failuresSearch = document.getElementById("failures-search").value.trim();
+      const exChk = document.getElementById("failures-exclude-online");
+      if (state.failuresReason === "online_url" && exChk) {
+        exChk.checked = false;
+      }
+      state.failuresExcludeOnline = Boolean(exChk?.checked);
       state.failuresPage = 1;
       loadFailures();
     };
     ["failures-filter-run", "failures-filter-reason", "failures-filter-sigungu"].forEach((id) =>
       document.getElementById(id).addEventListener("change", reloadFailures)
     );
+    document.getElementById("failures-exclude-online")?.addEventListener("change", () => {
+      const exChk = document.getElementById("failures-exclude-online");
+      if (exChk?.checked && document.getElementById("failures-filter-reason").value === "online_url") {
+        document.getElementById("failures-filter-reason").value = "";
+      }
+      reloadFailures();
+    });
     document.getElementById("failures-search").addEventListener("input", debounce(reloadFailures, 280));
     document.getElementById("failures-filter-reset").addEventListener("click", () => {
       document.getElementById("failures-filter-run").value = "";
       document.getElementById("failures-filter-reason").value = "";
       document.getElementById("failures-filter-sigungu").value = "";
       document.getElementById("failures-search").value = "";
+      const exChk = document.getElementById("failures-exclude-online");
+      if (exChk) exChk.checked = false;
       reloadFailures();
     });
     document.getElementById("btn-failures-latest").addEventListener("click", () => {
@@ -1984,11 +2155,72 @@
       });
     });
 
-    // 드로어 닫기
+    // 드로어 연속 탐색 & 닫기
+    document.getElementById("drawer-prev")?.addEventListener("click", () => navigateDrawer(-1));
+    document.getElementById("drawer-next")?.addEventListener("click", () => navigateDrawer(1));
     document.getElementById("drawer-close").addEventListener("click", closeStoreDrawer);
     document.getElementById("drawer-backdrop").addEventListener("click", closeStoreDrawer);
+
+    // 맨 위로 플로팅 버튼
+    const scrollTopBtn = document.getElementById("btn-scroll-top");
+    if (scrollTopBtn) {
+      window.addEventListener(
+        "scroll",
+        () => {
+          scrollTopBtn.classList.toggle("hidden", window.scrollY < 400);
+        },
+        { passive: true }
+      );
+      scrollTopBtn.addEventListener("click", () => {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    }
+
+    // 전역 키보드 단축키 (Esc: 드로어 닫기, Alt+←/→: 드로어 이전/다음, /: 현재 탭 검색창 포커스)
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeStoreDrawer();
+      if (e.key === "Escape") {
+        closeStoreDrawer();
+        return;
+      }
+      if (state.currentDrawerStoreId && e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          navigateDrawer(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          navigateDrawer(1);
+          return;
+        }
+      }
+      if (
+        e.key === "/" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !state.currentDrawerStoreId
+      ) {
+        const tag = (document.activeElement?.tagName || "").toUpperCase();
+        const isEditable =
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          Boolean(document.activeElement?.isContentEditable);
+        if (isEditable) return;
+        const searchIdMap = {
+          runs: "run-changes-search",
+          stores: "stores-search",
+          failures: "failures-search",
+          logs: "log-search",
+        };
+        const targetInput = document.getElementById(searchIdMap[state.activeTab] || "");
+        if (targetInput) {
+          e.preventDefault();
+          targetInput.focus();
+          targetInput.select();
+        }
+      }
     });
   }
 

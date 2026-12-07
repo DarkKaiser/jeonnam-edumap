@@ -2573,6 +2573,7 @@ class HistoryStore:
         reason_code: Optional[str] = None,
         sigungu: Optional[str] = None,
         q: Optional[str] = None,
+        exclude_online_url: bool = False,
         page: int = 1,
         page_size: int = 50,
         _enforce_page_limit: bool = True,
@@ -2648,6 +2649,9 @@ class HistoryStore:
                 if reason_code and reason_code.strip():
                     where_clauses.append("reason_code = ?")
                     params.append(reason_code.strip())
+                elif exclude_online_url:
+                    where_clauses.append("reason_code != ?")
+                    params.append(FAIL_REASON_ONLINE_URL)
                 if sigungu and sigungu.strip():
                     where_clauses.append("sigungu = ?")
                     params.append(sigungu.strip())
@@ -2724,6 +2728,7 @@ class HistoryStore:
         reason_code: Optional[str] = None,
         sigungu: Optional[str] = None,
         q: Optional[str] = None,
+        exclude_online_url: bool = False,
         batch_size: int = 500,
     ) -> tuple[Optional[int], _GeocodeFailuresCsvStream]:
         """지오코딩 실패 목록을 단일 WAL 스냅샷 커서 청크 단위(UTF-8 BOM)로 스트리밍 생성한다."""
@@ -2770,6 +2775,9 @@ class HistoryStore:
             if reason_code and reason_code.strip():
                 where_clauses.append("reason_code = ?")
                 params.append(reason_code.strip())
+            elif exclude_online_url:
+                where_clauses.append("reason_code != ?")
+                params.append(FAIL_REASON_ONLINE_URL)
             if sigungu and sigungu.strip():
                 where_clauses.append("sigungu = ?")
                 params.append(sigungu.strip())
@@ -2816,6 +2824,7 @@ class HistoryStore:
         reason_code: Optional[str] = None,
         sigungu: Optional[str] = None,
         q: Optional[str] = None,
+        exclude_online_url: bool = False,
         batch_size: int = 500,
     ) -> Iterator[tuple[Optional[int], _GeocodeFailuresCsvStream]]:
         """CSV 스트림을 컨텍스트 매니저로 열어 미시작·중단 예외 시에도 커넥션 누수를 원천 차단한다."""
@@ -2824,6 +2833,7 @@ class HistoryStore:
             reason_code=reason_code,
             sigungu=sigungu,
             q=q,
+            exclude_online_url=exclude_online_url,
             batch_size=batch_size,
         )
         try:
@@ -2838,6 +2848,7 @@ class HistoryStore:
         reason_code: Optional[str] = None,
         sigungu: Optional[str] = None,
         q: Optional[str] = None,
+        exclude_online_url: bool = False,
     ) -> tuple[Optional[int], str]:
         """지오코딩 실패 목록을 UTF-8 BOM CSV 문자열로 내보낸다."""
         with self.open_geocode_failures_csv_stream(
@@ -2845,6 +2856,7 @@ class HistoryStore:
             reason_code=reason_code,
             sigungu=sigungu,
             q=q,
+            exclude_online_url=exclude_online_url,
         ) as (target_run_id, chunks):
             raw = b"".join(chunks)
             return target_run_id, raw.decode("utf-8")

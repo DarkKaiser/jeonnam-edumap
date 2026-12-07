@@ -716,11 +716,17 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if method == "GET" and path == "/api/geocode-failures":
+                exclude_online = (self._query_str(params, "exclude_online_url") or "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
                 result = self.server.history_store.list_geocode_failures(
                     run_id=self._query_opt_int(params, "run_id"),
                     reason_code=self._query_str(params, "reason_code"),
                     sigungu=self._query_str(params, "sigungu"),
                     q=self._query_str(params, "q"),
+                    exclude_online_url=exclude_online,
                     page=self._query_int(params, "page", 1, maximum=10000),
                     page_size=self._query_int(params, "page_size", 50, maximum=200),
                 )
@@ -1436,11 +1442,17 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_export_failures_csv(self, params: dict[str, list[str]]) -> None:
         """지오코딩 실패 CSV를 HTTP/1.1 chunked 스트리밍으로 전송해 대용량 내보내기 시 메모리 피크를 억제한다."""
+        exclude_online = (self._query_str(params, "exclude_online_url") or "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
         with self.server.history_store.open_geocode_failures_csv_stream(
             run_id=self._query_opt_int(params, "run_id"),
             reason_code=self._query_str(params, "reason_code"),
             sigungu=self._query_str(params, "sigungu"),
             q=self._query_str(params, "q"),
+            exclude_online_url=exclude_online,
         ) as (target_run_id, chunks):
             fname = (
                 f"geocode_failures_run_{target_run_id}.csv"
