@@ -174,6 +174,21 @@ class StoreRepositoryImpl @Inject constructor(
         return userActivityDao.observeStoreNote(storeId).map { it.orEmpty() }
     }
 
+    override fun observeAllStoreNotes(): Flow<Map<String, String>> {
+        return userActivityDao.observeAllStoreNotes().map { list ->
+            list.associate { it.storeId to it.note }
+        }
+    }
+
+    override fun observeNotedStores(): Flow<List<Store>> {
+        return combine(
+            storeDao.observeNotedStores(),
+            observeBookmarkedIds(),
+        ) { entities, bookmarkedIds ->
+            entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
+        }
+    }
+
     override suspend fun saveStoreNote(storeId: String, note: String) {
         val trimmed = note.trim()
         if (trimmed.isEmpty()) {

@@ -106,6 +106,8 @@ data class MainUiState(
     val allSigunguCounts: Map<String, Int> = emptyMap(),
     val searchResults: List<Store> = emptyList(),
     val bookmarkedStores: List<Store> = emptyList(),
+    val notedStores: List<Store> = emptyList(),
+    val storeNotes: Map<String, String> = emptyMap(),
     val recentSearches: List<String> = emptyList(),
     val datasetStats: DatasetStats = DatasetStats(),
     val syncMetadata: SyncMetadata = SyncMetadata(),
@@ -293,8 +295,15 @@ class MainMapViewModel @Inject constructor(
     private val selectedExtrasFlow = combine(
         selectedStoreNoteFlow,
         selectedStoreSameBuildingFlow,
-    ) { note, sameBuilding ->
-        note to sameBuilding
+        repository.observeAllStoreNotes(),
+        repository.observeNotedStores(),
+    ) { note, sameBuilding, allNotes, notedStores ->
+        SelectedAndNotesBundle(
+            selectedNote = note,
+            sameBuildingStores = sameBuilding,
+            allNotes = allNotes,
+            notedStores = notedStores,
+        )
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -303,7 +312,9 @@ class MainMapViewModel @Inject constructor(
         overlayState,
         preferencesFlow,
         selectedExtrasFlow,
-    ) { mapData, aux, overlay, prefBundle, (selectedNote, sameBuildingStores) ->
+    ) { mapData, aux, overlay, prefBundle, notesBundle ->
+        val selectedNote = notesBundle.selectedNote
+        val sameBuildingStores = notesBundle.sameBuildingStores
         val enrichedSearch = enrichAndSort(
             stores = aux.searchResults,
             userLocation = mapData.userLocation,
@@ -316,10 +327,22 @@ class MainMapViewModel @Inject constructor(
             sortOption = mapData.filter.sortOption,
             keepUngeocodedLast = true,
         )
+        val enrichedNoted = notesBundle.notedStores.map { item ->
+            item.copy(
+                isBookmarked = item.id in aux.bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = mapData.userLocation?.latitude,
+                    fromLng = mapData.userLocation?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
         val selectedStore = overlay.selectedStoreSnapshot?.let { snap ->
             val refreshed = mapData.storesInBounds.firstOrNull { it.id == snap.id }
                 ?: enrichedSearch.firstOrNull { it.id == snap.id }
                 ?: enrichedBookmarks.firstOrNull { it.id == snap.id }
+                ?: enrichedNoted.firstOrNull { it.id == snap.id }
                 ?: snap
             refreshed.copy(
                 isBookmarked = refreshed.id in aux.bookmarkedIds,
@@ -367,6 +390,8 @@ class MainMapViewModel @Inject constructor(
             allSigunguCounts = prefBundle.allSigunguCounts,
             searchResults = enrichedSearch,
             bookmarkedStores = enrichedBookmarks,
+            notedStores = enrichedNoted,
+            storeNotes = notesBundle.allNotes,
             recentSearches = aux.recentSearches,
             datasetStats = aux.datasetStats,
             syncMetadata = aux.syncMetadata,
@@ -844,6 +869,13 @@ class MainMapViewModel @Inject constructor(
         val mapVisualStyle: MapVisualStyle,
         val bookmarkedStores: List<Store>,
         val allSigunguCounts: Map<String, Int>,
+    )
+
+    private data class SelectedAndNotesBundle(
+        val selectedNote: String,
+        val sameBuildingStores: List<Store>,
+        val allNotes: Map<String, String>,
+        val notedStores: List<Store>,
     )
 
     companion object {

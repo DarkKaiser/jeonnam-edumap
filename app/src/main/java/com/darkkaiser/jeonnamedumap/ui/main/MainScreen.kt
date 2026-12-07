@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
@@ -39,11 +40,14 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocationCity
+import androidx.compose.material.icons.outlined.LocationSearching
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -122,6 +126,7 @@ fun MainScreen(
     }
 
     val context = LocalContext.current
+    val isOffline = rememberIsOffline()
     val coroutineScope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -129,6 +134,7 @@ fun MainScreen(
         bottomSheetState = rememberStandardBottomSheetState(initialValue = SheetValue.PartiallyExpanded),
     )
     var lastBackPressedAt by remember { mutableLongStateOf(0L) }
+    val isSheetExpanded = scaffoldState.bottomSheetState.currentValue == SheetValue.Expanded
 
     BackHandler(enabled = drawerState.isOpen) {
         coroutineScope.launch { drawerState.close() }
@@ -138,8 +144,13 @@ fun MainScreen(
         viewModel.setSearchActive(false)
     }
 
+    // 하단 목록 시트가 펼쳐진 상태에서 뒤로가기 시 앱 종료 전에 먼저 시트를 접는다.
+    BackHandler(enabled = !drawerState.isOpen && !uiState.isSearchActive && isSheetExpanded) {
+        coroutineScope.launch { scaffoldState.bottomSheetState.partialExpand() }
+    }
+
     // 메인 지도 화면에서 실수로 뒤로가기 눌러 종료되는 것을 방지한다.
-    BackHandler(enabled = !drawerState.isOpen && !uiState.isSearchActive) {
+    BackHandler(enabled = !drawerState.isOpen && !uiState.isSearchActive && !isSheetExpanded) {
         val now = System.currentTimeMillis()
         if (now - lastBackPressedAt <= 2_000L) {
             (context as? Activity)?.finish()
@@ -173,6 +184,7 @@ fun MainScreen(
                 externalMapPreference = uiState.externalMapPreference,
                 appThemeMode = uiState.appThemeMode,
                 bookmarkedCount = uiState.bookmarkedStores.size,
+                notedCount = uiState.notedStores.size,
                 datasetStats = uiState.datasetStats,
                 syncMetadata = uiState.syncMetadata,
                 isSyncing = uiState.isSyncing,
@@ -207,6 +219,8 @@ fun MainScreen(
                 sheetContent = {
                     StoreListBottomSheetContent(
                         stores = uiState.storesInBounds,
+                        storeNotes = uiState.storeNotes,
+                        filterResetKey = uiState.filter,
                         displayMode = uiState.displayMode,
                         sortOptionLabel = uiState.filter.sortOption.label,
                         hasActiveFilters = uiState.filter.hasActiveFilters,
@@ -319,6 +333,43 @@ fun MainScreen(
                                 }
                             }
                         }
+
+                        if (isOffline) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                                    ),
+                                    shadowElevation = 3.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.WifiOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "오프라인 상태 · 검색과 저장된 목록은 이용할 수 있어요",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 좌측 하단 한 손용 지도 확대/축소(+/-) 미니 컨트롤
@@ -343,6 +394,7 @@ fun MainScreen(
                             onSelectStyle = viewModel::setMapVisualStyle,
                         )
 
+                        val isLocationReady = hasLocationPermission && uiState.userLocation != null
                         FloatingActionButton(
                             onClick = {
                                 val loc = uiState.userLocation
@@ -353,9 +405,24 @@ fun MainScreen(
                                 }
                             },
                             containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
+                            contentColor = if (isLocationReady) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         ) {
-                            Icon(Icons.Filled.MyLocation, contentDescription = "내 위치로 이동")
+                            Icon(
+                                imageVector = if (isLocationReady) {
+                                    Icons.Filled.MyLocation
+                                } else {
+                                    Icons.Outlined.LocationSearching
+                                },
+                                contentDescription = if (isLocationReady) {
+                                    "내 위치로 이동"
+                                } else {
+                                    "위치 확인 또는 권한 요청"
+                                },
+                            )
                         }
                     }
                 }
@@ -367,6 +434,7 @@ fun MainScreen(
                     query = uiState.filter.query,
                     recentSearches = uiState.recentSearches,
                     results = uiState.searchResults,
+                    storeNotes = uiState.storeNotes,
                     showResultsWhenBlank = uiState.filter.selectedSigungu == JeonnamSigungu.OUTSIDE_JEONNAM,
                     selectedSigungu = uiState.filter.selectedSigungu,
                     selectedCategories = uiState.filter.selectedCategories,
@@ -465,10 +533,12 @@ fun MainScreen(
                 )
             }
 
-            // 전남 전체 내 즐겨찾기 모아보기 시트
+            // 전남 전체 내 즐겨찾기 · 메모 모아보기 시트
             if (uiState.showBookmarksSheet) {
                 BookmarksSheet(
                     stores = uiState.bookmarkedStores,
+                    notedStores = uiState.notedStores,
+                    storeNotes = uiState.storeNotes,
                     onStoreClick = { store ->
                         viewModel.setShowBookmarksSheet(false)
                         viewModel.onStoreSelected(store, moveCamera = true)
@@ -715,6 +785,8 @@ private fun MapOverlayFilterChip(
 @Composable
 private fun StoreListBottomSheetContent(
     stores: List<Store>,
+    storeNotes: Map<String, String>,
+    filterResetKey: Any,
     displayMode: MapDisplayMode,
     sortOptionLabel: String,
     hasActiveFilters: Boolean,
@@ -725,6 +797,13 @@ private fun StoreListBottomSheetContent(
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val expandedSheetHeight = (screenHeightDp * 0.72f).dp.coerceIn(360.dp, 640.dp)
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(filterResetKey) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
     val subtitleHint = when (displayMode) {
         MapDisplayMode.SIGUNGU_BADGE -> "시·군을 누르거나 확대하면 사용처가 표시됩니다"
         MapDisplayMode.CLUSTER -> "지도를 더 확대하면 사용처 이름이 표시됩니다"
@@ -805,12 +884,14 @@ private fun StoreListBottomSheetContent(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(stores, key = { it.id }) { store ->
                     StoreListItem(
                         store = store,
+                        note = storeNotes[store.id],
                         onClick = { onStoreClick(store) },
                         onToggleBookmark = { onToggleBookmark(store.id) },
                     )
@@ -824,6 +905,7 @@ private fun StoreListBottomSheetContent(
 @Composable
 private fun StoreListItem(
     store: Store,
+    note: String?,
     onClick: () -> Unit,
     onToggleBookmark: () -> Unit,
 ) {
@@ -864,6 +946,27 @@ private fun StoreListItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!note.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         IconButton(onClick = onToggleBookmark) {
             Icon(

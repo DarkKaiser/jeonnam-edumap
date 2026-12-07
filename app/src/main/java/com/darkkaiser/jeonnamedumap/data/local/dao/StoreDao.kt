@@ -139,6 +139,15 @@ interface StoreDao {
         maxLng: Double,
     ): Flow<List<StoreEntity>>
 
+    @Query(
+        """
+        SELECT s.* FROM stores s
+        INNER JOIN store_notes n ON s.id = n.storeId
+        ORDER BY n.updatedAt DESC
+        """
+    )
+    fun observeNotedStores(): Flow<List<StoreEntity>>
+
     @Query("SELECT COUNT(*) FROM stores")
     suspend fun countAll(): Int
 

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.Search
@@ -70,6 +71,7 @@ fun SearchOverlayScreen(
     query: String,
     recentSearches: List<String>,
     results: List<Store>,
+    storeNotes: Map<String, String> = emptyMap(),
     showResultsWhenBlank: Boolean = false,
     selectedSigungu: String? = null,
     selectedCategories: Set<StoreCategory> = emptySet(),
@@ -342,6 +344,7 @@ fun SearchOverlayScreen(
                         items(results, key = { it.id }) { store ->
                             SearchResultRow(
                                 store = store,
+                                note = storeNotes[store.id],
                                 highlightQuery = query,
                                 onClick = { onStoreClick(store) },
                                 onToggleBookmark = { onToggleBookmark(store.id) },
@@ -358,6 +361,7 @@ fun SearchOverlayScreen(
 @Composable
 private fun SearchResultRow(
     store: Store,
+    note: String?,
     highlightQuery: String,
     onClick: () -> Unit,
     onToggleBookmark: () -> Unit,
@@ -431,6 +435,27 @@ private fun SearchResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!note.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         IconButton(onClick = onToggleBookmark) {
             Icon(

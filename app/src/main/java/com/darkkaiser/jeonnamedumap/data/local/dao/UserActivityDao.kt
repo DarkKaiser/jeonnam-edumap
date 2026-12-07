@@ -67,6 +67,9 @@ interface UserActivityDao {
     @Query("SELECT note FROM store_notes WHERE storeId = :storeId LIMIT 1")
     fun observeStoreNote(storeId: String): Flow<String?>
 
+    @Query("SELECT * FROM store_notes ORDER BY updatedAt DESC")
+    fun observeAllStoreNotes(): Flow<List<StoreNoteEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStoreNote(entity: StoreNoteEntity)
 

@@ -497,14 +497,18 @@ class MainMapViewModelTest {
         advanceUntilIdle()
         assertEquals(setOf("s1", "s2"), viewModel.uiState.value.selectedStoreSameBuildingStores.map { it.id }.toSet())
 
-        // 3. 개인 메모 저장 및 공백 입력 시 삭제 검증
+        // 3. 개인 메모 저장 및 공백 입력 시 삭제 검증 (전체 메모 맵 + 메모한 매장 목록 연동)
         viewModel.saveStoreNote("s1", "둘째 문제집 구매처")
         advanceUntilIdle()
         assertEquals("둘째 문제집 구매처", viewModel.uiState.value.selectedStoreNote)
+        assertEquals("둘째 문제집 구매처", viewModel.uiState.value.storeNotes["s1"])
+        assertEquals(listOf("s1"), viewModel.uiState.value.notedStores.map { it.id })
 
         viewModel.saveStoreNote("s1", "   ")
         advanceUntilIdle()
         assertEquals("", viewModel.uiState.value.selectedStoreNote)
+        assertTrue(viewModel.uiState.value.storeNotes.isEmpty())
+        assertTrue(viewModel.uiState.value.notedStores.isEmpty())
 
         // 4. 상세 시트에서 같은 건물 사용처 시트로 전환
         viewModel.openSameBuildingStores(viewModel.uiState.value.selectedStoreSameBuildingStores)
@@ -651,6 +655,12 @@ class MainMapViewModelTest {
         }
 
         override fun observeStoreNote(storeId: String): Flow<String> = notes.map { it[storeId].orEmpty() }
+
+        override fun observeAllStoreNotes(): Flow<Map<String, String>> = notes
+
+        override fun observeNotedStores(): Flow<List<Store>> = notes.map { noteMap ->
+            allStores.filter { it.id in noteMap.keys }
+        }
 
         override suspend fun saveStoreNote(storeId: String, note: String) {
             val trimmed = note.trim()

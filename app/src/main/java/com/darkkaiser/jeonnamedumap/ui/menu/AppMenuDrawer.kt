@@ -66,6 +66,7 @@ fun AppMenuDrawerSheet(
     externalMapPreference: ExternalMapPreference,
     appThemeMode: AppThemeMode,
     bookmarkedCount: Int,
+    notedCount: Int,
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
@@ -349,11 +350,15 @@ fun AppMenuDrawerSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("내 즐겨찾기")
-                        if (bookmarkedCount > 0) {
+                        Text("내 즐겨찾기 · 메모")
+                        val countSummary = buildList {
+                            if (bookmarkedCount > 0) add("찜 $bookmarkedCount")
+                            if (notedCount > 0) add("메모 $notedCount")
+                        }.joinToString(" · ")
+                        if (countSummary.isNotBlank()) {
                             Text(
-                                text = "${bookmarkedCount}곳",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = countSummary,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                             )
