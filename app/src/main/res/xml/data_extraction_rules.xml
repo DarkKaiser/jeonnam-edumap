@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- 대용량 원격 동기화 매장 DB(WAL/SHM 포함)는 클라우드 백업 대상에서 제외 -->
+        <exclude domain="database" path="jeonnam_edumap.db" />
+        <exclude domain="database" path="jeonnam_edumap.db-wal" />
+        <exclude domain="database" path="jeonnam_edumap.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="jeonnam_edumap.db" />
+        <exclude domain="database" path="jeonnam_edumap.db-wal" />
+        <exclude domain="database" path="jeonnam_edumap.db-shm" />
+    </device-transfer>
+</data-extraction-rules>

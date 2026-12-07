@@ -8,7 +8,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,6 +89,7 @@ class StoreSyncManager(
      * 원격 라즈베리파이 HTTPS 엔드포인트의 manifest.json을 비교해 신규 버전만 동기화한다.
      * manifest.json URL 기준 상대 경로로 stores.json.gz를 조합해 서브도메인/서브패스 모두 호환한다.
      */
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun syncFromRemote(force: Boolean = false): SyncResult = withContext(ioDispatcher) {
         val trimmedUrl = manifestUrl.trim()
         if (trimmedUrl.isEmpty()) {
@@ -113,9 +116,12 @@ class StoreSyncManager(
                 responseEtag = resp.header("ETag")?.trim().orEmpty()
                 if (resp.code == HTTP_NOT_MODIFIED) {
                     val effectiveEtag = responseEtag.ifBlank { currentMeta.manifestEtag }
-                    if (effectiveEtag != currentMeta.manifestEtag) {
-                        metadataStore.updateMetadata(currentMeta.copy(manifestEtag = effectiveEtag))
-                    }
+                    metadataStore.updateMetadata(
+                        currentMeta.copy(
+                            lastSyncedAtMillis = clock(),
+                            manifestEtag = effectiveEtag,
+                        ),
+                    )
                     return@withContext SyncResult.UpToDate(currentMeta.version)
                 }
                 if (!resp.isSuccessful) {
@@ -132,9 +138,13 @@ class StoreSyncManager(
                 )
             }
             if (!force && currentMeta.version == manifest.version && hasLocalData) {
-                if (responseEtag.isNotBlank() && responseEtag != currentMeta.manifestEtag) {
-                    metadataStore.updateMetadata(currentMeta.copy(manifestEtag = responseEtag))
-                }
+                val effectiveEtag = responseEtag.ifBlank { currentMeta.manifestEtag }
+                metadataStore.updateMetadata(
+                    currentMeta.copy(
+                        lastSyncedAtMillis = clock(),
+                        manifestEtag = effectiveEtag,
+                    ),
+                )
                 return@withContext SyncResult.UpToDate(manifest.version)
             }
 
@@ -165,11 +175,9 @@ class StoreSyncManager(
                 return@withContext SyncResult.Failed("데이터 무결성(SHA-256) 검증에 실패했습니다.")
             }
 
-            val decompressedJson = GZIPInputStream(ByteArrayInputStream(gzipBytes))
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
-
-            val dtos = json.decodeFromString<List<StoreJsonDto>>(decompressedJson)
+            val dtos = GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gzStream ->
+                json.decodeFromStream<List<StoreJsonDto>>(gzStream)
+            }
             if (dtos.isEmpty()) {
                 return@withContext SyncResult.Failed("수신된 사용처 데이터가 비어 있어 기존 데이터를 유지합니다.")
             }

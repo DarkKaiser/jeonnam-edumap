@@ -26,8 +26,11 @@ fun localPropOrSecretOrEnv(key: String): String {
     ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 }
 
-val kakaoNativeAppKey = localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY")
-val dataManifestUrl = localPropOrSecretOrEnv("DATA_MANIFEST_URL")
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
+val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
 
 android {
     namespace = "com.darkkaiser.jeonnamedumap"
@@ -52,7 +55,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

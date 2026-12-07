@@ -7,6 +7,11 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.darkkaiser.jeonnamedumap.data.sync.**$$serializer { *; }
+-keepclassmembers class com.darkkaiser.jeonnamedumap.data.sync.** {
+    *** Companion;
+}
 
-# Naver Map SDK
--keep class com.naver.maps.** { *; }
+# Kakao Maps SDK v2
+-keep class com.kakao.vectormap.** { *; }
+-dontwarn com.kakao.vectormap.**

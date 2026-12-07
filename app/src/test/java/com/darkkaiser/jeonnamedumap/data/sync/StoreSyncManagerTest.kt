@@ -207,11 +207,13 @@ class StoreSyncManagerTest {
         val dataReq = server.takeRequest()
         assertEquals("identity", dataReq.getHeader("Accept-Encoding"))
 
-        // 2. 재동기화: If-None-Match 전송 -> 304 Not Modified 시 번들 다운로드 없이 UpToDate
+        // 2. 재동기화: If-None-Match 전송 -> 304 Not Modified 시 번들 다운로드 없이 UpToDate + lastSyncedAtMillis 갱신
+        currentTimeMillis = 1700003600000L
         server.enqueue(MockResponse().setResponseCode(304).addHeader("ETag", "\"etag-v1\""))
         val notModified = manager.syncFromRemote(force = false)
         assertTrue(notModified is SyncResult.UpToDate)
         assertEquals("20261207-070000-10", (notModified as SyncResult.UpToDate).version)
+        assertEquals(1700003600000L, metaStore.readMetadata().lastSyncedAtMillis)
 
         val secondManifestReq = server.takeRequest()
         assertEquals("\"etag-v1\"", secondManifestReq.getHeader("If-None-Match"))
@@ -249,6 +251,8 @@ class StoreSyncManagerTest {
         assertEquals(1, server.requestCount)
     }
 
+    private var currentTimeMillis: Long = 1700000000000L
+
     private fun createManager(url: String): StoreSyncManager = StoreSyncManager(
         localWriter = writer,
         metadataStore = metaStore,
@@ -273,7 +277,7 @@ class StoreSyncManagerTest {
         json = json,
         manifestUrl = url,
         ioDispatcher = UnconfinedTestDispatcher(),
-        clock = { 1700000000000L },
+        clock = { currentTimeMillis },
     )
 
     private fun gzip(bytes: ByteArray): ByteArray {

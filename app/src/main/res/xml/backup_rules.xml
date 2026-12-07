@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- 대용량 원격 동기화 매장 DB(WAL/SHM 포함)는 재동기화 가능하므로 자동 백업 대상에서 제외 -->
+    <exclude domain="database" path="jeonnam_edumap.db" />
+    <exclude domain="database" path="jeonnam_edumap.db-wal" />
+    <exclude domain="database" path="jeonnam_edumap.db-shm" />
+</full-backup-content>
