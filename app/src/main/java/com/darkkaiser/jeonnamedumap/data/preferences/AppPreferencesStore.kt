@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -12,7 +13,9 @@ import javax.inject.Singleton
 
 interface AppPreferencesStore {
     val externalMapPreferenceFlow: Flow<ExternalMapPreference>
+    val appThemeModeFlow: Flow<AppThemeMode>
     suspend fun setExternalMapPreference(preference: ExternalMapPreference)
+    suspend fun setAppThemeMode(mode: AppThemeMode)
 }
 
 @Singleton
@@ -24,13 +27,24 @@ class DataStoreAppPreferencesStore @Inject constructor(
         ExternalMapPreference.fromCode(prefs[KEY_EXTERNAL_MAP_PREFERENCE])
     }
 
+    override val appThemeModeFlow: Flow<AppThemeMode> = dataStore.data.map { prefs ->
+        AppThemeMode.fromCode(prefs[KEY_APP_THEME_MODE])
+    }
+
     override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
         dataStore.edit { prefs ->
             prefs[KEY_EXTERNAL_MAP_PREFERENCE] = preference.code
         }
     }
 
+    override suspend fun setAppThemeMode(mode: AppThemeMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_APP_THEME_MODE] = mode.code
+        }
+    }
+
     companion object {
         private val KEY_EXTERNAL_MAP_PREFERENCE = stringPreferencesKey("pref_external_map")
+        private val KEY_APP_THEME_MODE = stringPreferencesKey("pref_app_theme_mode")
     }
 }

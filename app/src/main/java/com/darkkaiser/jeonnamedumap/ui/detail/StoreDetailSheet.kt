@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +27,7 @@ import androidx.compose.material.icons.outlined.Directions
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Button
@@ -55,6 +55,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
+import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -152,20 +153,29 @@ fun StoreDetailSheet(
                     }
                 }
 
-                IconButton(onClick = { onToggleBookmark(store.id) }) {
-                    Icon(
-                        imageVector = if (store.isBookmarked) {
-                            Icons.Filled.Bookmark
-                        } else {
-                            Icons.Outlined.BookmarkBorder
-                        },
-                        contentDescription = if (store.isBookmarked) "즐겨찾기 해제" else "즐겨찾기 추가",
-                        tint = if (store.isBookmarked) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { ExternalMapIntents.shareStore(context, store) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "사용처 공유",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onToggleBookmark(store.id) }) {
+                        Icon(
+                            imageVector = if (store.isBookmarked) {
+                                Icons.Filled.Bookmark
+                            } else {
+                                Icons.Outlined.BookmarkBorder
+                            },
+                            contentDescription = if (store.isBookmarked) "즐겨찾기 해제" else "즐겨찾기 추가",
+                            tint = if (store.isBookmarked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
 
@@ -455,7 +465,7 @@ fun BuildingStoresSheet(
 
 @Composable
 fun CategoryBadge(category: StoreCategory, modifier: Modifier = Modifier) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalIsDarkTheme.current
     val tintColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
     val bgAlpha = if (isDark) 0.22f else 0.14f
     val shape = RoundedCornerShape(6.dp)

@@ -19,12 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PermDeviceInformation
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
+import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
@@ -58,6 +63,8 @@ import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
 fun AppMenuDrawerSheet(
     isDrawerOpen: Boolean,
     externalMapPreference: ExternalMapPreference,
+    appThemeMode: AppThemeMode,
+    bookmarkedCount: Int,
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
@@ -66,6 +73,8 @@ fun AppMenuDrawerSheet(
     isSyncStatusError: Boolean,
     syncFeedbackEventId: Long,
     onSelectExternalMap: (ExternalMapPreference) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onOpenBookmarks: () -> Unit,
     onOpenGuide: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onRequestSync: () -> Unit,
@@ -167,16 +176,136 @@ fun AppMenuDrawerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 화면 테마 설정 섹션
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SettingsBrightness,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "화면 테마",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppThemeMode.entries.forEach { mode ->
+                        val selected = mode == appThemeMode
+                        val modeIcon = when (mode) {
+                            AppThemeMode.SYSTEM -> Icons.Outlined.SettingsBrightness
+                            AppThemeMode.LIGHT -> Icons.Outlined.LightMode
+                            AppThemeMode.DARK -> Icons.Outlined.DarkMode
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectThemeMode(mode) },
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = modeIcon,
+                                    contentDescription = null,
+                                    tint = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             Spacer(modifier = Modifier.height(10.dp))
 
             // 일반 메뉴 섹션
             Text(
-                text = "안내 및 데이터",
+                text = "메뉴 및 데이터",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+
+            NavigationDrawerItem(
+                label = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("내 즐겨찾기")
+                        if (bookmarkedCount > 0) {
+                            Text(
+                                text = "${bookmarkedCount}곳",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                },
+                selected = false,
+                onClick = onOpenBookmarks,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkBorder,
+                        contentDescription = null,
+                    )
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
             )
 
             NavigationDrawerItem(

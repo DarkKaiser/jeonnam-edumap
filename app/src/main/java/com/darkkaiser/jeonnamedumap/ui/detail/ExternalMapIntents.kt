@@ -64,6 +64,37 @@ object ExternalMapIntents {
         }
     }
 
+    fun shareStore(context: Context, store: Store) {
+        val mapLink = if (store.latitude != null && store.longitude != null) {
+            val safeName = store.name.replace(",", " ").replace(Regex("\\s+"), " ").trim()
+            "https://map.kakao.com/link/map/${encode(safeName)},${store.latitude},${store.longitude}"
+        } else {
+            "https://map.kakao.com/link/search/${encode(placeSearchKeyword(store))}"
+        }
+        val shareText = buildString {
+            appendLine("[전남학생교육수당 사용처]")
+            appendLine("상호명: ${store.name}")
+            appendLine("업종: ${store.category.displayName}")
+            if (store.address.isNotBlank()) {
+                appendLine("주소: ${store.address}")
+            } else {
+                appendLine("지역: ${store.sigungu}")
+            }
+            if (!store.phone.isNullOrBlank()) {
+                appendLine("전화: ${store.phone}")
+            }
+            append("지도 보기: $mapLink")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, store.name)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "사용처 정보 공유"))
+        }
+    }
+
     private fun placeSearchKeyword(store: Store): String {
         return if (store.sigungu == "전남 외") store.name else "${store.sigungu} ${store.name}"
     }

@@ -1,5 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.main
 
+import android.app.Activity
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,11 +27,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Category
@@ -51,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,17 +69,23 @@ import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
 import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
@@ -86,6 +98,7 @@ import com.darkkaiser.jeonnamedumap.ui.guide.AllowanceGuideSheet
 import com.darkkaiser.jeonnamedumap.ui.map.KakaoMapContainer
 import com.darkkaiser.jeonnamedumap.ui.menu.AppInfoSheet
 import com.darkkaiser.jeonnamedumap.ui.menu.AppMenuDrawerSheet
+import com.darkkaiser.jeonnamedumap.ui.menu.BookmarksSheet
 import com.darkkaiser.jeonnamedumap.ui.search.SearchOverlayScreen
 import com.darkkaiser.jeonnamedumap.ui.splash.SplashScreen
 import kotlinx.coroutines.launch
@@ -104,12 +117,14 @@ fun MainScreen(
         return
     }
 
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     val scaffoldState = rememberBottomSheetScaffoldState(
         bottomSheetState = rememberStandardBottomSheetState(initialValue = SheetValue.PartiallyExpanded),
     )
+    var lastBackPressedAt by remember { mutableLongStateOf(0L) }
 
     BackHandler(enabled = drawerState.isOpen) {
         coroutineScope.launch { drawerState.close() }
@@ -117,6 +132,17 @@ fun MainScreen(
 
     BackHandler(enabled = !drawerState.isOpen && uiState.isSearchActive) {
         viewModel.setSearchActive(false)
+    }
+
+    // 메인 지도 화면에서 실수로 뒤로가기 눌러 종료되는 것을 방지한다.
+    BackHandler(enabled = !drawerState.isOpen && !uiState.isSearchActive) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressedAt <= 2_000L) {
+            (context as? Activity)?.finish()
+        } else {
+            lastBackPressedAt = now
+            Toast.makeText(context, "한 번 더 누르면 앱이 종료됩니다.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     LaunchedEffect(uiState.syncFeedbackEventId) {
@@ -141,6 +167,8 @@ fun MainScreen(
             AppMenuDrawerSheet(
                 isDrawerOpen = drawerState.isOpen,
                 externalMapPreference = uiState.externalMapPreference,
+                appThemeMode = uiState.appThemeMode,
+                bookmarkedCount = uiState.bookmarkedStores.size,
                 datasetStats = uiState.datasetStats,
                 syncMetadata = uiState.syncMetadata,
                 isSyncing = uiState.isSyncing,
@@ -149,6 +177,11 @@ fun MainScreen(
                 isSyncStatusError = uiState.isSyncStatusError,
                 syncFeedbackEventId = uiState.syncFeedbackEventId,
                 onSelectExternalMap = viewModel::setExternalMapPreference,
+                onSelectThemeMode = viewModel::setAppThemeMode,
+                onOpenBookmarks = {
+                    coroutineScope.launch { drawerState.close() }
+                    viewModel.setShowBookmarksSheet(true)
+                },
                 onOpenGuide = {
                     coroutineScope.launch { drawerState.close() }
                     viewModel.setShowGuideSheet(true)
@@ -164,14 +197,17 @@ fun MainScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             BottomSheetScaffold(
                 scaffoldState = scaffoldState,
-                sheetPeekHeight = 164.dp,
+                sheetPeekHeight = 104.dp,
                 sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 sheetContent = {
                     StoreListBottomSheetContent(
                         stores = uiState.storesInBounds,
+                        displayMode = uiState.displayMode,
                         sortOptionLabel = uiState.filter.sortOption.label,
+                        hasActiveFilters = uiState.filter.hasActiveFilters,
                         onToggleSort = viewModel::toggleSortOption,
+                        onClearAllFilters = viewModel::clearAllFilters,
                         onStoreClick = { viewModel.onStoreSelected(it, moveCamera = true) },
                         onToggleBookmark = viewModel::toggleBookmark,
                     )
@@ -188,9 +224,12 @@ fun MainScreen(
                         sigunguCounts = uiState.sigunguCounts,
                         storesInBounds = uiState.storesInBounds,
                         coordinateGroups = uiState.coordinateGroups,
+                        selectedStore = uiState.selectedStore,
                         userLocation = uiState.userLocation,
                         pendingCameraCommand = uiState.pendingCameraCommand,
                         onCameraCommandConsumed = viewModel::consumeCameraCommand,
+                        pendingZoomCommand = uiState.pendingZoomCommand,
+                        onZoomCommandConsumed = viewModel::consumeZoomCommand,
                         onCameraIdle = viewModel::onCameraIdle,
                         onSigunguBadgeClick = viewModel::onSigunguBadgeClicked,
                         onStorePinClick = { viewModel.onStoreSelected(it, moveCamera = false) },
@@ -216,9 +255,11 @@ fun MainScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         FilterChipBar(
+                            hasActiveFilters = uiState.filter.hasActiveFilters,
                             selectedCategories = uiState.filter.selectedCategories,
                             selectedSigungu = uiState.filter.selectedSigungu,
                             onlyBookmarked = uiState.filter.onlyBookmarked,
+                            onClearAllFilters = viewModel::clearAllFilters,
                             onToggleBookmarkFilter = viewModel::toggleOnlyBookmarked,
                             onOpenSigunguPicker = { viewModel.setShowSigunguPicker(true) },
                             onOpenCategoryPicker = { viewModel.setShowCategoryPicker(true) },
@@ -250,6 +291,15 @@ fun MainScreen(
                             }
                         }
                     }
+
+                    // 좌측 하단 한 손용 지도 확대/축소(+/-) 미니 컨트롤
+                    MapZoomControls(
+                        onZoomIn = viewModel::requestZoomIn,
+                        onZoomOut = viewModel::requestZoomOut,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, bottom = 16.dp),
+                    )
 
                     // 우측 하단 지도 컨트롤 (지도뷰/스카이뷰 원탭 전환 + 내 위치)
                     Column(
@@ -303,6 +353,8 @@ fun MainScreen(
                     results = uiState.searchResults,
                     showResultsWhenBlank = uiState.filter.selectedSigungu == JeonnamSigungu.OUTSIDE_JEONNAM,
                     activeFilterSummary = activeFilters,
+                    hasActiveFilters = uiState.filter.hasActiveFilters,
+                    onClearAllFilters = viewModel::clearAllFilters,
                     onQueryChange = viewModel::onQueryChanged,
                     onSubmitSearch = viewModel::onSearchSubmit,
                     onRecentClick = { term ->
@@ -381,6 +433,19 @@ fun MainScreen(
                     syncMetadata = uiState.syncMetadata,
                     externalMapPreference = uiState.externalMapPreference,
                     onDismiss = { viewModel.setShowAppInfoSheet(false) },
+                )
+            }
+
+            // 전남 전체 내 즐겨찾기 모아보기 시트
+            if (uiState.showBookmarksSheet) {
+                BookmarksSheet(
+                    stores = uiState.bookmarkedStores,
+                    onStoreClick = { store ->
+                        viewModel.setShowBookmarksSheet(false)
+                        viewModel.onStoreSelected(store, moveCamera = true)
+                    },
+                    onToggleBookmark = viewModel::toggleBookmark,
+                    onDismiss = { viewModel.setShowBookmarksSheet(false) },
                 )
             }
         }
@@ -470,9 +535,11 @@ private fun TopSearchBar(
 
 @Composable
 private fun FilterChipBar(
+    hasActiveFilters: Boolean,
     selectedCategories: Set<StoreCategory>,
     selectedSigungu: String?,
     onlyBookmarked: Boolean,
+    onClearAllFilters: () -> Unit,
     onToggleBookmarkFilter: () -> Unit,
     onOpenSigunguPicker: () -> Unit,
     onOpenCategoryPicker: () -> Unit,
@@ -492,6 +559,43 @@ private fun FilterChipBar(
         contentPadding = PaddingValues(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (hasActiveFilters) {
+            item(key = "reset_all_filters") {
+                FilterChip(
+                    selected = false,
+                    onClick = onClearAllFilters,
+                    label = {
+                        Text(
+                            text = "초기화",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                        iconColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    elevation = FilterChipDefaults.filterChipElevation(
+                        elevation = 3.dp,
+                        pressedElevation = 5.dp,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                        borderWidth = 1.dp,
+                    ),
+                )
+            }
+        }
         item {
             MapOverlayFilterChip(
                 selected = onlyBookmarked,
@@ -582,20 +686,31 @@ private fun MapOverlayFilterChip(
 @Composable
 private fun StoreListBottomSheetContent(
     stores: List<Store>,
+    displayMode: MapDisplayMode,
     sortOptionLabel: String,
+    hasActiveFilters: Boolean,
     onToggleSort: () -> Unit,
+    onClearAllFilters: () -> Unit,
     onStoreClick: (Store) -> Unit,
     onToggleBookmark: (String) -> Unit,
 ) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val expandedSheetHeight = (screenHeightDp * 0.72f).dp.coerceIn(360.dp, 640.dp)
+    val subtitleHint = when (displayMode) {
+        MapDisplayMode.SIGUNGU_BADGE -> "시·군을 누르거나 확대하면 사용처가 표시됩니다"
+        MapDisplayMode.CLUSTER -> "지도를 더 확대하면 사용처 이름이 표시됩니다"
+        MapDisplayMode.INDIVIDUAL_PIN -> "지도를 이동·축소하면 자동 갱신됩니다"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(420.dp),
+            .height(expandedSheetHeight),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -611,7 +726,7 @@ private fun StoreListBottomSheetContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "지도를 이동·축소하면 자동 갱신됩니다",
+                    text = subtitleHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -634,17 +749,30 @@ private fun StoreListBottomSheetContent(
         HorizontalDivider()
 
         if (stores.isEmpty()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(32.dp),
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = "현재 지도 영역에 조건과 일치하는 사용처가 없습니다.\n지도를 축소하거나 필터를 조정해 보세요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
+                if (hasActiveFilters) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(onClick = onClearAllFilters) {
+                        Icon(
+                            imageVector = Icons.Filled.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("필터 초기화")
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -927,5 +1055,49 @@ private fun MapViewModeToggleButton(
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+private fun MapZoomControls(
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.width(44.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        shadowElevation = 4.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            IconButton(
+                onClick = onZoomIn,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "지도 확대",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            IconButton(
+                onClick = onZoomOut,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = "지도 축소",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
     }
 }

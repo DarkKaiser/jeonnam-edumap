@@ -41,10 +41,12 @@ class MapOverlayController(
     private val sigunguStyleCache = HashMap<String, LabelStyles>()
     private val clusterStyleCache = HashMap<Int, LabelStyles>()
     private val pinStyleCache = HashMap<StoreCategory, LabelStyles>()
+    private val selectedPinStyleCache = HashMap<StoreCategory, LabelStyles>()
     private val multiPinStyleCache = HashMap<Int, LabelStyles>()
     private var userLocationStyle: LabelStyles? = null
 
     private var userLocationLayer: LabelLayer? = null
+    private var selectedStoreLayer: LabelLayer? = null
     private var lastRenderSignature: String = ""
 
     fun attachClickListener(kakaoMap: KakaoMap) {
@@ -125,13 +127,38 @@ class MapOverlayController(
         layer.addLabel(options)
     }
 
+    fun renderSelectedStore(
+        kakaoMap: KakaoMap,
+        selectedStore: Store?,
+    ) {
+        val labelManager = kakaoMap.labelManager ?: return
+        val layer = selectedStoreLayer ?: labelManager.addLayer(
+            LabelLayerOptions.from(SELECTED_STORE_LAYER_ID),
+        )?.also { selectedStoreLayer = it } ?: return
+
+        layer.removeAll()
+        val store = selectedStore ?: return
+        val lat = store.latitude ?: return
+        val lng = store.longitude ?: return
+
+        val styles = getOrCreateSelectedPinStyle(kakaoMap, store.category) ?: return
+        val options = LabelOptions.from(LatLng.from(lat, lng))
+            .setStyles(styles)
+            .setTexts(LabelTextBuilder().setTexts(store.name))
+            .setTag(store)
+            .setRank(90)
+        layer.addLabel(options)
+    }
+
     fun clear() {
         sigunguStyleCache.clear()
         clusterStyleCache.clear()
         pinStyleCache.clear()
+        selectedPinStyleCache.clear()
         multiPinStyleCache.clear()
         userLocationStyle = null
         userLocationLayer = null
+        selectedStoreLayer = null
         lastRenderSignature = ""
     }
 
@@ -354,6 +381,62 @@ class MapOverlayController(
             ?.also { pinStyleCache[category] = it }
     }
 
+    private fun getOrCreateSelectedPinStyle(
+        kakaoMap: KakaoMap,
+        category: StoreCategory,
+    ): LabelStyles? {
+        selectedPinStyleCache[category]?.let { return it }
+
+        val width = (46f * density).toInt()
+        val height = (50f * density).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val cx = width / 2f
+        val r = 14.5f * density
+        val cy = r + 7f * density
+        val baseColor = category.colorArgb.toInt()
+
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                72,
+                Color.red(baseColor),
+                Color.green(baseColor),
+                Color.blue(baseColor),
+            )
+        }
+        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = baseColor }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.8f * density
+        }
+        val innerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+        // 반투명 강조 링 (Halo)
+        canvas.drawCircle(cx, cy, r + 6.5f * density, haloPaint)
+
+        val pointerPath = android.graphics.Path().apply {
+            moveTo(cx - r * 0.58f, cy + r * 0.65f)
+            lineTo(cx + r * 0.58f, cy + r * 0.65f)
+            lineTo(cx, height - 2f * density)
+            close()
+        }
+        canvas.drawPath(pointerPath, pinPaint)
+        canvas.drawCircle(cx, cy, r, pinPaint)
+        canvas.drawCircle(cx, cy, r, borderPaint)
+        canvas.drawCircle(cx, cy, r * 0.40f, innerDot)
+
+        val textSizePx = (13f * density).toInt().coerceAtLeast(21)
+        val strokePx = (2.5f * density).toInt().coerceAtLeast(3)
+        val emphasizedCaption = LabelTextStyle.from(textSizePx, Color.parseColor("#0F172A"), strokePx, Color.WHITE)
+
+        val style = LabelStyle.from(bitmap)
+            .setAnchorPoint(0.5f, 1.0f)
+            .setTextStyles(emphasizedCaption)
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { selectedPinStyleCache[category] = it }
+    }
+
     private fun getOrCreateMultiStorePinStyle(
         kakaoMap: KakaoMap,
         count: Int,
@@ -422,6 +505,7 @@ class MapOverlayController(
 
     companion object {
         private const val USER_LOCATION_LAYER_ID = "user_location_layer"
+        private const val SELECTED_STORE_LAYER_ID = "selected_store_layer"
 
         internal fun buildSignature(
             mode: MapDisplayMode,

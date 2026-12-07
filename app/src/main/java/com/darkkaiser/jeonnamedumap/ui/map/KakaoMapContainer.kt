@@ -44,6 +44,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.ui.main.CameraMoveCommand
+import com.darkkaiser.jeonnamedumap.ui.main.ZoomStepCommand
 import com.kakao.vectormap.KakaoMap
 import com.kakao.vectormap.KakaoMapReadyCallback
 import com.kakao.vectormap.LatLng
@@ -64,9 +65,12 @@ fun KakaoMapContainer(
     sigunguCounts: List<SigunguAggregate>,
     storesInBounds: List<Store>,
     coordinateGroups: List<SameLocationGroup>,
+    selectedStore: Store?,
     userLocation: LatLngPoint?,
     pendingCameraCommand: CameraMoveCommand?,
     onCameraCommandConsumed: (Long) -> Unit,
+    pendingZoomCommand: ZoomStepCommand?,
+    onZoomCommandConsumed: (Long) -> Unit,
     onCameraIdle: (GeoBounds, Double) -> Unit,
     onSigunguBadgeClick: (SigunguAggregate) -> Unit,
     onStorePinClick: (Store) -> Unit,
@@ -136,6 +140,11 @@ fun KakaoMapContainer(
         overlayController.renderUserLocation(map, userLocation)
     }
 
+    LaunchedEffect(kakaoMapRef, selectedStore) {
+        val map = kakaoMapRef ?: return@LaunchedEffect
+        overlayController.renderSelectedStore(map, selectedStore)
+    }
+
     LaunchedEffect(kakaoMapRef, mapVisualStyle) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         applyMapVisualStyle(map, mapVisualStyle)
@@ -153,6 +162,17 @@ fun KakaoMapContainer(
             CameraAnimation.from(400),
         )
         onCameraCommandConsumed(cmd.id)
+    }
+
+    LaunchedEffect(kakaoMapRef, pendingZoomCommand) {
+        val map = kakaoMapRef ?: return@LaunchedEffect
+        val cmd = pendingZoomCommand ?: return@LaunchedEffect
+        val targetZoom = (map.zoomLevel + cmd.delta).coerceIn(7, 19)
+        map.moveCamera(
+            CameraUpdateFactory.zoomTo(targetZoom),
+            CameraAnimation.from(250),
+        )
+        onZoomCommandConsumed(cmd.id)
     }
 
     Box(modifier = modifier.fillMaxSize()) {

@@ -8,6 +8,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.data.sync.SyncResult
 import com.darkkaiser.jeonnamedumap.data.sync.SyncStage
+import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
@@ -51,13 +52,24 @@ data class CameraMoveCommand(
     val zoom: Double,
 )
 
+data class ZoomStepCommand(
+    val id: Long = System.nanoTime(),
+    val delta: Int,
+)
+
 data class FilterState(
     val query: String = "",
     val selectedCategories: Set<StoreCategory> = emptySet(),
     val selectedSigungu: String? = null,
     val onlyBookmarked: Boolean = false,
     val sortOption: SortOption = SortOption.DISTANCE,
-)
+) {
+    val hasActiveFilters: Boolean
+        get() = query.isNotBlank() ||
+            selectedCategories.isNotEmpty() ||
+            selectedSigungu != null ||
+            onlyBookmarked
+}
 
 data class OverlayUiState(
     val isSplashVisible: Boolean = true,
@@ -70,12 +82,14 @@ data class OverlayUiState(
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
+    val showBookmarksSheet: Boolean = false,
     val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncStatusError: Boolean = false,
     val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
+    val pendingZoomCommand: ZoomStepCommand? = null,
 )
 
 data class MainUiState(
@@ -89,10 +103,12 @@ data class MainUiState(
     val coordinateGroups: List<SameLocationGroup> = emptyList(),
     val sigunguCounts: List<SigunguAggregate> = emptyList(),
     val searchResults: List<Store> = emptyList(),
+    val bookmarkedStores: List<Store> = emptyList(),
     val recentSearches: List<String> = emptyList(),
     val datasetStats: DatasetStats = DatasetStats(),
     val syncMetadata: SyncMetadata = SyncMetadata(),
     val externalMapPreference: ExternalMapPreference = ExternalMapPreference.BOTH,
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val isSearchActive: Boolean = false,
     val selectedStore: Store? = null,
     val selectedBuildingStores: List<Store> = emptyList(),
@@ -100,12 +116,14 @@ data class MainUiState(
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
+    val showBookmarksSheet: Boolean = false,
     val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncStatusError: Boolean = false,
     val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
+    val pendingZoomCommand: ZoomStepCommand? = null,
 ) {
     val totalCountInBounds: Int
         get() = storesInBounds.size
@@ -203,6 +221,14 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
+    private val rawBookmarkedStores = repository.searchAllStores(
+        query = "",
+        categories = emptySet(),
+        sigungu = null,
+        onlyBookmarked = true,
+        limit = 500,
+    )
+
     private val auxDataFlow = combine(
         rawSearchResults,
         repository.observeRecentSearches(),
@@ -219,14 +245,32 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
+    private val preferencesFlow = combine(
+        appPreferencesStore.externalMapPreferenceFlow,
+        appPreferencesStore.appThemeModeFlow,
+        rawBookmarkedStores,
+    ) { externalMapPreference, appThemeMode, bookmarkedStores ->
+        PreferencesAndBookmarksBundle(
+            externalMapPreference = externalMapPreference,
+            appThemeMode = appThemeMode,
+            bookmarkedStores = bookmarkedStores,
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         mapDataFlow,
         auxDataFlow,
         overlayState,
-        appPreferencesStore.externalMapPreferenceFlow,
-    ) { mapData, aux, overlay, externalMapPreference ->
+        preferencesFlow,
+    ) { mapData, aux, overlay, prefBundle ->
         val enrichedSearch = enrichAndSort(
             stores = aux.searchResults,
+            userLocation = mapData.userLocation,
+            sortOption = mapData.filter.sortOption,
+            keepUngeocodedLast = true,
+        )
+        val enrichedBookmarks = enrichAndSort(
+            stores = prefBundle.bookmarkedStores,
             userLocation = mapData.userLocation,
             sortOption = mapData.filter.sortOption,
             keepUngeocodedLast = true,
@@ -234,6 +278,7 @@ class MainMapViewModel @Inject constructor(
         val selectedStore = overlay.selectedStoreSnapshot?.let { snap ->
             val refreshed = mapData.storesInBounds.firstOrNull { it.id == snap.id }
                 ?: enrichedSearch.firstOrNull { it.id == snap.id }
+                ?: enrichedBookmarks.firstOrNull { it.id == snap.id }
                 ?: snap
             refreshed.copy(
                 isBookmarked = refreshed.id in aux.bookmarkedIds,
@@ -268,10 +313,12 @@ class MainMapViewModel @Inject constructor(
             coordinateGroups = mapData.coordinateGroups,
             sigunguCounts = mapData.sigunguCounts,
             searchResults = enrichedSearch,
+            bookmarkedStores = enrichedBookmarks,
             recentSearches = aux.recentSearches,
             datasetStats = aux.datasetStats,
             syncMetadata = aux.syncMetadata,
-            externalMapPreference = externalMapPreference,
+            externalMapPreference = prefBundle.externalMapPreference,
+            appThemeMode = prefBundle.appThemeMode,
             isSearchActive = overlay.isSearchActive,
             selectedStore = selectedStore,
             selectedBuildingStores = buildingStores,
@@ -279,12 +326,14 @@ class MainMapViewModel @Inject constructor(
             showSigunguPicker = overlay.showSigunguPicker,
             showGuideSheet = overlay.showGuideSheet,
             showAppInfoSheet = overlay.showAppInfoSheet,
+            showBookmarksSheet = overlay.showBookmarksSheet,
             mapVisualStyle = overlay.mapVisualStyle,
             isSyncing = overlay.isSyncing,
             syncStatusMessage = overlay.syncStatusMessage,
             isSyncStatusError = overlay.isSyncStatusError,
             syncFeedbackEventId = overlay.syncFeedbackEventId,
             pendingCameraCommand = overlay.pendingCameraCommand,
+            pendingZoomCommand = overlay.pendingZoomCommand,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -472,6 +521,17 @@ class MainMapViewModel @Inject constructor(
         filterState.update { it.copy(selectedCategories = emptySet()) }
     }
 
+    fun clearAllFilters() {
+        filterState.update {
+            it.copy(
+                query = "",
+                selectedCategories = emptySet(),
+                selectedSigungu = null,
+                onlyBookmarked = false,
+            )
+        }
+    }
+
     fun onSigunguSelected(sigungu: String?) {
         filterState.update { it.copy(selectedSigungu = sigungu) }
         overlayState.update { it.copy(showSigunguPicker = false) }
@@ -569,6 +629,10 @@ class MainMapViewModel @Inject constructor(
         overlayState.update { it.copy(showAppInfoSheet = show) }
     }
 
+    fun setShowBookmarksSheet(show: Boolean) {
+        overlayState.update { it.copy(showBookmarksSheet = show) }
+    }
+
     fun setMapVisualStyle(style: MapVisualStyle) {
         overlayState.update { it.copy(mapVisualStyle = style) }
     }
@@ -576,6 +640,30 @@ class MainMapViewModel @Inject constructor(
     fun setExternalMapPreference(preference: ExternalMapPreference) {
         viewModelScope.launch {
             appPreferencesStore.setExternalMapPreference(preference)
+        }
+    }
+
+    fun setAppThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            appPreferencesStore.setAppThemeMode(mode)
+        }
+    }
+
+    fun requestZoomIn() {
+        overlayState.update { it.copy(pendingZoomCommand = ZoomStepCommand(delta = 1)) }
+    }
+
+    fun requestZoomOut() {
+        overlayState.update { it.copy(pendingZoomCommand = ZoomStepCommand(delta = -1)) }
+    }
+
+    fun consumeZoomCommand(commandId: Long) {
+        overlayState.update { current ->
+            if (current.pendingZoomCommand?.id == commandId) {
+                current.copy(pendingZoomCommand = null)
+            } else {
+                current
+            }
         }
     }
 
@@ -676,10 +764,16 @@ class MainMapViewModel @Inject constructor(
         val bookmarkedIds: Set<String>,
     )
 
+    private data class PreferencesAndBookmarksBundle(
+        val externalMapPreference: ExternalMapPreference,
+        val appThemeMode: AppThemeMode,
+        val bookmarkedStores: List<Store>,
+    )
+
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
-        const val SPLASH_MIN_DURATION_MS = 1_500L
-        const val SPLASH_FINISH_DELAY_MS = 450L
+        const val SPLASH_MIN_DURATION_MS = 2_500L
+        const val SPLASH_FINISH_DELAY_MS = 500L
         const val INITIAL_USER_LOCATION_ZOOM = 15.0
     }
 }

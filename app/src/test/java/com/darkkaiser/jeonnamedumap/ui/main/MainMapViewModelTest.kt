@@ -7,6 +7,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.StoreSyncManager
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadataStore
 import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
+import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
@@ -425,11 +426,70 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `필터 일괄 초기화, 테마 모드 전환, 전체 즐겨찾기 목록 및 줌 명령이 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
+        advanceUntilIdle()
+
+        // 1. 여러 필터 적용 후 원탭 초기화
+        viewModel.onQueryChanged("서점")
+        viewModel.onCategoryToggled(StoreCategory.EDUCATION)
+        viewModel.onSigunguSelected("무안군")
+        viewModel.toggleOnlyBookmarked()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.filter.hasActiveFilters)
+
+        viewModel.clearAllFilters()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.filter.hasActiveFilters)
+        assertEquals("", viewModel.uiState.value.filter.query)
+        assertTrue(viewModel.uiState.value.filter.selectedCategories.isEmpty())
+
+        // 2. 전남 전체 즐겨찾기 목록 관찰 및 시트 토글
+        viewModel.toggleBookmark("s1")
+        viewModel.toggleBookmark("s4")
+        viewModel.setShowBookmarksSheet(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.showBookmarksSheet)
+        assertEquals(setOf("s1", "s4"), viewModel.uiState.value.bookmarkedStores.map { it.id }.toSet())
+
+        // 3. 테마 모드 전환
+        assertEquals(AppThemeMode.SYSTEM, viewModel.uiState.value.appThemeMode)
+        viewModel.setAppThemeMode(AppThemeMode.DARK)
+        advanceUntilIdle()
+        assertEquals(AppThemeMode.DARK, viewModel.uiState.value.appThemeMode)
+        viewModel.setAppThemeMode(AppThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertEquals(AppThemeMode.LIGHT, viewModel.uiState.value.appThemeMode)
+
+        // 4. 한 손 줌 인/아웃 명령 발행 및 소비
+        viewModel.requestZoomIn()
+        advanceUntilIdle()
+        val zoomInCmd = viewModel.uiState.value.pendingZoomCommand
+        assertNotNull(zoomInCmd)
+        assertEquals(1, zoomInCmd!!.delta)
+        viewModel.consumeZoomCommand(zoomInCmd.id)
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.pendingZoomCommand)
+
+        viewModel.requestZoomOut()
+        advanceUntilIdle()
+        assertEquals(-1, viewModel.uiState.value.pendingZoomCommand?.delta)
+
+        collector.cancel()
+    }
+
     private class InMemoryAppPreferencesStore : AppPreferencesStore {
-        private val flow = MutableStateFlow(ExternalMapPreference.BOTH)
-        override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = flow
+        private val mapFlow = MutableStateFlow(ExternalMapPreference.BOTH)
+        private val themeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
+        override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = mapFlow
+        override val appThemeModeFlow: Flow<AppThemeMode> = themeFlow
         override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
-            flow.value = preference
+            mapFlow.value = preference
+        }
+        override suspend fun setAppThemeMode(mode: AppThemeMode) {
+            themeFlow.value = mode
         }
     }
 

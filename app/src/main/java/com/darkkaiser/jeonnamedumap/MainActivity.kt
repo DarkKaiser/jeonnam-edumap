@@ -10,12 +10,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamedumap.ui.main.MainScreen
 import com.darkkaiser.jeonnamedumap.ui.theme.JeonnamEduMapTheme
@@ -63,6 +67,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (uiState.appThemeMode) {
+                AppThemeMode.SYSTEM -> systemDark
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+
+            SideEffect {
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                val useLightBarIcons = !uiState.isSplashVisible && !darkTheme
+                controller.isAppearanceLightStatusBars = useLightBarIcons
+                controller.isAppearanceLightNavigationBars = useLightBarIcons
+            }
 
             LaunchedEffect(uiState.isSplashVisible) {
                 if (!uiState.isSplashVisible && !hasLocationPermission && !hasRequestedInitialLocationPermission) {
@@ -71,7 +88,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            JeonnamEduMapTheme {
+            JeonnamEduMapTheme(darkTheme = darkTheme) {
                 MainScreen(
                     viewModel = viewModel,
                     hasLocationPermission = hasLocationPermission,

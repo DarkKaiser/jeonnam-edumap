@@ -34,17 +34,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
@@ -58,6 +69,8 @@ fun SearchOverlayScreen(
     results: List<Store>,
     showResultsWhenBlank: Boolean = false,
     activeFilterSummary: String? = null,
+    hasActiveFilters: Boolean = false,
+    onClearAllFilters: (() -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onRecentClick: (String) -> Unit,
@@ -68,6 +81,15 @@ fun SearchOverlayScreen(
     onClose: () -> Unit,
 ) {
     val shouldShowResults = query.isNotBlank() || showResultsWhenBlank
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        if (!showResultsWhenBlank) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -104,7 +126,9 @@ fun SearchOverlayScreen(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                 )
             }
 
@@ -236,13 +260,21 @@ fun SearchOverlayScreen(
                             text = "검색어나 활성화된 업종·지역 필터를 확인해 보세요.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
+                        if (hasActiveFilters && onClearAllFilters != null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedButton(onClick = onClearAllFilters) {
+                                Text("필터 초기화")
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(results, key = { it.id }) { store ->
                             SearchResultRow(
                                 store = store,
+                                highlightQuery = query,
                                 onClick = { onStoreClick(store) },
                                 onToggleBookmark = { onToggleBookmark(store.id) },
                             )
@@ -258,10 +290,19 @@ fun SearchOverlayScreen(
 @Composable
 private fun SearchResultRow(
     store: Store,
+    highlightQuery: String,
     onClick: () -> Unit,
     onToggleBookmark: () -> Unit,
 ) {
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
+    val highlightColor = MaterialTheme.colorScheme.primary
+    val nameText = remember(store.name, highlightQuery, highlightColor) {
+        buildHighlightedText(store.name, highlightQuery, highlightColor)
+    }
+    val addressRaw = store.address.ifBlank { store.sigungu }
+    val addressText = remember(addressRaw, highlightQuery, highlightColor) {
+        buildHighlightedText(addressRaw, highlightQuery, highlightColor)
+    }
 
     Row(
         modifier = Modifier
@@ -310,13 +351,13 @@ private fun SearchResultRow(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = store.name,
+                text = nameText,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = store.address.ifBlank { store.sigungu },
+                text = addressText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -337,6 +378,40 @@ private fun SearchResultRow(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+        }
+    }
+}
+
+internal fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightColor: Color,
+): AnnotatedString {
+    val keyword = query.trim()
+    if (keyword.isEmpty()) return AnnotatedString(text)
+
+    return buildAnnotatedString {
+        var cursor = 0
+        while (cursor < text.length) {
+            val matchIndex = text.indexOf(keyword, startIndex = cursor, ignoreCase = true)
+            if (matchIndex < 0) {
+                append(text.substring(cursor))
+                break
+            }
+            if (matchIndex > cursor) {
+                append(text.substring(cursor, matchIndex))
+            }
+            val endIndex = (matchIndex + keyword.length).coerceAtMost(text.length)
+            withStyle(
+                SpanStyle(
+                    color = highlightColor,
+                    fontWeight = FontWeight.Bold,
+                    background = highlightColor.copy(alpha = 0.14f),
+                ),
+            ) {
+                append(text.substring(matchIndex, endIndex))
+            }
+            cursor = endIndex
         }
     }
 }
