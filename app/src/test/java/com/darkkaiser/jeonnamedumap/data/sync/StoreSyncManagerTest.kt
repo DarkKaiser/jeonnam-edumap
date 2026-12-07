@@ -205,6 +205,7 @@ class StoreSyncManagerTest {
         val firstManifestReq = server.takeRequest()
         assertNull(firstManifestReq.getHeader("If-None-Match"))
         val dataReq = server.takeRequest()
+        assertEquals("no-cache", dataReq.getHeader("Cache-Control"))
         assertEquals("identity", dataReq.getHeader("Accept-Encoding"))
 
         // 2. 재동기화: If-None-Match 전송 -> 304 Not Modified 시 번들 다운로드 없이 UpToDate + lastSyncedAtMillis 갱신

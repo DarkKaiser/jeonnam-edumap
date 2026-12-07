@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -50,6 +51,62 @@ _DEFAULT_COLUMN_MAP: dict[str, int] = {
     "raw_category": 3,
     "address": 4,
 }
+_NAME_HEADER_KEYWORDS: tuple[str, ...] = ("상호", "가맹점", "업체", "매장")
+_ADDRESS_HEADER_KEYWORDS: tuple[str, ...] = ("주소", "소재지")
+_TOTAL_COUNT_RE = re.compile(r"(?:총|전체|검색결과)\s*[:：]?\s*([0-9,]+)\s*(?:건|개)")
+_TOTAL_PAGES_RE = re.compile(r"([0-9,]+)\s*/\s*([0-9,]+)\s*(?:페이지|page)", re.I)
+_BOARD_META_SELECTORS: tuple[str, ...] = (
+    ".board_info",
+    ".bbs_info",
+    ".board_top",
+    ".list_info",
+    ".total",
+    ".page_info",
+    ".pagination",
+    ".paging",
+    ".paginate",
+)
+
+
+def _extract_board_meta(soup: BeautifulSoup, list_co: int) -> tuple[Optional[int], Optional[int]]:
+    """게시판 메타·페이징 컨테이너를 우선 탐색해 총 건수/총 페이지를 추출하고, 없으면 전체 텍스트로 폴백한다."""
+    total_count: Optional[int] = None
+    total_pages: Optional[int] = None
+
+    meta_texts: list[str] = []
+    for selector in _BOARD_META_SELECTORS:
+        for el in soup.select(selector):
+            txt = el.get_text(" ", strip=True)
+            if txt:
+                meta_texts.append(txt)
+
+    for txt in meta_texts:
+        if total_count is None:
+            m = _TOTAL_COUNT_RE.search(txt)
+            if m:
+                total_count = int(m.group(1).replace(",", ""))
+        if total_pages is None:
+            m = _TOTAL_PAGES_RE.search(txt)
+            if m:
+                total_pages = int(m.group(2).replace(",", ""))
+        if total_count is not None and total_pages is not None:
+            break
+
+    if total_count is None or total_pages is None:
+        full_text = soup.get_text(" ", strip=True)
+        if total_count is None:
+            m = _TOTAL_COUNT_RE.search(full_text)
+            if m:
+                total_count = int(m.group(1).replace(",", ""))
+        if total_pages is None:
+            m = _TOTAL_PAGES_RE.search(full_text)
+            if m:
+                total_pages = int(m.group(2).replace(",", ""))
+
+    if total_pages is None and total_count is not None and list_co > 0:
+        total_pages = max(1, math.ceil(total_count / list_co))
+
+    return total_count, total_pages
 
 
 def _resolve_column_indices(table) -> dict[str, int]:
@@ -73,11 +130,11 @@ def _resolve_column_indices(table) -> dict[str, int]:
             col_map["seq"] = idx
         elif "region" not in col_map and any(k in text for k in ("지역", "시군", "시·군", "관할")):
             col_map["region"] = idx
-        elif "name" not in col_map and any(k in text for k in ("상호", "가맹점", "업체", "매장")):
+        elif "name" not in col_map and any(k in text for k in _NAME_HEADER_KEYWORDS):
             col_map["name"] = idx
         elif "raw_category" not in col_map and any(k in text for k in ("업종", "분류")):
             col_map["raw_category"] = idx
-        elif "address" not in col_map and any(k in text for k in ("주소", "소재지")):
+        elif "address" not in col_map and any(k in text for k in _ADDRESS_HEADER_KEYWORDS):
             col_map["address"] = idx
         elif "phone" not in col_map and any(k in text for k in ("전화", "연락처")):
             col_map["phone"] = idx
@@ -149,28 +206,17 @@ def parse_jge_list_html(
                 continue
             category_options.append(CategoryOption(value=val, label=label))
 
-    # 2. 총 건수 / 총 페이지 추출
-    full_text = soup.get_text(" ", strip=True)
-    total_count: Optional[int] = None
-    count_match = re.search(
-        r"(?:총|전체|검색결과)\s*[:：]?\s*([0-9,]+)\s*(?:건|개)", full_text
-    )
-    if count_match:
-        total_count = int(count_match.group(1).replace(",", ""))
+    # 2. 총 건수 / 총 페이지 추출 (게시판 메타 컨테이너 우선, 없으면 전체 텍스트 폴백)
+    total_count, total_pages = _extract_board_meta(soup, list_co)
 
-    total_pages: Optional[int] = None
-    page_match = re.search(r"([0-9,]+)\s*/\s*([0-9,]+)\s*(?:페이지|page)", full_text, re.I)
-    if page_match:
-        total_pages = int(page_match.group(2).replace(",", ""))
-    elif total_count is not None and list_co > 0:
-        total_pages = max(1, math.ceil(total_count / list_co))
-
-    # 3. 5컬럼 사용처 테이블 탐색 (번호 / 지역 / 상호명 / 업종 / 주소)
+    # 3. 사용처 테이블 탐색 (_resolve_column_indices 와 동일한 키워드 집합으로 통일)
     target_table = None
     for table in soup.find_all("table"):
         headers = [th.get_text(" ", strip=True) for th in table.find_all("th")]
-        header_joined = " ".join(headers)
-        if "상호" in header_joined and "주소" in header_joined:
+        header_joined = re.sub(r"\s+", "", " ".join(headers)).lower()
+        if any(k in header_joined for k in _NAME_HEADER_KEYWORDS) and any(
+            k in header_joined for k in _ADDRESS_HEADER_KEYWORDS
+        ):
             target_table = table
             break
 
@@ -281,6 +327,7 @@ class JgeFetcher:
         timeout_seconds: float = 20.0,
         max_retries: int = 3,
         session: Optional[requests.Session] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         self.url = url
         self.mi = mi
@@ -290,11 +337,26 @@ class JgeFetcher:
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(1, max_retries)
         self.session = session or requests.Session()
+        self.stop_event = stop_event
         self.session.headers.setdefault("User-Agent", DEFAULT_USER_AGENT)
         self.session.headers.setdefault(
             "Referer", f"{self.url}?mi={self.mi}&bbsId={self.bbs_id}"
         )
         self.last_source_total_count: Optional[int] = None
+
+    def _check_cancelled(self) -> None:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InterruptedError("서버 종료 요청으로 jge.go.kr 수집이 중단되었습니다.")
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        if seconds <= 0:
+            self._check_cancelled()
+            return
+        if self.stop_event is not None:
+            if self.stop_event.wait(timeout=seconds):
+                raise InterruptedError("서버 종료 요청으로 jge.go.kr 수집이 중단되었습니다.")
+            return
+        time.sleep(seconds)
 
     def close(self) -> None:
         self.session.close()
@@ -324,6 +386,7 @@ class JgeFetcher:
         }
         last_exc: Optional[Exception] = None
         for attempt in range(1, self.max_retries + 1):
+            self._check_cancelled()
             try:
                 response = self.session.post(
                     self.url,
@@ -373,7 +436,7 @@ class JgeFetcher:
                         search_cate1 or "ALL",
                         backoff,
                     )
-                    time.sleep(backoff)
+                    self._sleep_interruptible(backoff)
             except requests.RequestException as exc:
                 last_exc = exc
                 if attempt < self.max_retries:
@@ -387,7 +450,7 @@ class JgeFetcher:
                         exc,
                         backoff,
                     )
-                    time.sleep(backoff)
+                    self._sleep_interruptible(backoff)
 
         raise JgeFetchError(
             f"jge.go.kr 페이지 수집 실패 (page={curr_page}, cate={search_cate1 or 'ALL'}): {last_exc}"
@@ -404,6 +467,7 @@ class JgeFetcher:
         total_pages: Optional[int] = None
 
         while True:
+            self._check_cancelled()
             if max_pages is not None and curr_page > max_pages:
                 break
 
@@ -434,7 +498,7 @@ class JgeFetcher:
 
             curr_page += 1
             if self.delay_seconds > 0:
-                time.sleep(self.delay_seconds)
+                self._sleep_interruptible(self.delay_seconds)
 
         return collected
 
@@ -462,6 +526,7 @@ class JgeFetcher:
             total_pages: Optional[int] = None
             cat_count = 0
             while True:
+                self._check_cancelled()
                 if max_pages_per_category is not None and curr_page > max_pages_per_category:
                     break
                 parsed = self.fetch_page(
@@ -486,7 +551,7 @@ class JgeFetcher:
                     break
                 curr_page += 1
                 if self.delay_seconds > 0:
-                    time.sleep(self.delay_seconds)
+                    self._sleep_interruptible(self.delay_seconds)
             logger.info("공식 카테고리 수집 완료: %s (+%d건, 누적=%d건)", opt.label, cat_count, len(records_by_key))
 
         # 만약 전체 수집 건수 대비 누락(미분류 등)이 있다면 전체 목록에서 누락분 보완

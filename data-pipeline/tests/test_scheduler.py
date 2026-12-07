@@ -16,7 +16,7 @@ from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import DomStructureError, JgeFetcher, JgeFetchError, RawStoreRecord
 from pipeline.normalizer import NormalizedStore
 from pipeline.notifier import BaseNotifier
-from pipeline.scheduler import BackgroundSyncScheduler, SyncState, execute_sync
+from pipeline.scheduler import BackgroundSyncScheduler, SyncRunOutcome, SyncState, execute_sync
 
 
 class SpyNotifier(BaseNotifier):
@@ -756,3 +756,59 @@ def test_sync_state_recovers_on_cli_no_change_and_zero_geocoded_guard(tmp_path: 
     with pytest.raises(GeocoderError, match="좌표 변환 성공이 0건"):
         execute_sync(bulk_fetcher, bulk_geocoder, public_dir)
     assert not (public_dir / "manifest.json").exists()
+
+
+def test_s1_s4_sync_state_cli_last_sync_at_and_scheduler_stop_event_propagation(tmp_path: Path):
+    """S-1(success 상태에서 외부 CLI 갱신 시 lastSyncAt 동기화) 및 S-4(stop_event 전달) 검증."""
+    import os
+    import threading
+    from pipeline.builder import build_atomic_bundle
+
+    public_dir = tmp_path / "public"
+    s1 = NormalizedStore("id1", 1, "여수서점", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1", latitude=34.7604, longitude=127.6622)
+    t1 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    t2 = datetime(2026, 12, 2, 12, 30, 0, tzinfo=KST)
+
+    art1 = build_atomic_bundle([s1], public_dir, now=t1)
+    state = SyncState(public_dir)
+    state.mark_succeeded(art1.manifest)
+    state._last_sync_at = t1.isoformat(timespec="seconds")
+
+    # 외부 CLI가 t2 시각으로 새 번들을 배포 (mtime_ns 강제 증가)
+    art2 = build_atomic_bundle([s1], public_dir, now=t2)
+    manifest_path = public_dir / "manifest.json"
+    st = manifest_path.stat()
+    os.utime(manifest_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+    snap = state.snapshot()
+    assert snap["datasetVersion"] == art2.manifest["version"]
+    assert snap["lastSyncAt"] == t2.isoformat(timespec="seconds")
+
+    # S-4: BackgroundSyncScheduler._invoke_sync_fn이 stop_event 파라미터를 전달
+    received_stop_event: list[threading.Event] = []
+
+    def _sync_with_stop(trigger_source: str = "scheduler", stop_event: threading.Event | None = None):
+        assert stop_event is not None
+        received_stop_event.append(stop_event)
+        return SyncRunOutcome(
+            mode="full",
+            changed=False,
+            added_count=0,
+            total_count=1,
+            geocoded_count=1,
+            ungeocoded_count=0,
+            version=art2.manifest["version"],
+            elapsed_seconds=0.1,
+            geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+        )
+
+    sched = BackgroundSyncScheduler(
+        sync_fn=_sync_with_stop,
+        state=state,
+        public_dir=public_dir,
+    )
+    assert sched.trigger_once() is not None
+    assert len(received_stop_event) == 1
+    assert received_stop_event[0] is sched.stop_event
+    sched.stop(timeout=1.0)
+    assert sched.stop_event.is_set()

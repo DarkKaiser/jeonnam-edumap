@@ -153,6 +153,7 @@ class StoreSyncManager(
 
             val dataReq = Request.Builder()
                 .url(dataHttpUrl)
+                .header("Cache-Control", "no-cache")
                 .header("Accept-Encoding", "identity")
                 .build()
 

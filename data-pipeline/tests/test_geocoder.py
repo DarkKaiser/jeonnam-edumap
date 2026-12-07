@@ -888,3 +888,196 @@ def test_strict_eupmyeondong_blocks_generic_name_wrong_dong_and_extended_road_bu
     assert extract_building_keyword("전남광주통합특별시 무안군 삼향읍 남악중흥S클래스 101호", "무안군") == "무안군 삼향읍 남악중흥S클래스"
     assert extract_building_keyword("전남광주통합특별시 순천시 연향동 푸르지오 2차 상가", "순천시") == "순천시 연향동 푸르지오 2차"
     assert extract_building_keyword("전남광주통합특별시 여수시 학동 드림타워 3층", "여수시") == "여수시 학동 드림타워"
+
+
+def test_h2_g1_g2_g5_region_center_reject_paren_building_embedded_lot_and_external_typos(
+    tmp_path: Path,
+):
+    """H-2(카카오 REGION 중심점 차단), G-1(괄호 건물명 추출), G-2(병기 지번 동·리 중복 방지),
+    G-5(외부 address_typos.json 오버라이드 로드) 검증."""
+
+    # H-2: address_type='REGION' 및 본번 빈 문자열 응답을 거부하고 정확한 ROAD_ADDR만 채택
+    class RegionAndRoadResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {
+                "documents": [
+                    {
+                        "x": "127.6600",
+                        "y": "34.7600",
+                        "address_type": "REGION",
+                        "address_name": "전남 여수시 학동",
+                        "address": {"region_2depth_name": "여수시", "main_address_no": ""},
+                        "road_address": None,
+                    },
+                    {
+                        "x": "127.6622",
+                        "y": "34.7568",
+                        "address_type": "ROAD_ADDR",
+                        "address_name": "전남 여수시 망마로 61",
+                        "road_address": {"region_2depth_name": "여수시", "main_building_no": "61"},
+                    },
+                ]
+            }
+
+    class RegionOnlyResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {
+                "documents": [
+                    {
+                        "x": "127.6600",
+                        "y": "34.7600",
+                        "address_type": "REGION",
+                        "address_name": "전남 여수시 학동",
+                        "address": {"region_2depth_name": "여수시", "main_address_no": ""},
+                        "road_address": None,
+                    }
+                ]
+            }
+
+    class FakeSess:
+        def __init__(self, resp) -> None:
+            self.resp = resp
+
+        def get(self, *args, **kwargs):
+            return self.resp
+
+    kakao_mixed = KakaoGeocoderClient("key", session=FakeSess(RegionAndRoadResp()), max_retries=0)  # type: ignore[arg-type]
+    assert kakao_mixed.geocode_address("전라남도 여수시 망마로 61", expected_sigungu="여수시") == pytest.approx(
+        (34.7568, 127.6622)
+    )
+    kakao_region_only = KakaoGeocoderClient("key", session=FakeSess(RegionOnlyResp()), max_retries=0)  # type: ignore[arg-type]
+    assert kakao_region_only.geocode_address("전라남도 여수시 학동 없는길", expected_sigungu="여수시") is None
+
+    # G-1: 본문에 건물명이 없어도 괄호 내부 건물명을 추출
+    assert (
+        extract_building_keyword(
+            "전남광주통합특별시 여수시 시청로 10 (학동, 부영3차아파트상가)", "여수시"
+        )
+        == "여수시 부영3차아파트상가"
+    )
+
+    # G-2: 도로명 앞과 뒤에 동·리가 모두 있어도 stage3_embedded_lot에 동·리가 중복되지 않아야 함
+    q_dup = dict(
+        build_fallback_address_queries(
+            "전남광주통합특별시 순천시 해룡면 신대리 매안로 10 신대리 123-4", "순천시"
+        )
+    )
+    assert q_dup["stage3_embedded_lot"] == "순천시 해룡면 신대리 123-4"
+
+    # G-5: 외부 address_typos.json 자동 로드 및 오타 보정 적용
+    typos_file = tmp_path / "address_typos.json"
+    typos_file.write_text(
+        json.dumps({"여수시 망마오": "여수시 망마로"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    class SpyTypoClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def geocode_address(self, query: str, expected_sigungu: Optional[str] = None):
+            self.queries.append(query)
+            if query == "여수시 망마로 61":
+                return (34.7568, 127.6622)
+            return None
+
+    spy = SpyTypoClient()
+    typo_store = NormalizedStore(
+        "typo1", 1, "오타테스트", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 망마오 61 1층"
+    )
+    res, _ = StoreGeocoder(
+        client=spy,
+        cache=GeocodeCache(tmp_path / "geocode_cache.db"),
+        request_delay_seconds=0.0,
+    ).geocode_store(typo_store)
+    assert res.latitude == pytest.approx(34.7568)
+    assert "여수시 망마로 61" in spy.queries
+
+
+def test_g4_sqlite_cache_migration_incremental_save_prune_and_s4_stop_event(tmp_path: Path):
+    """G-4(SQLite WAL 캐시·구 JSON 자동 마이그레이션·증분 저장·GC) 및 S-4(stop_event 즉시 중단·부분 캐시 보존) 검증."""
+    import threading
+    from datetime import datetime, timedelta
+    from pipeline.geocoder import _KST
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    legacy_json = cache_dir / "geocode_cache.json"
+    old_ts = (datetime.now(_KST) - timedelta(days=200)).isoformat(timespec="seconds")
+    recent_ts = (datetime.now(_KST) - timedelta(days=5)).isoformat(timespec="seconds")
+    legacy_json.write_text(
+        json.dumps(
+            {
+                "여수시|전남광주통합특별시 여수시 망마로 61|기존매장": {
+                    "lat": 34.7568,
+                    "lng": 127.6622,
+                    "matched_query": "여수시 망마로 61",
+                    "stage": "stage3_core_road",
+                    "updated_at": recent_ts,
+                },
+                "여수시|전남광주통합특별시 여수시 옛길 1|오래된매장": {
+                    "lat": 34.7500,
+                    "lng": 127.6500,
+                    "matched_query": "여수시 옛길 1",
+                    "stage": "stage3_core_road",
+                    "updated_at": old_ts,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. SQLite 캐시 최초 로드 시 구 geocode_cache.json 자동 마이그레이션 + .migrated.* 백업
+    db_path = cache_dir / "geocode_cache.db"
+    sq_cache = GeocodeCache(db_path, gc_max_age_days=180)
+    assert not legacy_json.exists()
+    assert list(cache_dir.glob("geocode_cache.json.migrated.*"))
+    migrated = sq_cache.get("여수시|전남광주통합특별시 여수시 망마로 61|기존매장")
+    assert migrated is not None
+    assert migrated.latitude == pytest.approx(34.7568)
+
+    # 2. prune_stale 삭제 + save() 반영 후 재로드 시 삭제 유지 확인
+    removed = sq_cache.prune_stale(active_keys={"여수시|전남광주통합특별시 여수시 망마로 61|기존매장"})
+    assert removed == 1
+    sq_cache.save()
+    reloaded = GeocodeCache(db_path, gc_max_age_days=180)
+    assert reloaded.get("여수시|전남광주통합특별시 여수시 옛길 1|오래된매장") is None
+    assert reloaded.get("여수시|전남광주통합특별시 여수시 망마로 61|기존매장") is not None
+
+    # 3. S-4: 1번째 매장 처리 후 stop_event 세트 -> InterruptedError 발생 및 1번째 매장 캐시 안전 저장
+    stop_evt = threading.Event()
+
+    class CancelAfterFirstClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def geocode_address(self, query: str, expected_sigungu: Optional[str] = None):
+            self.calls += 1
+            stop_evt.set()
+            return (34.8118, 126.3922)
+
+    cancel_stores = [
+        NormalizedStore("c1", 1, "첫매장", "EDUCATION", "서점", "목포시", "전남광주통합특별시 목포시 원산로 1"),
+        NormalizedStore("c2", 2, "둘째매장", "EDUCATION", "서점", "목포시", "전남광주통합특별시 목포시 원산로 2"),
+    ]
+    cancel_client = CancelAfterFirstClient()
+    with pytest.raises(InterruptedError):
+        StoreGeocoder(
+            client=cancel_client,
+            cache=reloaded,
+            request_delay_seconds=0.0,
+            stop_event=stop_evt,
+        ).geocode_all(cancel_stores)
+
+    assert cancel_client.calls == 1
+    # 중단 직전 성공한 첫매장은 finally save()를 통해 SQLite에 영속 보관되어야 함
+    after_cancel = GeocodeCache(db_path)
+    assert after_cancel.get("목포시|전남광주통합특별시 목포시 원산로 1|첫매장") is not None
+    assert after_cancel.get("목포시|전남광주통합특별시 목포시 원산로 2|둘째매장") is None

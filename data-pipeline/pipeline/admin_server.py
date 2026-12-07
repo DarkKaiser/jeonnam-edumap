@@ -11,7 +11,6 @@ import threading
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -119,9 +118,9 @@ class AdminHTTPServer(ThreadingHTTPServer):
             return self._active_workers * 2 >= self.max_workers
 
     def _send_busy_503_and_close(self, request) -> None:
-        """요청 버퍼를 짧게 비운 뒤 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
+        """S-2: 메인 accept 루프 지연을 최소화(최대 20ms)하며 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
         try:
-            request.settimeout(0.2)
+            request.settimeout(0.02)
             try:
                 request.recv(4096)
             except OSError:
@@ -129,10 +128,6 @@ class AdminHTTPServer(ThreadingHTTPServer):
             request.sendall(_ADMIN_BUSY_503_RESPONSE)
             try:
                 request.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            try:
-                request.recv(4096)
             except OSError:
                 pass
         except OSError:
@@ -215,16 +210,21 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
 
     def _extract_session_token(self) -> Optional[str]:
+        """H-3: 동일 호스트 다른 포트의 비표준 쿠키가 섞여 있어도 세션 쿠키만 독립·안전하게 추출한다."""
         raw_cookie = self.headers.get("Cookie")
         if not raw_cookie:
             return None
-        cookie = SimpleCookie()
-        try:
-            cookie.load(raw_cookie)
-        except Exception:
-            return None
-        morsel = cookie.get(SESSION_COOKIE_NAME)
-        return morsel.value if morsel else None
+        for part in raw_cookie.split(";"):
+            item = part.strip()
+            if not item or "=" not in item:
+                continue
+            key, val = item.split("=", 1)
+            if key.strip() == SESSION_COOKIE_NAME:
+                cleaned = val.strip()
+                if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+                    cleaned = cleaned[1:-1]
+                return cleaned or None
+        return None
 
     def _current_session(self) -> Optional[AdminSession]:
         return self.server.authenticator.sessions.get_session(
@@ -293,6 +293,23 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self._send_common_security_headers()
         self.end_headers()
+
+    def _drain_optional_post_body(self) -> None:
+        """S-3: 바디를 사용하지 않는 POST 엔드포인트에서 선택 바디를 소비해 HTTP/1.1 Keep-Alive 오염을 방지한다."""
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self.close_connection = True
+            return
+        if length <= 0:
+            return
+        if length > MAX_REQUEST_BODY_BYTES:
+            self.close_connection = True
+            return
+        self.rfile.read(length)
 
     def _read_json_body(self) -> Optional[dict]:
         try:
@@ -439,6 +456,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if method == "POST" and path == "/api/auth/logout":
+                self._drain_optional_post_body()
                 self.server.authenticator.sessions.revoke_session(session.token)
                 expired_cookie = self._build_session_cookie_header("", max_age=0)
                 self._send_json(
@@ -556,6 +574,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if method == "POST" and path == "/api/sync/trigger":
+                self._drain_optional_post_body()
                 self._handle_trigger_sync(session)
                 return
 
@@ -644,17 +663,44 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         )
         sync_last_time = sync_snap.get("lastSyncAt") or ""
 
-        local_running = bool(
+        in_process_running = bool(
             sync_snap["syncInProgress"]
-            or latest_run_status == "running"
             or (self.server.scheduler is not None and self.server.scheduler.is_running_locally())
         )
         sync_lock_held = (
-            not local_running
+            not in_process_running
             and self.server.sync_lock_path is not None
             and SyncProcessLock.is_locked(self.server.sync_lock_path)
         )
-        effective_in_progress = local_running or sync_lock_held
+
+        # H-1: 외부 CLI 비정상 종료 등으로 프로세스 락이 해제됐는데 DB에 running 회차가 고아 상태로 남은 경우 자동 복구
+        if (
+            latest_run_status == "running"
+            and not in_process_running
+            and not sync_lock_held
+            and self.server.sync_lock_path is not None
+        ):
+            reclaimed = self.server.history_store.mark_interrupted_runs(
+                min_age_seconds=10.0,
+                reason="외부 수집 프로세스가 비정상 종료되어 중단 상태로 자동 정리되었습니다.",
+            )
+            if reclaimed > 0:
+                logger.warning(
+                    "[admin] 고아 running 수집 회차 %d건을 자동 중단 정리했습니다.",
+                    reclaimed,
+                )
+                hist_stats = self.server.history_store.get_overview_stats()
+                latest_run = hist_stats.get("latestRun")
+                latest_run_status = latest_run.get("status") if latest_run else None
+                latest_run_time = (
+                    (latest_run.get("finishedAt") or latest_run.get("startedAt") or "")
+                    if latest_run
+                    else ""
+                )
+
+        effective_in_progress = bool(
+            in_process_running or sync_lock_held or latest_run_status == "running"
+        )
         sync_snap["syncInProgress"] = effective_in_progress
 
         latest_run_dt = BackgroundSyncScheduler._parse_kst_datetime(latest_run_time)
@@ -945,6 +991,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(file_size))
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self._send_common_security_headers()
                 self.send_header(
                     "Content-Disposition",

@@ -258,3 +258,35 @@ def test_outside_metro_and_ambiguous_region_correction_cp949_csv_and_category_pr
     bad_json.write_text('{"invalid": true}', encoding="utf-8")
     with pytest.raises(ValueError, match="stores"):
         load_records_from_file(bad_json)
+
+
+def test_c4_c5_guitar_category_disambiguation_and_outside_metro_abbreviations():
+    """C-4('기타판매' 오분류 방지) 및 C-5(관외 시·도 약칭·광주 5개 구 보호) 검증."""
+    from pipeline.categories import resolve_category_code
+    from pipeline.normalizer import normalize_address_with_sigungu
+
+    # C-4: '기타(Etc) 판매업'이 악기구입으로 오분류되지 않고, '통기타'/'일렉기타'는 정상 분류
+    assert resolve_category_code(raw_category="기타판매업") == "OTHER"
+    assert resolve_category_code(raw_category="통기타 전문점") == "MUSICAL_INSTRUMENT"
+    assert resolve_category_code(raw_category="일렉기타 판매") == "MUSICAL_INSTRUMENT"
+
+    # C-5: 타 시·도 약칭 및 광주광역시 5개 구 약칭이 원본 region 오기입에도 '전남 외'로 보호
+    outside_cases = [
+        ("담양", "광주 북구 첨단과기로 235"),
+        ("나주", "광주 광산구 상무대로 100"),
+        ("여수", "경기 용인시 기흥구 중부대로 10"),
+        ("순천", "충남 천안시 서북구 번영로 10"),
+        ("목포", "부산 해운대구 해운대로 10"),
+        ("광양", "전북 전주시 완산구 기린대로 10"),
+    ]
+    for wrong_region, raw_addr in outside_cases:
+        assert normalize_sigungu(wrong_region, raw_addr) == "전남 외"
+        norm_addr, norm_sg = normalize_address_with_sigungu(raw_addr, "여수시")
+        assert norm_sg == "전남 외"
+        assert norm_addr == raw_addr
+
+    # 전남 시·군 앞 오타 접두사 '광주 여수시 ...'는 기존대로 전남으로 정상 정규화
+    assert (
+        normalize_address("광주 여수시 망마로 61", "여수시")
+        == "전남광주통합특별시 여수시 망마로 61"
+    )

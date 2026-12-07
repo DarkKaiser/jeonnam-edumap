@@ -230,6 +230,12 @@ class SyncState:
                         self._last_sync_at = manifest_generated_at
                         self._last_sync_status = "ready"
                         self._last_error = None
+                else:
+                    # S-1: 이미 success/ready 상태여도 외부 CLI가 번들을 최신 갱신했다면 lastSyncAt 동기화
+                    manifest_dt = BackgroundSyncScheduler._parse_kst_datetime(manifest_generated_at)
+                    last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
+                    if manifest_dt is not None and (last_dt is None or manifest_dt > last_dt):
+                        self._last_sync_at = manifest_generated_at
 
         # 외부 CLI가 no_change로 정상 완료해 manifest.json mtime이 안 바뀐 경우에도 failed 상태를 자동 복구
         if not initial and self._last_sync_status == "failed" and self._history_store is not None:
@@ -792,11 +798,19 @@ class BackgroundSyncScheduler:
             self._reschedule_requested = False
             return "rescheduled"
 
+    @property
+    def stop_event(self) -> threading.Event:
+        """종료 요청(SIGTERM 등) 시 진행 중인 수집·지오코딩에 전달할 취소 이벤트."""
+        return self._stop_event
+
     def _invoke_sync_fn(self, trigger_source: str) -> SyncRunOutcome:
         sig = inspect.signature(self.sync_fn)
+        kwargs: dict[str, object] = {}
         if "trigger_source" in sig.parameters:
-            return self.sync_fn(trigger_source=trigger_source)  # type: ignore[call-arg]
-        return self.sync_fn()
+            kwargs["trigger_source"] = trigger_source
+        if "stop_event" in sig.parameters:
+            kwargs["stop_event"] = self._stop_event
+        return self.sync_fn(**kwargs)  # type: ignore[call-arg]
 
     def _run_with_lock_held(self, trigger_source: str) -> SyncDispatchResult:
         try:

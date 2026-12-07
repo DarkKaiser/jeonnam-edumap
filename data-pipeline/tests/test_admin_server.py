@@ -458,3 +458,89 @@ def test_a03_cli_lock_detection_and_a06_csp_static_js_and_405(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_h1_h3_s3_stale_running_auto_recover_dirty_cookie_and_keepalive_headers(tmp_path: Path):
+    """H-1(외부 CLI 비정상 종료 고아 running 자동 복구), H-3(타 서비스 비표준 쿠키 공존 시 정상 인증),
+    S-3(로그 다운로드 Connection: close 및 POST 바디 드레인) 검증."""
+    from datetime import datetime, timedelta
+    from pipeline.admin_auth import SESSION_COOKIE_NAME
+    from pipeline.builder import KST
+
+    public_dir = tmp_path / "public"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "jeonnam-edumap-server.log").write_text("2026-12-07 10:00:00 [INFO] test\n", encoding="utf-8")
+    lock_path = tmp_path / ".sync.lock"
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    # 30초 전 외부 CLI가 시작 후 비정상 종료(락 미점유)한 고아 running 회차 시뮬레이션
+    stale_run_id = history.start_run(
+        mode="full",
+        trigger_source="cli",
+        started_at=datetime.now(KST) - timedelta(seconds=30),
+    )
+
+    sync_state = SyncState(public_dir, history_store=history)
+    authenticator = AdminAuthenticator(AdminAuthConfig(username="admin", password="pw"))
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=sync_state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=authenticator,
+        log_dir=log_dir,
+        sync_lock_path=lock_path,
+        max_workers=2,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        r_login = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "pw"}, timeout=5)
+        assert r_login.status_code == 200
+        csrf = r_login.json()["csrfToken"]
+        session_token = http.cookies.get(SESSION_COOKIE_NAME)
+        assert session_token
+
+        # H-3: SimpleCookie.load()가 실패하는 비표준 타 서비스 쿠키가 함께 전달돼도 정상 인증
+        dirty_cookie = f'weird[key]=a b; broken/cookie=1; {SESSION_COOKIE_NAME}={session_token}; trailing=ok'
+        r_me = requests.get(
+            f"{base}/api/auth/me",
+            headers={"Cookie": dirty_cookie},
+            timeout=5,
+            proxies={"http": None, "https": None},
+        )
+        assert r_me.status_code == 200
+        assert r_me.json()["authenticated"] is True
+
+        # H-1: 락이 해제된 고아 running 회차는 /api/overview 조회 시 자동 failed 복구되어 영구 고착 해제
+        ov = http.get(f"{base}/api/overview", timeout=5).json()
+        assert ov["sync"]["syncInProgress"] is False
+        assert ov["serverStatus"] == "error"
+        reclaimed_run = history.get_run(stale_run_id)
+        assert reclaimed_run is not None
+        assert reclaimed_run["status"] == "failed"
+
+        # S-3(1): 워커 점유율 50% 이상(max_workers=2 -> 1개만 활성여도 close_connection=True) 시 로그 다운로드에 Connection: close 포함
+        r_dl = http.get(f"{base}/api/logs/download?file=jeonnam-edumap-server.log", timeout=5)
+        assert r_dl.status_code == 200
+        assert r_dl.headers.get("Connection", "").lower() == "close"
+
+        # S-3(2): 바디를 동반한 POST /api/auth/logout도 안전하게 바디 소비 후 200 응답
+        r_logout = http.post(
+            f"{base}/api/auth/logout",
+            headers={"X-CSRF-Token": csrf},
+            json={"reason": "manual"},
+            timeout=5,
+        )
+        assert r_logout.status_code == 200
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

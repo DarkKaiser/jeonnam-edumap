@@ -21,6 +21,7 @@ from pipeline.admin_auth import AdminAuthenticator, load_admin_auth_config_from_
 from pipeline.admin_server import AdminHTTPServer
 from pipeline.builder import DATA_FILE_NAME, MANIFEST_FILE_NAME
 from pipeline.geocoder import (
+    DEFAULT_GEOCODE_CACHE_DB_NAME,
     BaseGeocoderClient,
     GeocodeCache,
     KakaoGeocoderClient,
@@ -95,9 +96,9 @@ class EduMapHTTPServer(ThreadingHTTPServer):
             return self._active_workers * 2 >= self.max_workers
 
     def _send_busy_503_and_close(self, request) -> None:
-        """요청 버퍼를 짧게 비운 뒤 503 응답과 SHUT_WR을 전송해 조기 close로 인한 TCP RST를 방지한다."""
+        """S-2: 메인 accept 루프 지연을 최소화(최대 20ms)하며 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
         try:
-            request.settimeout(0.2)
+            request.settimeout(0.02)
             try:
                 request.recv(4096)
             except OSError:
@@ -105,10 +106,6 @@ class EduMapHTTPServer(ThreadingHTTPServer):
             request.sendall(_BUSY_503_RESPONSE)
             try:
                 request.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            try:
-                request.recv(4096)
             except OSError:
                 pass
         except OSError:
@@ -503,10 +500,13 @@ def main() -> None:
         "buildNumber": os.getenv("BUILD_NUMBER", "local"),
     }
 
-    def _run_sync(trigger_source: str = "scheduler"):
-        fetcher = JgeFetcher(delay_seconds=fetch_delay)
+    def _run_sync(
+        trigger_source: str = "scheduler",
+        stop_event: Optional[threading.Event] = None,
+    ):
+        fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
         geo_client = build_geocoder_client_from_env()
-        cache = GeocodeCache(cache_dir / "geocode_cache.json")
+        cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
         geocoder = StoreGeocoder(
             client=geo_client,
             cache=cache,
@@ -514,6 +514,7 @@ def main() -> None:
             checkpoint_every=checkpoint_every,
             retry_failed_cache=True,
             failed_cache_retry_days=failed_retry_days,
+            stop_event=stop_event,
         )
         try:
             return execute_sync(

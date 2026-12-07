@@ -8,7 +8,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
@@ -195,7 +195,7 @@ class HistoryStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA journal_size_limit=67108864")
         return conn
 
     @contextmanager
@@ -217,7 +217,6 @@ class HistoryStore:
             conn = self._connect()
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA journal_size_limit=67108864")
                 with conn:
                     conn.executescript(SCHEMA_SQL)
                     # 기존 DB 무중단 마이그레이션: sync_runs 실패 참조/정리 컬럼 보강
@@ -400,23 +399,70 @@ class HistoryStore:
                 (self.max_history_runs,),
             )
 
-    def mark_interrupted_runs(self, now: Optional[datetime] = None) -> int:
-        """비정상 종료로 running 상태에 남은 이전 회차를 failed로 정리한다."""
-        ts = _now_kst_iso(now)
+    def mark_interrupted_runs(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        min_age_seconds: Optional[float] = None,
+        reason: Optional[str] = None,
+    ) -> int:
+        """비정상 종료로 running 상태에 남은 이전 회차를 failed로 정리한다.
+
+        min_age_seconds가 지정되면 시작 후 해당 초 이상 경과한 고아 running 회차만 선별 정리한다.
+        """
+        current_dt = (now or datetime.now(KST)).astimezone(KST)
+        ts = _now_kst_iso(current_dt)
+        error_msg = reason or "서버 재시작으로 이전 수집 작업이 중단되었습니다."
         with self._write_lock:
             conn = self._connect(autocommit=True)
             try:
                 with self._write_transaction(conn):
+                    if min_age_seconds is None:
+                        cur = conn.execute(
+                            """
+                            UPDATE sync_runs
+                               SET status = 'failed',
+                                   finished_at = ?,
+                                   error_type = 'InterruptedError',
+                                   error_message = ?
+                             WHERE status = 'running'
+                            """,
+                            (ts, error_msg),
+                        )
+                        return cur.rowcount
+
+                    cutoff = current_dt - timedelta(seconds=max(0.0, float(min_age_seconds)))
+                    rows = conn.execute(
+                        "SELECT id, started_at FROM sync_runs WHERE status = 'running'"
+                    ).fetchall()
+                    stale_ids: list[int] = []
+                    for row in rows:
+                        raw_started = row["started_at"]
+                        try:
+                            started_dt = datetime.fromisoformat(str(raw_started))
+                            if started_dt.tzinfo is None:
+                                started_dt = started_dt.replace(tzinfo=KST)
+                            started_dt = started_dt.astimezone(KST)
+                        except (TypeError, ValueError):
+                            stale_ids.append(int(row["id"]))
+                            continue
+                        if started_dt <= cutoff:
+                            stale_ids.append(int(row["id"]))
+
+                    if not stale_ids:
+                        return 0
+                    placeholders = ",".join("?" for _ in stale_ids)
                     cur = conn.execute(
-                        """
+                        f"""
                         UPDATE sync_runs
                            SET status = 'failed',
                                finished_at = ?,
                                error_type = 'InterruptedError',
-                               error_message = '서버 재시작으로 이전 수집 작업이 중단되었습니다.'
+                               error_message = ?
                          WHERE status = 'running'
+                           AND id IN ({placeholders})
                         """,
-                        (ts,),
+                        [ts, error_msg, *stale_ids],
                     )
                     return cur.rowcount
             finally:
@@ -619,8 +665,7 @@ class HistoryStore:
                                 or prev["longitude"] != store.longitude
                             )
                             is_updated = (not is_added) and (
-                                store.id in updated_ids
-                                or (store.id in added_ids and is_content_changed)
+                                store.id in updated_ids or is_content_changed
                             )
                             is_geo_meta_changed = prev is not None and (
                                 prev["geocode_status"] != geo_status

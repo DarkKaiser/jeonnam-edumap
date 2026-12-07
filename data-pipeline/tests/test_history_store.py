@@ -900,3 +900,76 @@ def test_history_store_failure_ref_transfer_direction_and_bundle_loss_no_dup_add
     assert r5_changes is not None
     assert r5_changes["changeCounts"] == {"added": 0, "updated": 0, "removed": 0}
     assert r5_changes["run"]["addedCount"] == 0
+
+
+def test_d1_d2_h1_journal_limit_content_change_and_stale_running_reclaim(tmp_path: Path):
+    """D-1(커넥션별 journal_size_limit 적용), D-2(is_content_changed 단독 갱신),
+    H-1(min_age_seconds 기반 고아 running 회차 선별 정리) 검증."""
+    db_path = tmp_path / "history" / "d1_d2_h1.db"
+    store = HistoryStore(db_path)
+
+    # D-1: _connect() 반환 커넥션에 journal_size_limit=67108864 가 적용되어야 함
+    conn = store._connect()
+    try:
+        limit_val = conn.execute("PRAGMA journal_size_limit").fetchone()[0]
+        assert limit_val == 67108864
+    finally:
+        conn.close()
+
+    # D-2: updated_ids/added_ids에 포함되지 않아도 마스터와 내용이 다르면 자동 updated 반영
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    s1 = _store("s1", "여수서점", category="EDUCATION")
+    r1 = store.start_run(mode="initial", started_at=t0)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=1,
+        added_count=1,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(total=1, cache_hits=0, api_calls=1, succeeded=1, failed=0),
+        merged_stores=[s1],
+        added_ids={"s1"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+    s1_changed = _store("s1", "여수서점", category="ARTS_EXPERIENCE")
+    r2 = store.start_run(mode="full", started_at=t0 + timedelta(days=1))
+    store.complete_run(
+        r2,
+        changed=True,
+        version="v2",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+        merged_stores=[s1_changed],
+        added_ids=set(),
+        updated_ids=set(),  # 의도적으로 비워서 전달해도 DB 내용 변경 감지
+        removed_stores=[],
+        finished_at=t0 + timedelta(days=1, seconds=1),
+    )
+    detail = store.get_store_detail("s1")
+    assert detail is not None
+    assert detail["store"]["category"] == "ARTS_EXPERIENCE"
+    r2_changes = store.list_run_changes(r2)
+    assert r2_changes is not None
+    assert r2_changes["changeCounts"]["updated"] == 1
+
+    # H-1: min_age_seconds=10.0 지정 시 30초 전 고아 회차만 정리되고 방금 시작한 회차는 유지
+    now = t0 + timedelta(days=2)
+    old_run = store.start_run(mode="full", trigger_source="cli", started_at=now - timedelta(seconds=30))
+    fresh_run = store.start_run(mode="full", trigger_source="cli", started_at=now - timedelta(seconds=2))
+    reclaimed = store.mark_interrupted_runs(now=now, min_age_seconds=10.0)
+    assert reclaimed == 1
+    assert store.get_run(old_run)["status"] == "failed"  # type: ignore[index]
+    assert store.get_run(fresh_run)["status"] == "running"  # type: ignore[index]

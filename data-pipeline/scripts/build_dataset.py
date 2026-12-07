@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pipeline.builder import load_existing_stores, write_seed_json
 from pipeline.geocoder import (
+    DEFAULT_GEOCODE_CACHE_DB_NAME,
     BaseGeocoderClient,
     GeocodeCache,
     KakaoGeocoderClient,
@@ -172,8 +173,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cache",
         type=Path,
-        default=data_dir / "cache" / "geocode_cache.json",
-        help="지오코딩 영속 캐시 JSON 파일 경로",
+        default=data_dir / "cache" / DEFAULT_GEOCODE_CACHE_DB_NAME,
+        help="지오코딩 영속 캐시 파일 경로 (기본: geocode_cache.db SQLite, .json 지정 시 JSON 호환)",
     )
     parser.add_argument(
         "--output-dir",

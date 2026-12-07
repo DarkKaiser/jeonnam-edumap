@@ -8,11 +8,13 @@ import json
 import logging
 import os
 import re
+import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 import requests
 
@@ -133,6 +135,59 @@ _KNOWN_ADDRESS_TYPOS: tuple[tuple[str, str], ...] = (
 )
 _TONG_BAN_RE = re.compile(r"\s+\d+/\d+\b.*$")
 _URL_RE = re.compile(r"^https?://", re.I)
+DEFAULT_ADDRESS_TYPOS_FILENAME = "address_typos.json"
+DEFAULT_GEOCODE_CACHE_DB_NAME = "geocode_cache.db"
+LEGACY_GEOCODE_CACHE_JSON_NAME = "geocode_cache.json"
+_SQLITE_CACHE_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS geocode_cache (
+    cache_key TEXT PRIMARY KEY,
+    lat REAL,
+    lng REAL,
+    matched_query TEXT,
+    stage TEXT,
+    fail_reason_code TEXT,
+    fail_reason_detail TEXT,
+    attempted_queries TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_geocode_cache_updated_at ON geocode_cache(updated_at);
+"""
+
+
+def load_extra_address_typos(path: Optional[Path]) -> tuple[tuple[str, str], ...]:
+    """외부 JSON 파일(address_typos.json)에서 추가 실측 주소 오타 보정 규칙을 안전하게 로드한다.
+
+    지원 형식:
+    - {"오타 문자열": "보정 문자열", ...}
+    - [["오타 문자열", "보정 문자열"], ...]
+    """
+    if path is None or not path.is_file():
+        return ()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("외부 주소 오타 사전(%s) 로드 실패, 기본 사전만 사용합니다: %s", path, exc)
+        return ()
+
+    pairs: list[tuple[str, str]] = []
+    if isinstance(raw, dict):
+        for wrong, right in raw.items():
+            w = str(wrong).strip()
+            r = str(right).strip()
+            if w and r and w != r:
+                pairs.append((w, r))
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                w = str(item[0]).strip()
+                r = str(item[1]).strip()
+                if w and r and w != r:
+                    pairs.append((w, r))
+    else:
+        logger.warning("외부 주소 오타 사전(%s) 형식이 dict/list가 아니어 무시합니다.", path)
+        return ()
+
+    return tuple(pairs)
 
 
 class GeocoderError(RuntimeError):
@@ -217,41 +272,68 @@ def is_valid_coordinate(latitude: float, longitude: float, sigungu: str) -> bool
     )
 
 
-def _apply_known_address_typos(text: str) -> str:
+def _apply_known_address_typos(
+    text: str,
+    extra_typos: Iterable[tuple[str, str]] = (),
+) -> str:
     fixed = text
     for wrong, right in _KNOWN_ADDRESS_TYPOS:
         if wrong in fixed:
             fixed = fixed.replace(wrong, right)
+    for wrong, right in extra_typos:
+        if wrong and wrong in fixed:
+            fixed = fixed.replace(wrong, right)
     return fixed
 
 
-def extract_building_keyword(address: str, sigungu: str = "") -> Optional[str]:
-    """도로명/지번 검색 실패 시 주소에서 '시군 + (읍면동) + 아파트/건물명' 키워드를 추출한다."""
+def extract_building_keyword(
+    address: str,
+    sigungu: str = "",
+    *,
+    extra_typos: Iterable[tuple[str, str]] = (),
+) -> Optional[str]:
+    """도로명/지번 검색 실패 시 주소(본문 및 괄호 내부)에서 '시군 + (읍면동) + 아파트/건물명' 키워드를 추출한다."""
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
     if not cleaned:
         return None
     stripped = _PAREN_RE.sub(" ", cleaned)
     if stripped.startswith(OFFICIAL_METRO_PREFIX):
         stripped = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
-    stripped = _apply_known_address_typos(stripped)
+    stripped = _apply_known_address_typos(stripped, extra_typos=extra_typos)
 
     bldg_match = _BUILDING_NAME_RE.search(stripped)
-    if not bldg_match:
-        return None
-    bldg_name = re.sub(r"\s+", " ", bldg_match.group(1).strip())
+    if bldg_match:
+        bldg_name = re.sub(r"\s+", " ", bldg_match.group(1).strip())
+        # 건물명 앞부분이 '시군 읍면동' 바로 뒤면 읍면동까지 포함, 도로명이 끼어 있으면 '시군'만 접두
+        prefix_text = stripped[: bldg_match.start()].strip()
+        area_match = _SIGUNGU_EUPMYEONDONG_RE.match(prefix_text)
+        if area_match and area_match.end() == len(prefix_text):
+            area = area_match.group(1)
+        elif area_match:
+            area = area_match.group(1).split(" ", 1)[0]
+        elif sigungu and sigungu != "전남 외":
+            area = sigungu
+        else:
+            area = ""
+        return re.sub(r"\s+", " ", f"{area} {bldg_name}".strip())
 
-    # 건물명 앞부분이 '시군 읍면동' 바로 뒤면 읍면동까지 포함, 도로명이 끼어 있으면 '시군'만 접두
-    prefix_text = stripped[: bldg_match.start()].strip()
-    area_match = _SIGUNGU_EUPMYEONDONG_RE.match(prefix_text)
-    if area_match and area_match.end() == len(prefix_text):
-        area = area_match.group(1)
-    elif area_match:
-        area = area_match.group(1).split(" ", 1)[0]
-    elif sigungu and sigungu != "전남 외":
-        area = sigungu
-    else:
-        area = ""
-    return re.sub(r"\s+", " ", f"{area} {bldg_name}".strip())
+    # G-1: 본문에서 건물명을 못 찾은 경우 괄호 내부(예: '(학동, 부영3차아파트상가)')에서 보조 추출
+    for paren_raw in _PAREN_RE.findall(cleaned):
+        inner = _apply_known_address_typos(paren_raw[1:-1], extra_typos=extra_typos)
+        inner_match = _BUILDING_NAME_RE.search(inner)
+        if not inner_match:
+            continue
+        bldg_name = re.sub(r"\s+", " ", inner_match.group(1).strip())
+        area_match = _SIGUNGU_EUPMYEONDONG_RE.match(stripped)
+        if area_match:
+            area = area_match.group(1).split(" ", 1)[0]
+        elif sigungu and sigungu != "전남 외":
+            area = sigungu
+        else:
+            area = ""
+        return re.sub(r"\s+", " ", f"{area} {bldg_name}".strip())
+
+    return None
 
 
 def clean_store_name_for_keyword(name: str) -> str:
@@ -262,7 +344,12 @@ def clean_store_name_for_keyword(name: str) -> str:
     return re.sub(r"\s+", " ", cleaned)
 
 
-def extract_eupmyeondong(address: str, sigungu: str = "") -> Optional[str]:
+def extract_eupmyeondong(
+    address: str,
+    sigungu: str = "",
+    *,
+    extra_typos: Iterable[tuple[str, str]] = (),
+) -> Optional[str]:
     """주소에서 대표 읍·면·동·리 토큰을 추출한다(숫자 아파트 동 '101동' 등은 제외)."""
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
     if not cleaned:
@@ -270,7 +357,7 @@ def extract_eupmyeondong(address: str, sigungu: str = "") -> Optional[str]:
     body = cleaned
     if body.startswith(OFFICIAL_METRO_PREFIX):
         body = body[len(OFFICIAL_METRO_PREFIX) :].strip()
-    body = _apply_known_address_typos(body)
+    body = _apply_known_address_typos(body, extra_typos=extra_typos)
     if sigungu and sigungu != "전남 외" and body.startswith(sigungu):
         body = body[len(sigungu) :].strip()
     for match in _EUPMYEONDONG_TOKEN_RE.finditer(body):
@@ -290,7 +377,12 @@ def _is_too_generic_store_name(name: str) -> bool:
     return compact in _GENERIC_STORE_NAMES
 
 
-def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str, str]]:
+def build_fallback_address_queries(
+    address: str,
+    sigungu: str,
+    *,
+    extra_typos: Iterable[tuple[str, str]] = (),
+) -> list[tuple[str, str]]:
     """3단계 폴백 주소 쿼리 목록 (stage_name, query)을 순서대로 생성한다."""
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
     if not cleaned or _URL_RE.match(cleaned):
@@ -322,7 +414,7 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
         stripped_no_metro = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
     else:
         stripped_no_metro = stripped
-    stripped_no_metro = _apply_known_address_typos(stripped_no_metro)
+    stripped_no_metro = _apply_known_address_typos(stripped_no_metro, extra_typos=extra_typos)
 
     road_match = _ROAD_CORE_RE.search(stripped_no_metro)
     if road_match:
@@ -340,8 +432,15 @@ def build_fallback_address_queries(address: str, sigungu: str) -> list[tuple[str
         emb_match = _EMBEDDED_LOT_RE.search(tail_after_road)
         if emb_match:
             area_match = _SIGUNGU_EUPMYEONDONG_RE.match(stripped_no_metro)
-            area_prefix = area_match.group(1) if area_match else (sigungu if sigungu != "전남 외" else "")
-            if area_prefix:
+            raw_area = area_match.group(1) if area_match else (sigungu if sigungu != "전남 외" else "")
+            if raw_area:
+                # G-2: area_prefix 끝의 기존 동·리·가 토큰이 병기 지번의 동·리·가와 중복/충돌하지 않도록 시·군(+읍·면)까지만 유지
+                area_tokens = [
+                    tok
+                    for tok in raw_area.split()
+                    if not tok.endswith(("동", "리", "가"))
+                ]
+                area_prefix = " ".join(area_tokens) if area_tokens else raw_area
                 _add(
                     "stage3_embedded_lot",
                     f"{area_prefix} {emb_match.group(1)} {emb_match.group(2)}",
@@ -470,6 +569,26 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
         )
 
+    @staticmethod
+    def _is_imprecise_address_doc(doc: dict) -> bool:
+        """H-2: 카카오 address.json 응답이 건물/지번이 아닌 행정구역 중심점(REGION)인지 판별한다."""
+        addr_type = str(doc.get("address_type") or "").strip().upper()
+        if addr_type == "REGION":
+            return True
+        road_addr = doc.get("road_address")
+        jibun_addr = doc.get("address")
+        has_no_field = False
+        has_valid_no = False
+        if isinstance(road_addr, dict) and "main_building_no" in road_addr:
+            has_no_field = True
+            if str(road_addr.get("main_building_no") or "").strip():
+                has_valid_no = True
+        if isinstance(jibun_addr, dict) and "main_address_no" in jibun_addr:
+            has_no_field = True
+            if str(jibun_addr.get("main_address_no") or "").strip():
+                has_valid_no = True
+        return has_no_field and not has_valid_no
+
     def _request(
         self,
         url: str,
@@ -479,6 +598,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         expected_sigungu: Optional[str] = None,
         preferred_eupmyeondong: Optional[str] = None,
         strict_eupmyeondong: bool = False,
+        reject_region_center: bool = False,
     ) -> Optional[tuple[float, float]]:
         resp = None
         last_transient: Optional[str] = None
@@ -539,6 +659,8 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         for doc in docs:
             if not isinstance(doc, dict):
                 continue
+            if reject_region_center and self._is_imprecise_address_doc(doc):
+                continue
             if expected_sigungu and not self._doc_matches_sigungu(doc, expected_sigungu):
                 continue
             try:
@@ -575,6 +697,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             query,
             size=size,
             expected_sigungu=expected_sigungu,
+            reject_region_center=True,
         )
 
     def geocode_keyword(
@@ -730,16 +853,127 @@ class NaverGeocoderClient(BaseGeocoderClient):
 
 
 class GeocodeCache:
-    """영속 지오코딩 캐시 (컴팩트 JSON 저장, 원자적 체크포인트, 장기 미사용 키 GC 지원)."""
+    """영속 지오코딩 캐시 (SQLite WAL 증분 저장 + 기존 JSON 하위 호환·자동 무중단 마이그레이션 지원)."""
 
     def __init__(self, path: Path, *, gc_max_age_days: int = 180) -> None:
         self.path = path
         self.gc_max_age_days = max(0, int(gc_max_age_days))
+        self._is_sqlite = path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
         self._data: dict[str, dict] = {}
         self._dirty = False
+        self._pending_upserts: dict[str, dict] = {}
+        self._pending_deletes: set[str] = set()
         self.load()
 
+    def _connect_sqlite(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA journal_size_limit=67108864")
+        return conn
+
+    def _init_sqlite_and_load(self) -> None:
+        self._data = {}
+        self._pending_upserts.clear()
+        self._pending_deletes.clear()
+        try:
+            conn = self._connect_sqlite()
+            try:
+                conn.executescript(_SQLITE_CACHE_SCHEMA_SQL)
+                rows = conn.execute("SELECT * FROM geocode_cache").fetchall()
+                for row in rows:
+                    try:
+                        attempted = json.loads(row["attempted_queries"] or "[]")
+                    except json.JSONDecodeError:
+                        attempted = []
+                    entry: dict = {
+                        "lat": row["lat"],
+                        "lng": row["lng"],
+                        "matched_query": row["matched_query"],
+                        "stage": row["stage"],
+                        "updated_at": row["updated_at"],
+                    }
+                    if row["fail_reason_code"]:
+                        entry["fail_reason_code"] = row["fail_reason_code"]
+                    if row["fail_reason_detail"]:
+                        entry["fail_reason_detail"] = row["fail_reason_detail"]
+                    if attempted:
+                        entry["attempted_queries"] = attempted
+                    self._data[str(row["cache_key"])] = entry
+            finally:
+                conn.close()
+        except (OSError, sqlite3.DatabaseError) as exc:
+            ts = datetime.now(_KST).strftime("%Y%m%d%H%M%S")
+            backup_path = self.path.with_name(f"{self.path.name}.corrupt.{ts}")
+            try:
+                if self.path.exists():
+                    os.replace(self.path, backup_path)
+                for suffix in ("-wal", "-shm"):
+                    side = self.path.with_name(f"{self.path.name}{suffix}")
+                    if side.exists():
+                        side.unlink()
+                logger.warning(
+                    "SQLite 지오코딩 캐시 손상 감지 - %s 로 백업 후 새 DB로 초기화: %s",
+                    backup_path.name,
+                    exc,
+                )
+            except OSError:
+                logger.warning("SQLite 지오코딩 캐시 초기화 실패(%s): %s", self.path, exc)
+            conn = self._connect_sqlite()
+            try:
+                conn.executescript(_SQLITE_CACHE_SCHEMA_SQL)
+            finally:
+                conn.close()
+            self._data = {}
+
+        # SQLite 테이블이 비어 있고 동일 디렉토리에 구 geocode_cache.json 이 있으면 자동 무중단 마이그레이션
+        if not self._data:
+            legacy_json = self.path.with_name(LEGACY_GEOCODE_CACHE_JSON_NAME)
+            if legacy_json.is_file():
+                self._migrate_legacy_json(legacy_json)
+
+    def _migrate_legacy_json(self, legacy_json: Path) -> None:
+        try:
+            raw = json.loads(legacy_json.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("구 JSON 지오코딩 캐시(%s) 마이그레이션 로드 실패: %s", legacy_json, exc)
+            return
+
+        now_iso = datetime.now(_KST).isoformat(timespec="seconds")
+        migrated_count = 0
+        for key, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            normalized_entry = dict(entry)
+            normalized_entry.setdefault("updated_at", now_iso)
+            self._data[str(key)] = normalized_entry
+            self._pending_upserts[str(key)] = normalized_entry
+            migrated_count += 1
+
+        if migrated_count > 0:
+            self._dirty = True
+            self.save()
+        ts = datetime.now(_KST).strftime("%Y%m%d%H%M%S")
+        migrated_backup = legacy_json.with_name(f"{legacy_json.name}.migrated.{ts}")
+        try:
+            os.replace(legacy_json, migrated_backup)
+            logger.info(
+                "구 JSON 지오코딩 캐시 %d건을 SQLite(%s)로 자동 마이그레이션했습니다 (원본 백업: %s).",
+                migrated_count,
+                self.path.name,
+                migrated_backup.name,
+            )
+        except OSError as exc:
+            logger.warning("마이그레이션된 구 JSON 캐시 백업 리네임 실패: %s", exc)
+
     def load(self) -> None:
+        if self._is_sqlite:
+            self._init_sqlite_and_load()
+            return
         if not self.path.exists():
             self._data = {}
             return
@@ -812,6 +1046,9 @@ class GeocodeCache:
         if result.attempted_queries:
             entry["attempted_queries"] = list(result.attempted_queries)
         self._data[key] = entry
+        if self._is_sqlite:
+            self._pending_upserts[key] = entry
+            self._pending_deletes.discard(key)
         self._dirty = True
 
     def prune_stale(
@@ -836,12 +1073,79 @@ class GeocodeCache:
                 stale_keys.append(key)
         for key in stale_keys:
             del self._data[key]
+            if self._is_sqlite:
+                self._pending_upserts.pop(key, None)
+                self._pending_deletes.add(key)
         if stale_keys:
             self._dirty = True
             logger.info("지오코딩 캐시 오래된 비활성 키 %d건을 정리했습니다.", len(stale_keys))
         return len(stale_keys)
 
     def save(self) -> None:
+        if self._is_sqlite:
+            if not self._dirty and not self._pending_upserts and not self._pending_deletes and self.path.exists():
+                return
+            conn = self._connect_sqlite()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    # 테스트 등에서 _data를 직접 대입한 경우까지 안전 반영
+                    if self._dirty and not self._pending_upserts and not self._pending_deletes and self._data:
+                        for k, v in self._data.items():
+                            if isinstance(v, dict):
+                                self._pending_upserts[k] = v
+
+                    if self._pending_upserts:
+                        now_iso = datetime.now(_KST).isoformat(timespec="seconds")
+                        rows = [
+                            (
+                                k,
+                                entry.get("lat"),
+                                entry.get("lng"),
+                                entry.get("matched_query"),
+                                entry.get("stage"),
+                                entry.get("fail_reason_code"),
+                                entry.get("fail_reason_detail"),
+                                json.dumps(entry.get("attempted_queries") or [], ensure_ascii=False),
+                                str(entry.get("updated_at") or now_iso),
+                            )
+                            for k, entry in self._pending_upserts.items()
+                        ]
+                        conn.executemany(
+                            """
+                            INSERT INTO geocode_cache (
+                                cache_key, lat, lng, matched_query, stage,
+                                fail_reason_code, fail_reason_detail, attempted_queries, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(cache_key) DO UPDATE SET
+                                lat = excluded.lat,
+                                lng = excluded.lng,
+                                matched_query = excluded.matched_query,
+                                stage = excluded.stage,
+                                fail_reason_code = excluded.fail_reason_code,
+                                fail_reason_detail = excluded.fail_reason_detail,
+                                attempted_queries = excluded.attempted_queries,
+                                updated_at = excluded.updated_at
+                            """,
+                            rows,
+                        )
+                    if self._pending_deletes:
+                        conn.executemany(
+                            "DELETE FROM geocode_cache WHERE cache_key = ?",
+                            [(k,) for k in self._pending_deletes],
+                        )
+                    conn.execute("COMMIT")
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            finally:
+                conn.close()
+            self._pending_upserts.clear()
+            self._pending_deletes.clear()
+            self._dirty = False
+            return
+
         if not self._dirty and self.path.exists():
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -872,6 +1176,8 @@ class StoreGeocoder:
         retry_failed_cache: bool = False,
         failed_cache_retry_days: int = 0,
         max_consecutive_transient_errors: int = 10,
+        address_typos_path: Optional[Path] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         self.client = client
         self.cache = cache
@@ -881,6 +1187,21 @@ class StoreGeocoder:
         self.retry_failed_cache = retry_failed_cache
         self.failed_cache_retry_days = max(0, int(failed_cache_retry_days))
         self.max_consecutive_transient_errors = max(0, int(max_consecutive_transient_errors))
+        self.stop_event = stop_event
+        resolved_typos_path = (
+            address_typos_path
+            if address_typos_path is not None
+            else (cache.path.parent / DEFAULT_ADDRESS_TYPOS_FILENAME)
+        )
+        self.extra_address_typos: tuple[tuple[str, str], ...] = load_extra_address_typos(
+            resolved_typos_path
+        )
+        if self.extra_address_typos:
+            logger.info(
+                "외부 주소 오타 사전 %d건을 로드했습니다 (%s).",
+                len(self.extra_address_typos),
+                resolved_typos_path,
+            )
         try:
             addr_sig = inspect.signature(client.geocode_address)
             self._address_accepts_sigungu = "expected_sigungu" in addr_sig.parameters
@@ -914,6 +1235,20 @@ class StoreGeocoder:
                 if age < timedelta(days=self.failed_cache_retry_days):
                     return True
         return False
+
+    def _check_cancelled(self) -> None:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InterruptedError("서버 종료 요청으로 지오코딩이 중단되었습니다.")
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        if seconds <= 0:
+            self._check_cancelled()
+            return
+        if self.stop_event is not None:
+            if self.stop_event.wait(timeout=seconds):
+                raise InterruptedError("서버 종료 요청으로 지오코딩이 중단되었습니다.")
+            return
+        time.sleep(seconds)
 
     def _cache_key(self, store: NormalizedStore) -> str:
         return f"{store.sigungu}|{store.address}|{store.name}"
@@ -960,7 +1295,12 @@ class StoreGeocoder:
         attempted_queries: list[str] = []
 
         # 1~3단계 주소 검색
-        for stage, query in build_fallback_address_queries(store.address, store.sigungu):
+        for stage, query in build_fallback_address_queries(
+            store.address,
+            store.sigungu,
+            extra_typos=self.extra_address_typos,
+        ):
+            self._check_cancelled()
             attempted_queries.append(f"{stage}:{query}")
             api_calls += 1
             try:
@@ -982,7 +1322,7 @@ class StoreGeocoder:
                     api_calls,
                 )
             if self.request_delay_seconds > 0:
-                time.sleep(self.request_delay_seconds)
+                self._sleep_interruptible(self.request_delay_seconds)
             if coords:
                 if is_valid_coordinate(coords[0], coords[1], store.sigungu):
                     return (
@@ -1002,7 +1342,11 @@ class StoreGeocoder:
         if self._supports_keyword:
             keyword_candidates: list[tuple[str, str]] = []
             seen_keywords: set[str] = set()
-            expected_emd = extract_eupmyeondong(store.address, store.sigungu)
+            expected_emd = extract_eupmyeondong(
+                store.address,
+                store.sigungu,
+                extra_typos=self.extra_address_typos,
+            )
             generic_name = _is_too_generic_store_name(store.name)
 
             def _add_kw(stage_name: str, kw: Optional[str]) -> None:
@@ -1038,10 +1382,15 @@ class StoreGeocoder:
 
             _add_kw(
                 "stage3_building_keyword",
-                extract_building_keyword(store.address, store.sigungu),
+                extract_building_keyword(
+                    store.address,
+                    store.sigungu,
+                    extra_typos=self.extra_address_typos,
+                ),
             )
 
             for kw_stage, kw in keyword_candidates:
+                self._check_cancelled()
                 attempted_queries.append(f"{kw_stage}:{kw}")
                 api_calls += 1
                 strict_emd = bool(
@@ -1084,7 +1433,7 @@ class StoreGeocoder:
                         api_calls,
                     )
                 if self.request_delay_seconds > 0:
-                    time.sleep(self.request_delay_seconds)
+                    self._sleep_interruptible(self.request_delay_seconds)
                 if coords:
                     if is_valid_coordinate(coords[0], coords[1], store.sigungu):
                         return (
@@ -1184,6 +1533,7 @@ class StoreGeocoder:
 
         try:
             for store in stores:
+                self._check_cancelled()
                 key = self._cache_key(store)
                 addr_key = (store.sigungu, (store.address or "").strip())
                 # 이미 유효한 좌표를 가진 레코드는 유지 (예: 전체 재동기화 시 기존 유효 좌표 재활용)

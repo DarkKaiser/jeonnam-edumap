@@ -400,3 +400,37 @@ def test_fetch_page_respects_429_retry_after_and_prefers_utf8_encoding(monkeypat
     assert slept == [4.0]
     assert ok_resp.encoding == "utf-8"
     assert ok_resp.apparent_accessed is False
+
+
+def test_c2_c3_s4_header_variants_meta_container_priority_and_stop_event():
+    """C-2(가맹점/소재지 테이블 탐색 통일), C-3(메타 컨테이너 우선 총건수 파싱), S-4(stop_event 즉시 취소) 검증."""
+    import threading
+
+    html_multi_table = """
+    <html><body>
+      <header><nav>전체 99개 메뉴 안내 (1 / 9 페이지)</nav></header>
+      <table class="layout"><tr><th>안내</th><th>내용</th></tr><tr><td>공지</td><td>테스트</td></tr></table>
+      <div class="board_info">총 125건 (1 / 3 페이지)</div>
+      <table class="data">
+        <thead><tr><th>순번</th><th>관할</th><th>가맹점명</th><th>분류</th><th>소재지</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>여수</td><td>바다문구</td><td>문구</td><td>전남광주통합특별시 여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    parsed = parse_jge_list_html(html_multi_table, list_co=50)
+    # C-3: 상단 노이즈(99개, 9페이지) 대신 .board_info(125건, 3페이지)를 우선 채택
+    assert parsed.total_count == 125
+    assert parsed.total_pages == 3
+    # C-2: '가맹점명'/'소재지' 헤더 테이블을 2개 이상 테이블 중에서도 정확히 탐색
+    assert len(parsed.records) == 1
+    assert parsed.records[0].name == "바다문구"
+    assert parsed.records[0].address == "전남광주통합특별시 여수시 중앙로 1"
+
+    # S-4: stop_event가 이미 세트되어 있으면 요청 전에 InterruptedError로 즉시 중단
+    stop_evt = threading.Event()
+    stop_evt.set()
+    fetcher = JgeFetcher(delay_seconds=0.0, stop_event=stop_evt)
+    with pytest.raises(InterruptedError):
+        fetcher.fetch_page(curr_page=1)
