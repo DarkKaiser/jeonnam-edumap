@@ -214,3 +214,50 @@ def test_keepalive_connection_close_under_load_and_missing_kakao_key_error(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_l3_m7_etag_cache_checks_inode_and_busy_503_nonblocking_drain(tmp_path: Path):
+    """L-3(ETag 캐시 st_ino 검증) 및 M-7(슬로우 유휴 커넥션에 대한 논블로킹 503 즉시 반환) 검증."""
+    import io
+    import socket
+    import time
+
+    public_dir = tmp_path / "public_ino"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    server = EduMapHTTPServer(
+        server_address=("127.0.0.1", 0),
+        public_dir=public_dir,
+        sync_state=SyncState(public_dir),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        max_workers=1,
+    )
+
+    # L-3: 동일 mtime_ns/size라도 st_ino가 다르면 ETag를 재계산해야 함
+    f_path = public_dir / "manifest.json"
+    etag1 = server.get_file_etag_from_fp(f_path, io.BytesIO(b"aaaa"), 1000, 4, st_ino=101)
+    etag2 = server.get_file_etag_from_fp(f_path, io.BytesIO(b"bbbb"), 1000, 4, st_ino=202)
+    assert etag1 != etag2
+
+    # M-7: 워커 포화 상태에서 요청 바이트를 안 보내는 커넥션에도 즉시 503 반환
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        # 1개 워커를 Keep-Alive로 점유
+        assert http.get(f"http://127.0.0.1:{port}/health", timeout=5).status_code == 200
+        sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        try:
+            t0 = time.monotonic()
+            data = sock.recv(4096)
+            elapsed = time.monotonic() - t0
+            assert b"503 Service Unavailable" in data
+            assert elapsed < 0.5
+        finally:
+            sock.close()
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

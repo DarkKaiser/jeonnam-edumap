@@ -136,14 +136,15 @@ def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
                 f"{short_name}읍{body[dot_eup_match.end():]}".strip(),
             )
 
-    # 본문 앞부분 표준 시·군명 ('순천시옥천길' 공백 누락 분리, '광양시청로'·'나주시청길' 행정기관 도로명 보호)
+    # 본문 앞부분 표준 시·군명 ('순천시옥천길' 공백 누락 분리, '광양시청로'·'광양시청 광장'·'여수시외버스터미널'·'순천시민로'·'목포시립도서관'·'목포시장로' 보호)
     for full_name in JEONNAM_22_SIGUNGU:
         if body.startswith(full_name):
             rest = body[len(full_name) :]
             if not rest or rest[0].isspace():
                 return full_name, rest.strip()
             if re.match(r"^[가-힣0-9]", rest) and not re.match(
-                r"^청(?:로|길|앞|별관|광장|서|사|\d)", rest
+                r"^(?:청(?:\s|로|길|앞|별관|광장|서|사|\d|$)|외(?:버스|터미널|곽|국|부)|민(?:로|길|회관|광장|공원|문화|운동장|체육|복지)|립|장(?:\s|로|길))",
+                rest,
             ):
                 return full_name, rest.strip()
 
@@ -273,7 +274,14 @@ def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore
                 1 if candidate.category != "OTHER" else 0,
             )
             if candidate_rank > existing_rank:
-                by_id[store_id] = (candidate, has_official_label)
+                winner, loser, winner_has_official = candidate, existing, has_official_label
+            else:
+                winner, loser, winner_has_official = existing, candidate, existing_has_official
+            if not winner.phone and loser.phone:
+                winner.phone = loser.phone
+            if not winner.raw_category and loser.raw_category:
+                winner.raw_category = loser.raw_category
+            by_id[store_id] = (winner, winner_has_official)
 
     return sorted(
         (store for store, _ in by_id.values()),

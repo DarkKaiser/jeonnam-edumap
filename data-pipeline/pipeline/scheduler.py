@@ -24,6 +24,7 @@ except ImportError:  # POSIX
     msvcrt = None  # type: ignore[assignment]
 
 from pipeline.builder import (
+    DATA_FILE_NAME,
     KST,
     MANIFEST_FILE_NAME,
     BuildArtifact,
@@ -237,20 +238,43 @@ class SyncState:
                     if manifest_dt is not None and (last_dt is None or manifest_dt > last_dt):
                         self._last_sync_at = manifest_generated_at
 
-        # 외부 CLI가 no_change로 정상 완료해 manifest.json mtime이 안 바뀐 경우에도 failed 상태를 자동 복구
-        if not initial and self._last_sync_status == "failed" and self._history_store is not None:
-            try:
+    def _refresh_external_state(self) -> None:
+        """디스크 manifest 갱신을 반영하고, failed 상태 시 락 외부에서 경량 DB 조회로 외부 CLI 복구를 감지한다."""
+        need_history_check = False
+        with self._lock:
+            if not self._sync_in_progress:
+                self._refresh_from_disk_locked(initial=False)
+                need_history_check = (
+                    self._last_sync_status == "failed" and self._history_store is not None
+                )
+
+        if not need_history_check or self._history_store is None:
+            return
+
+        # H-3: SyncState._lock 외부에서 경량 단일 행 쿼리만 실행해 스레드 락 블로킹·전체 집계를 제거
+        try:
+            if hasattr(self._history_store, "get_latest_completed_run"):
+                latest_completed = self._history_store.get_latest_completed_run()
+            else:
                 latest_completed = self._history_store.get_overview_stats().get("latestCompletedRun")
-            except Exception:
-                latest_completed = None
-            if latest_completed:
-                completed_at = latest_completed.get("finishedAt") or latest_completed.get("startedAt")
-                completed_dt = BackgroundSyncScheduler._parse_kst_datetime(completed_at)
-                last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
-                if completed_dt is not None and (last_dt is None or completed_dt >= last_dt):
-                    self._last_sync_at = completed_at
-                    self._last_sync_status = "ready"
-                    self._last_error = None
+        except Exception:
+            latest_completed = None
+        if not latest_completed:
+            return
+
+        completed_at = latest_completed.get("finishedAt") or latest_completed.get("startedAt")
+        completed_dt = BackgroundSyncScheduler._parse_kst_datetime(completed_at)
+        if completed_dt is None:
+            return
+
+        with self._lock:
+            if self._sync_in_progress or self._last_sync_status != "failed":
+                return
+            last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
+            if last_dt is None or completed_dt >= last_dt:
+                self._last_sync_at = completed_at
+                self._last_sync_status = "ready"
+                self._last_error = None
 
     def set_schedule_meta(
         self,
@@ -320,9 +344,8 @@ class SyncState:
             self._last_error = error_message
 
     def snapshot(self) -> dict:
+        self._refresh_external_state()
         with self._lock:
-            if not self._sync_in_progress:
-                self._refresh_from_disk_locked(initial=False)
             return {
                 "syncInProgress": self._sync_in_progress,
                 "lastSyncAt": self._last_sync_at,
@@ -334,9 +357,8 @@ class SyncState:
             }
 
     def admin_snapshot(self) -> dict:
+        self._refresh_external_state()
         with self._lock:
-            if not self._sync_in_progress:
-                self._refresh_from_disk_locked(initial=False)
             return {
                 "syncInProgress": self._sync_in_progress,
                 "lastSyncAt": self._last_sync_at,
@@ -750,13 +772,22 @@ class BackgroundSyncScheduler:
         self._consecutive_failures = 0
         self.state.set_schedule_meta(interval_hours=self.interval_seconds / 3600.0)
 
+    def _has_valid_bundle(self) -> bool:
+        """H-4: manifest.json과 stores.json.gz가 모두 정상 존재·복원 가능한지 확인한다."""
+        if load_existing_manifest(self.public_dir) is None:
+            return False
+        data_path = self.public_dir / DATA_FILE_NAME
+        if not data_path.is_file():
+            return False
+        return bool(load_existing_stores(self.public_dir))
+
     def _compute_next_wait_seconds(self, outcome: Optional[SyncRunOutcome]) -> float:
         """수집 성공 시 정규 주기, 실패 시 번들 유무에 따른 지수 백오프 대기 시간(초)을 반환한다."""
         if outcome is not None:
             self._consecutive_failures = 0
             return self.interval_seconds
         self._consecutive_failures += 1
-        has_bundle = load_existing_manifest(self.public_dir) is not None
+        has_bundle = self._has_valid_bundle()
         if not has_bundle:
             # 최초 번들이 없는 상태에서 실패하면 10분 -> 20분 -> 40분 -> 최대 80분 간격으로 재시도
             backoff = 600.0 * (2 ** min(self._consecutive_failures - 1, 3))
@@ -925,9 +956,12 @@ class BackgroundSyncScheduler:
 
         if self.history_store is not None:
             try:
-                latest_completed = self.history_store.get_overview_stats().get(
-                    "latestCompletedRun"
-                )
+                if hasattr(self.history_store, "get_latest_completed_run"):
+                    latest_completed = self.history_store.get_latest_completed_run()
+                else:
+                    latest_completed = self.history_store.get_overview_stats().get(
+                        "latestCompletedRun"
+                    )
             except Exception:
                 latest_completed = None
             if latest_completed:
@@ -948,8 +982,8 @@ class BackgroundSyncScheduler:
         return max(0.0, self.interval_seconds - elapsed)
 
     def _loop(self) -> None:
-        if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
-            logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
+        if self.run_on_startup_if_empty and not self._has_valid_bundle():
+            logger.info("초기 정상 번들(manifest.json/stores.json.gz)이 없어 최초 전체 수집을 시작합니다.")
             self.state.set_next_sync_at(None)
             result = self._dispatch_once(trigger_source="scheduler")
             wait_seconds = self._compute_next_wait_for_result(result)

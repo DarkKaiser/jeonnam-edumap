@@ -224,8 +224,9 @@
       Number.isFinite(lat) &&
       Number.isFinite(lng);
 
+    const safeKakaoName = name.replace(/,/g, " ").replace(/\s+/g, " ").trim();
     const kakaoUrl = hasCoords
-      ? `https://map.kakao.com/link/map/${encodeURIComponent(name)},${lat},${lng}`
+      ? `https://map.kakao.com/link/map/${encodeURIComponent(safeKakaoName)},${lat},${lng}`
       : `https://map.kakao.com/link/search/${encodeURIComponent(keyword)}`;
 
     return `
@@ -390,11 +391,13 @@
       // KPI 4: 지오코딩 현황
       const rate = Number(hist.geocodeSuccessRate || 0);
       const failCount = Number(hist.activeUngeocodedCount || 0);
+      const onlineUrlCount = Number(hist.activeOnlineUrlCount || 0);
+      const onlineNote = onlineUrlCount > 0 ? ` (온라인 URL ${fmtNum(onlineUrlCount)}건 포함)` : "";
       document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
       document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
       document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
       document.getElementById("kpi-geo-sub").textContent =
-        `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}`;
+        `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}${onlineNote}`;
       const latestCompleted = hist.latestCompletedRun;
       document.getElementById("kpi-geo-sub-meta").textContent = latestCompleted
         ? `최근 수집: API ${fmtNum(latestCompleted.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompleted.geocodeCacheHits)}건`
@@ -1274,6 +1277,7 @@
         const resp = await apiFetch("/api/sync/trigger", { method: "POST" });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok) {
+          state.wasSyncInProgress = true;
           showToast(data.message || "즉시 수집을 시작했습니다.");
           await loadOverview();
         } else {

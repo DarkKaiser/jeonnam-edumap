@@ -1081,3 +1081,147 @@ def test_g4_sqlite_cache_migration_incremental_save_prune_and_s4_stop_event(tmp_
     after_cancel = GeocodeCache(db_path)
     assert after_cancel.get("목포시|전남광주통합특별시 목포시 원산로 1|첫매장") is not None
     assert after_cancel.get("목포시|전남광주통합특별시 목포시 원산로 2|둘째매장") is None
+
+
+def test_h2_m2_m3_m4_l2_outside_keyword_hyphen_ho_reused_meta_warmup_stop_408_and_empty_cache(
+    tmp_path: Path,
+):
+    """H-2(전남 외 지역 검증·101-2호 보존), M-2(재활용 실패메타 차단), M-3(주소 캐시 사전 워밍업),
+    M-4(408 일시오류·클라이언트 stop_event), L-2(empty_address 재쓰기 방지·WAL 체크포인트) 검증."""
+    import threading
+    from pipeline.geocoder import GeocodeResult, extract_outside_region
+
+    # H-2(1): 101-2호 같은 하이픈 결합 번호가 호수 정규식에 절단되지 않아야 함
+    q_hyphen = dict(
+        build_fallback_address_queries("전남광주통합특별시 순천시 중앙동 101-2호", "순천시")
+    )
+    assert q_hyphen.get("stage3_core_lot") == "순천시 중앙동 101-2"
+
+    # H-2(2): 전남 외 주소에서 시·도/시·군·구 추출 및 키워드 폴백 지역 접두사/차단 검증
+    assert extract_outside_region("서울특별시 강남구 테헤란로 1") == ("서울", "강남구")
+    assert extract_outside_region("전남광주통합특별시 북구 첨단과기로 235") == ("광주", "북구")
+    assert extract_outside_region("온라인 예매") is None
+
+    class OutsideSpyClient(BaseGeocoderClient):
+        supports_keyword_search = True
+
+        def __init__(self) -> None:
+            self.kw_calls: list[tuple[str, Optional[str], Optional[str]]] = []
+
+        def geocode_address(self, query: str, expected_sigungu=None, expected_sido=None):
+            return None
+
+        def geocode_keyword(
+            self,
+            keyword: str,
+            expected_sigungu=None,
+            preferred_eupmyeondong=None,
+            strict_eupmyeondong=False,
+            expected_sido=None,
+        ):
+            self.kw_calls.append((keyword, expected_sido, expected_sigungu))
+            if expected_sido == "광주" and expected_sigungu == "북구":
+                return (35.2291, 126.8439)
+            return None
+
+    outside_spy = OutsideSpyClient()
+    outside_geocoder = StoreGeocoder(
+        client=outside_spy,
+        cache=GeocodeCache(tmp_path / "outside.db"),
+        request_delay_seconds=0.0,
+    )
+    # 시도 정보 없는 '전남 외' 비주소 매장은 키워드 폴백 자체를 실행하지 않음
+    non_addr_store = NormalizedStore("o1", 1, "교보문고", "EDUCATION", "서점", "전남 외", "온라인 지정 예매처")
+    res_non_addr, _ = outside_geocoder.geocode_store(non_addr_store)
+    assert res_non_addr.latitude is None
+    assert outside_spy.kw_calls == []
+
+    # 광주 북구 주소가 있는 '전남 외' 매장은 '광주 북구' 접두사 + expected_sido='광주', expected_sigungu='북구'로 검색
+    gj_store = NormalizedStore("o2", 2, "국립광주과학관", "OUTDOOR_EXPERIENCE", "과학관", "전남 외", "전남광주통합특별시 북구 첨단과기로 235")
+    res_gj, _ = outside_geocoder.geocode_store(gj_store)
+    assert res_gj.latitude == pytest.approx(35.2291)
+    assert outside_spy.kw_calls[0] == ("광주 북구 국립광주과학관", "광주", "북구")
+
+    # KakaoGeocoderClient._doc_matches_sigungu가 expected_sido 불일치 문서를 차단
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "서울 강남구 역삼동 1"}, expected_sigungu="북구", expected_sido="광주"
+    ) is False
+    assert KakaoGeocoderClient._doc_matches_sigungu(
+        {"address_name": "광주 북구 오룡동 1"}, expected_sigungu="북구", expected_sido="광주"
+    ) is True
+
+    # M-2: 기존 번들 좌표 재활용 시 캐시에 실패 기록(stage='failed')이 있어도 'reused'로 안전 유지
+    m2_cache = GeocodeCache(tmp_path / "m2.db")
+    reused_store = NormalizedStore(
+        "m2", 1, "재활용서점", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1",
+        latitude=34.7604, longitude=127.6622,
+    )
+    m2_cache.put(
+        "여수시|전남광주통합특별시 여수시 중앙로 1|재활용서점",
+        GeocodeResult(latitude=None, longitude=None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+    )
+    m2_stats = StoreGeocoder(client=NoOpGeocoderClient(), cache=m2_cache, request_delay_seconds=0.0).geocode_all([reused_store])
+    assert m2_stats.store_results["m2"].stage == "reused"
+    assert m2_stats.store_results["m2"].matched_query is None
+
+    # M-3: 가나다순으로 신규 매장('가나다서점')이 기존 주소 캐시 매장('하늘학원')보다 먼저 나와도 API 0회 재활용
+    m3_cache = GeocodeCache(tmp_path / "m3.db")
+    shared_addr = "전남광주통합특별시 순천시 중앙로 99"
+    m3_cache.put(
+        f"순천시|{shared_addr}|하늘학원",
+        GeocodeResult(latitude=34.9506, longitude=127.4872, matched_query="순천시 중앙로 99", stage="stage3_core_road"),
+    )
+    m3_cache.save()
+
+    class FailIfCalledClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def geocode_address(self, query: str, expected_sigungu=None):
+            self.calls += 1
+            return None
+
+    m3_client = FailIfCalledClient()
+    s_new_first = NormalizedStore("n1", 1, "가나다서점", "EDUCATION", "서점", "순천시", shared_addr)
+    s_old_second = NormalizedStore("o1", 2, "하늘학원", "CAREER_APTITUDE", "학원", "순천시", shared_addr)
+    m3_stats = StoreGeocoder(client=m3_client, cache=m3_cache, request_delay_seconds=0.0).geocode_all([s_new_first, s_old_second])
+    assert m3_client.calls == 0
+    assert m3_stats.succeeded == 2
+    assert s_new_first.latitude == pytest.approx(34.9506)
+
+    # M-4: HTTP 408 -> GeocoderTransientError 및 stop_event 설정 시 재시도 대기 중 즉시 InterruptedError
+    class Resp408:
+        status_code = 408
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {}
+
+    class Sess408:
+        def get(self, *args, **kwargs):
+            return Resp408()
+
+    kakao_408 = KakaoGeocoderClient("key", session=Sess408(), max_retries=0)  # type: ignore[arg-type]
+    with pytest.raises(GeocoderTransientError):
+        kakao_408.geocode_address("전라남도 여수시 중앙로 1")
+
+    stop_evt = threading.Event()
+    stop_evt.set()
+    kakao_stop = KakaoGeocoderClient("key", session=Sess408(), max_retries=2, retry_backoff_seconds=5.0, stop_event=stop_evt)  # type: ignore[arg-type]
+    with pytest.raises(InterruptedError):
+        kakao_stop.geocode_address("전라남도 여수시 중앙로 1")
+
+    # L-2: empty_address 캐시 항목은 retry_failed_cache=True, failed_cache_retry_days=0에서도 재쓰기 없이 캐시 히트
+    l2_cache = GeocodeCache(tmp_path / "l2.db")
+    empty_store = NormalizedStore("e1", 1, "빈주소매장", "EDUCATION", "서점", "여수시", "")
+    StoreGeocoder(client=FailIfCalledClient(), cache=l2_cache, request_delay_seconds=0.0).geocode_all([empty_store])
+    assert l2_cache._dirty is False
+    l2_stats2 = StoreGeocoder(
+        client=FailIfCalledClient(),
+        cache=l2_cache,
+        request_delay_seconds=0.0,
+        retry_failed_cache=True,
+        failed_cache_retry_days=0,
+    ).geocode_all([empty_store])
+    assert l2_stats2.cache_hits == 1
+    assert l2_cache._dirty is False

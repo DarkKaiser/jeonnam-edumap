@@ -212,6 +212,16 @@ class HistoryStore:
             if conn.in_transaction:
                 conn.execute("COMMIT")
 
+    @contextmanager
+    def _read_transaction(self, conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+        """다중 SELECT 조회가 동일한 WAL 스냅샷에서 실행되도록 읽기 트랜잭션을 연다."""
+        conn.execute("BEGIN DEFERRED")
+        try:
+            yield conn
+        finally:
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+
     def _init_schema(self) -> None:
         with self._write_lock:
             conn = self._connect()
@@ -1192,59 +1202,77 @@ class HistoryStore:
             "lastSeenRunId": last_seen_run_id,
         }
 
-    def get_overview_stats(self) -> dict:
+    def get_latest_completed_run(self) -> Optional[dict]:
+        """가장 최근 완료(success/no_change) 회차 1건만 경량 조회한다(stores_master 집계 생략)."""
         conn = self._connect()
         try:
-            master_counts = conn.execute(
+            row = conn.execute(
                 """
-                SELECT
-                    COUNT(*) AS total_master,
-                    SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
-                    SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
-                    SUM(CASE WHEN status = 'active' AND geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS active_geocoded,
-                    SUM(CASE WHEN status = 'active' AND geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS active_ungeocoded,
-                    SUM(CASE WHEN status = 'active' AND geocode_status = 'online_url' THEN 1 ELSE 0 END) AS active_online_url
-                FROM stores_master
+                SELECT *
+                  FROM sync_runs
+                 WHERE status IN ('success', 'no_change')
+                 ORDER BY id DESC
+                 LIMIT 1
                 """
             ).fetchone()
+            return self._serialize_run(row) if row else None
+        finally:
+            conn.close()
 
-            run_count = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0]
-            latest_run = conn.execute(
-                "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            latest_completed = conn.execute(
-                "SELECT * FROM sync_runs WHERE status IN ('success', 'no_change') ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            latest_failed = conn.execute(
-                "SELECT * FROM sync_runs WHERE status = 'failed' ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+    def get_overview_stats(self) -> dict:
+        conn = self._connect(autocommit=True)
+        try:
+            with self._read_transaction(conn):
+                master_counts = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total_master,
+                        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+                        SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
+                        SUM(CASE WHEN status = 'active' AND geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS active_geocoded,
+                        SUM(CASE WHEN status = 'active' AND geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS active_ungeocoded,
+                        SUM(CASE WHEN status = 'active' AND geocode_status = 'online_url' THEN 1 ELSE 0 END) AS active_online_url
+                    FROM stores_master
+                    """
+                ).fetchone()
 
-            active_count = int(master_counts["active_count"] or 0)
-            active_geocoded = int(master_counts["active_geocoded"] or 0)
-            active_ungeocoded = int(master_counts["active_ungeocoded"] or 0)
-            success_rate = (
-                round((active_geocoded / active_count) * 100.0, 2)
-                if active_count > 0
-                else 0.0
-            )
+                run_count = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0]
+                latest_run = conn.execute(
+                    "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                latest_completed = conn.execute(
+                    "SELECT * FROM sync_runs WHERE status IN ('success', 'no_change') ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                latest_failed = conn.execute(
+                    "SELECT * FROM sync_runs WHERE status = 'failed' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
 
-            return {
-                "totalMasterCount": int(master_counts["total_master"] or 0),
-                "activeStoreCount": active_count,
-                "deletedStoreCount": int(master_counts["deleted_count"] or 0),
-                "activeGeocodedCount": active_geocoded,
-                "activeUngeocodedCount": active_ungeocoded,
-                "activeOnlineUrlCount": int(master_counts["active_online_url"] or 0),
-                "geocodeSuccessRate": success_rate,
-                "totalRunCount": int(run_count or 0),
-                "latestRun": self._serialize_run(latest_run) if latest_run else None,
-                "latestCompletedRun": (
-                    self._serialize_run(latest_completed) if latest_completed else None
-                ),
-                "latestFailedRun": (
-                    self._serialize_run(latest_failed) if latest_failed else None
-                ),
-            }
+                active_count = int(master_counts["active_count"] or 0)
+                active_geocoded = int(master_counts["active_geocoded"] or 0)
+                active_ungeocoded = int(master_counts["active_ungeocoded"] or 0)
+                success_rate = (
+                    round((active_geocoded / active_count) * 100.0, 2)
+                    if active_count > 0
+                    else 0.0
+                )
+
+                return {
+                    "totalMasterCount": int(master_counts["total_master"] or 0),
+                    "activeStoreCount": active_count,
+                    "deletedStoreCount": int(master_counts["deleted_count"] or 0),
+                    "activeGeocodedCount": active_geocoded,
+                    "activeUngeocodedCount": active_ungeocoded,
+                    "activeOnlineUrlCount": int(master_counts["active_online_url"] or 0),
+                    "geocodeSuccessRate": success_rate,
+                    "totalRunCount": int(run_count or 0),
+                    "latestRun": self._serialize_run(latest_run) if latest_run else None,
+                    "latestCompletedRun": (
+                        self._serialize_run(latest_completed) if latest_completed else None
+                    ),
+                    "latestFailedRun": (
+                        self._serialize_run(latest_failed) if latest_failed else None
+                    ),
+                }
         finally:
             conn.close()
 
@@ -1260,21 +1288,22 @@ class HistoryStore:
         offset = (page - 1) * page_size
         where_sql = "WHERE status IN ('success', 'no_change')" if completed_only else ""
 
-        conn = self._connect()
+        conn = self._connect(autocommit=True)
         try:
-            total = int(
-                conn.execute(f"SELECT COUNT(*) FROM sync_runs {where_sql}").fetchone()[0]
-            )
-            rows = conn.execute(
-                f"SELECT * FROM sync_runs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
-                (page_size, offset),
-            ).fetchall()
-            return {
-                "items": [self._serialize_run(r) for r in rows],
-                "total": total,
-                "page": page,
-                "pageSize": page_size,
-            }
+            with self._read_transaction(conn):
+                total = int(
+                    conn.execute(f"SELECT COUNT(*) FROM sync_runs {where_sql}").fetchone()[0]
+                )
+                rows = conn.execute(
+                    f"SELECT * FROM sync_runs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (page_size, offset),
+                ).fetchall()
+                return {
+                    "items": [self._serialize_run(r) for r in rows],
+                    "total": total,
+                    "page": page,
+                    "pageSize": page_size,
+                }
         finally:
             conn.close()
 
@@ -1302,107 +1331,108 @@ class HistoryStore:
         page_size = max(1, min(200, int(page_size)))
         offset = (page - 1) * page_size
 
-        conn = self._connect()
+        conn = self._connect(autocommit=True)
         try:
-            run_row = conn.execute(
-                "SELECT * FROM sync_runs WHERE id = ?",
-                (run_id,),
-            ).fetchone()
-            if run_row is None:
-                return None
+            with self._read_transaction(conn):
+                run_row = conn.execute(
+                    "SELECT * FROM sync_runs WHERE id = ?",
+                    (run_id,),
+                ).fetchone()
+                if run_row is None:
+                    return None
 
-            counts_rows = conn.execute(
-                """
-                SELECT change_type, COUNT(*) AS cnt
-                  FROM sync_run_changes
-                 WHERE run_id = ?
-                 GROUP BY change_type
-                """,
-                (run_id,),
-            ).fetchall()
-            change_counts = {"added": 0, "updated": 0, "removed": 0}
-            for cr in counts_rows:
-                change_counts[str(cr["change_type"])] = int(cr["cnt"])
+                counts_rows = conn.execute(
+                    """
+                    SELECT change_type, COUNT(*) AS cnt
+                      FROM sync_run_changes
+                     WHERE run_id = ?
+                     GROUP BY change_type
+                    """,
+                    (run_id,),
+                ).fetchall()
+                change_counts = {"added": 0, "updated": 0, "removed": 0}
+                for cr in counts_rows:
+                    change_counts[str(cr["change_type"])] = int(cr["cnt"])
 
-            where_clauses = ["run_id = ?"]
-            params: list = [run_id]
+                where_clauses = ["run_id = ?"]
+                params: list = [run_id]
 
-            if change_type and change_type in ("added", "updated", "removed"):
-                where_clauses.append("change_type = ?")
-                params.append(change_type)
+                if change_type and change_type in ("added", "updated", "removed"):
+                    where_clauses.append("change_type = ?")
+                    params.append(change_type)
 
-            keyword = (q or "").strip()
-            if keyword:
-                like = f"%{_escape_like(keyword)}%"
-                where_clauses.append(
-                    "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR raw_category LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
+                keyword = (q or "").strip()
+                if keyword:
+                    like = f"%{_escape_like(keyword)}%"
+                    where_clauses.append(
+                        "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR raw_category LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([like, like, like, like, like])
+
+                where_sql = " AND ".join(where_clauses)
+                total = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM sync_run_changes WHERE {where_sql}",
+                        params,
+                    ).fetchone()[0]
                 )
-                params.extend([like, like, like, like, like])
+                rows = conn.execute(
+                    f"""
+                    SELECT *
+                      FROM sync_run_changes
+                     WHERE {where_sql}
+                     ORDER BY
+                        CASE change_type
+                            WHEN 'added' THEN 1
+                            WHEN 'updated' THEN 2
+                            WHEN 'removed' THEN 3
+                            ELSE 4
+                        END,
+                        sigungu ASC,
+                        name ASC
+                     LIMIT ? OFFSET ?
+                    """,
+                    [*params, page_size, offset],
+                ).fetchall()
 
-            where_sql = " AND ".join(where_clauses)
-            total = int(
-                conn.execute(
-                    f"SELECT COUNT(*) FROM sync_run_changes WHERE {where_sql}",
-                    params,
-                ).fetchone()[0]
-            )
-            rows = conn.execute(
-                f"""
-                SELECT *
-                  FROM sync_run_changes
-                 WHERE {where_sql}
-                 ORDER BY
-                    CASE change_type
-                        WHEN 'added' THEN 1
-                        WHEN 'updated' THEN 2
-                        WHEN 'removed' THEN 3
-                        ELSE 4
-                    END,
-                    sigungu ASC,
-                    name ASC
-                 LIMIT ? OFFSET ?
-                """,
-                [*params, page_size, offset],
-            ).fetchall()
+                items = []
+                for r in rows:
+                    reason_code = r["geocode_fail_reason_code"]
+                    items.append(
+                        {
+                            "id": r["id"],
+                            "runId": r["run_id"],
+                            "storeId": r["store_id"],
+                            "changeType": r["change_type"],
+                            "name": r["name"],
+                            "category": r["category"],
+                            "categoryName": _category_display_name(r["category"]),
+                            "rawCategory": r["raw_category"],
+                            "sigungu": r["sigungu"],
+                            "address": r["address"],
+                            "phone": r["phone"],
+                            "latitude": r["latitude"],
+                            "longitude": r["longitude"],
+                            "geocodeStatus": r["geocode_status"],
+                            "geocodeStage": r["geocode_stage"],
+                            "geocodeFailReasonCode": reason_code,
+                            "geocodeFailReasonLabel": (
+                                FAIL_REASON_LABELS.get(reason_code, reason_code)
+                                if reason_code
+                                else None
+                            ),
+                            "geocodeFailReasonDetail": r["geocode_fail_reason_detail"],
+                        }
+                    )
 
-            items = []
-            for r in rows:
-                reason_code = r["geocode_fail_reason_code"]
-                items.append(
-                    {
-                        "id": r["id"],
-                        "runId": r["run_id"],
-                        "storeId": r["store_id"],
-                        "changeType": r["change_type"],
-                        "name": r["name"],
-                        "category": r["category"],
-                        "categoryName": _category_display_name(r["category"]),
-                        "rawCategory": r["raw_category"],
-                        "sigungu": r["sigungu"],
-                        "address": r["address"],
-                        "phone": r["phone"],
-                        "latitude": r["latitude"],
-                        "longitude": r["longitude"],
-                        "geocodeStatus": r["geocode_status"],
-                        "geocodeStage": r["geocode_stage"],
-                        "geocodeFailReasonCode": reason_code,
-                        "geocodeFailReasonLabel": (
-                            FAIL_REASON_LABELS.get(reason_code, reason_code)
-                            if reason_code
-                            else None
-                        ),
-                        "geocodeFailReasonDetail": r["geocode_fail_reason_detail"],
-                    }
-                )
-
-            return {
-                "run": self._serialize_run(run_row),
-                "changeCounts": change_counts,
-                "items": items,
-                "total": total,
-                "page": page,
-                "pageSize": page_size,
-            }
+                return {
+                    "run": self._serialize_run(run_row),
+                    "changeCounts": change_counts,
+                    "items": items,
+                    "total": total,
+                    "page": page,
+                    "pageSize": page_size,
+                }
         finally:
             conn.close()
 
@@ -1451,121 +1481,123 @@ class HistoryStore:
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
-        conn = self._connect()
+        conn = self._connect(autocommit=True)
         try:
-            active_last_seen = self._get_latest_completed_seen(conn)
-            total = int(
-                conn.execute(
-                    f"SELECT COUNT(*) FROM stores_master {where_sql}",
-                    params,
-                ).fetchone()[0]
-            )
-            rows = conn.execute(
-                f"""
-                SELECT *
-                  FROM stores_master
-                  {where_sql}
-                 ORDER BY
-                    status ASC,
-                    COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
-                    sigungu ASC,
-                    name ASC
-                 LIMIT ? OFFSET ?
-                """,
-                [*params, page_size, offset],
-            ).fetchall()
-            return {
-                "items": [
-                    self._serialize_store(r, active_last_seen=active_last_seen)
-                    for r in rows
-                ],
-                "total": total,
-                "page": page,
-                "pageSize": page_size,
-            }
+            with self._read_transaction(conn):
+                active_last_seen = self._get_latest_completed_seen(conn)
+                total = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM stores_master {where_sql}",
+                        params,
+                    ).fetchone()[0]
+                )
+                rows = conn.execute(
+                    f"""
+                    SELECT *
+                      FROM stores_master
+                      {where_sql}
+                     ORDER BY
+                        status ASC,
+                        COALESCE(deleted_at, last_updated_at, first_seen_at) DESC,
+                        sigungu ASC,
+                        name ASC
+                     LIMIT ? OFFSET ?
+                    """,
+                    [*params, page_size, offset],
+                ).fetchall()
+                return {
+                    "items": [
+                        self._serialize_store(r, active_last_seen=active_last_seen)
+                        for r in rows
+                    ],
+                    "total": total,
+                    "page": page,
+                    "pageSize": page_size,
+                }
         finally:
             conn.close()
 
     def get_store_detail(self, store_id: str) -> Optional[dict]:
         """우측 슬라이드 상세 드로어용 매장 전체 정보 + 생애주기 타임라인 + 최근 지오코딩 실패 상세."""
-        conn = self._connect()
+        conn = self._connect(autocommit=True)
         try:
-            row = conn.execute(
-                "SELECT * FROM stores_master WHERE id = ?",
-                (store_id,),
-            ).fetchone()
-            if row is None:
-                return None
-            active_last_seen = (
-                self._get_latest_completed_seen(conn)
-                if row["status"] == "active"
-                else None
-            )
-
-            history_rows = conn.execute(
-                """
-                SELECT c.run_id, c.change_type, c.name, c.category, c.address,
-                       c.geocode_status, c.geocode_fail_reason_code,
-                       r.started_at, r.finished_at, r.mode, r.version
-                  FROM sync_run_changes c
-                  JOIN sync_runs r ON r.id = c.run_id
-                 WHERE c.store_id = ?
-                 ORDER BY c.run_id DESC, c.id DESC
-                 LIMIT 50
-                """,
-                (store_id,),
-            ).fetchall()
-
-            latest_failure = None
-            if row["geocode_status"] != "geocoded":
-                latest_failure_row = conn.execute(
-                    """
-                    SELECT *
-                      FROM geocode_failures
-                     WHERE store_id = ?
-                     ORDER BY run_id DESC, id DESC
-                     LIMIT 1
-                    """,
+            with self._read_transaction(conn):
+                row = conn.execute(
+                    "SELECT * FROM stores_master WHERE id = ?",
                     (store_id,),
                 ).fetchone()
+                if row is None:
+                    return None
+                active_last_seen = (
+                    self._get_latest_completed_seen(conn)
+                    if row["status"] == "active"
+                    else None
+                )
 
-                if latest_failure_row is not None:
-                    try:
-                        attempted = json.loads(latest_failure_row["attempted_queries"] or "[]")
-                    except json.JSONDecodeError:
-                        attempted = []
-                    rcode = latest_failure_row["reason_code"]
-                    latest_failure = {
-                        "runId": latest_failure_row["run_id"],
-                        "reasonCode": rcode,
-                        "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
-                        "reasonDetail": latest_failure_row["reason_detail"],
-                        "attemptedQueries": attempted,
-                        "occurredAt": latest_failure_row["occurred_at"],
+                history_rows = conn.execute(
+                    """
+                    SELECT c.run_id, c.change_type, c.name, c.category, c.address,
+                           c.geocode_status, c.geocode_fail_reason_code,
+                           r.started_at, r.finished_at, r.mode, r.version
+                      FROM sync_run_changes c
+                      JOIN sync_runs r ON r.id = c.run_id
+                     WHERE c.store_id = ?
+                     ORDER BY c.run_id DESC, c.id DESC
+                     LIMIT 50
+                    """,
+                    (store_id,),
+                ).fetchall()
+
+                latest_failure = None
+                if row["geocode_status"] != "geocoded":
+                    latest_failure_row = conn.execute(
+                        """
+                        SELECT *
+                          FROM geocode_failures
+                         WHERE store_id = ?
+                         ORDER BY run_id DESC, id DESC
+                         LIMIT 1
+                        """,
+                        (store_id,),
+                    ).fetchone()
+
+                    if latest_failure_row is not None:
+                        try:
+                            attempted = json.loads(latest_failure_row["attempted_queries"] or "[]")
+                        except json.JSONDecodeError:
+                            attempted = []
+                        rcode = latest_failure_row["reason_code"]
+                        latest_failure = {
+                            "runId": latest_failure_row["run_id"],
+                            "reasonCode": rcode,
+                            "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
+                            "reasonDetail": latest_failure_row["reason_detail"],
+                            "attemptedQueries": attempted,
+                            "occurredAt": latest_failure_row["occurred_at"],
+                        }
+
+                timeline = [
+                    {
+                        "runId": h["run_id"],
+                        "changeType": h["change_type"],
+                        "startedAt": h["started_at"],
+                        "finishedAt": h["finished_at"],
+                        "mode": h["mode"],
+                        "version": h["version"],
+                        "name": h["name"],
+                        "category": h["category"],
+                        "categoryName": _category_display_name(h["category"]),
+                        "address": h["address"],
+                        "geocodeStatus": h["geocode_status"],
                     }
+                    for h in history_rows
+                ]
 
-            timeline = [
-                {
-                    "runId": h["run_id"],
-                    "changeType": h["change_type"],
-                    "startedAt": h["started_at"],
-                    "finishedAt": h["finished_at"],
-                    "mode": h["mode"],
-                    "version": h["version"],
-                    "name": h["name"],
-                    "category": h["category"],
-                    "categoryName": _category_display_name(h["category"]),
-                    "address": h["address"],
-                    "geocodeStatus": h["geocode_status"],
+                return {
+                    "store": self._serialize_store(row, active_last_seen=active_last_seen),
+                    "timeline": timeline,
+                    "latestGeocodeFailure": latest_failure,
                 }
-                for h in history_rows
-            ]
-
-            return {
-                "store": self._serialize_store(row, active_last_seen=active_last_seen),
-                "timeline": timeline,
-                "latestGeocodeFailure": latest_failure,
-            }
         finally:
             conn.close()
 
@@ -1605,132 +1637,133 @@ class HistoryStore:
             page_size = max(1, int(page_size))
         offset = (page - 1) * page_size
 
-        conn = self._connect()
+        conn = self._connect(autocommit=True)
         try:
-            target_run_id = self._resolve_failure_run_id(conn, run_id)
-            if target_run_id is None:
-                return {
-                    "runId": None,
-                    "run": None,
-                    "summaryByReason": [],
-                    "items": [],
-                    "total": 0,
-                    "page": page,
-                    "pageSize": page_size,
-                }
+            with self._read_transaction(conn):
+                target_run_id = self._resolve_failure_run_id(conn, run_id)
+                if target_run_id is None:
+                    return {
+                        "runId": None,
+                        "run": None,
+                        "summaryByReason": [],
+                        "items": [],
+                        "total": 0,
+                        "page": page,
+                        "pageSize": page_size,
+                    }
 
-            run_row = conn.execute(
-                "SELECT * FROM sync_runs WHERE id = ?",
-                (target_run_id,),
-            ).fetchone()
+                run_row = conn.execute(
+                    "SELECT * FROM sync_runs WHERE id = ?",
+                    (target_run_id,),
+                ).fetchone()
 
-            if run_row is not None and run_row["failures_pruned"]:
+                if run_row is not None and run_row["failures_pruned"]:
+                    return {
+                        "runId": target_run_id,
+                        "run": self._serialize_run(run_row),
+                        "summaryByReason": [],
+                        "items": [],
+                        "total": 0,
+                        "page": page,
+                        "pageSize": page_size,
+                    }
+
+                source_run_id = (
+                    int(run_row["failure_ref_run_id"])
+                    if run_row is not None and run_row["failure_ref_run_id"] is not None
+                    else target_run_id
+                )
+
+                summary_rows = conn.execute(
+                    """
+                    SELECT reason_code, COUNT(*) AS cnt
+                      FROM geocode_failures
+                     WHERE run_id = ?
+                     GROUP BY reason_code
+                     ORDER BY cnt DESC, reason_code ASC
+                    """,
+                    (source_run_id,),
+                ).fetchall()
+                summary = [
+                    {
+                        "reasonCode": sr["reason_code"],
+                        "reasonLabel": FAIL_REASON_LABELS.get(sr["reason_code"], sr["reason_code"]),
+                        "count": int(sr["cnt"]),
+                    }
+                    for sr in summary_rows
+                ]
+
+                where_clauses = ["run_id = ?"]
+                params: list = [source_run_id]
+
+                if reason_code and reason_code.strip():
+                    where_clauses.append("reason_code = ?")
+                    params.append(reason_code.strip())
+                if sigungu and sigungu.strip():
+                    where_clauses.append("sigungu = ?")
+                    params.append(sigungu.strip())
+
+                keyword = (q or "").strip()
+                if keyword:
+                    like = f"%{_escape_like(keyword)}%"
+                    where_clauses.append(
+                        "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([like, like, like, like, like])
+
+                where_sql = " AND ".join(where_clauses)
+                total = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM geocode_failures WHERE {where_sql}",
+                        params,
+                    ).fetchone()[0]
+                )
+                rows = conn.execute(
+                    f"""
+                    SELECT *
+                      FROM geocode_failures
+                     WHERE {where_sql}
+                     ORDER BY reason_code ASC, sigungu ASC, name ASC
+                     LIMIT ? OFFSET ?
+                    """,
+                    [*params, page_size, offset],
+                ).fetchall()
+
+                items = []
+                for r in rows:
+                    try:
+                        attempted = json.loads(r["attempted_queries"] or "[]")
+                    except json.JSONDecodeError:
+                        attempted = []
+                    rcode = r["reason_code"]
+                    items.append(
+                        {
+                            "id": r["id"],
+                            "runId": target_run_id,
+                            "storeId": r["store_id"],
+                            "sourceSeqNo": r["source_seq_no"],
+                            "sigungu": r["sigungu"],
+                            "name": r["name"],
+                            "category": r["category"],
+                            "categoryName": _category_display_name(r["category"]),
+                            "address": r["address"],
+                            "reasonCode": rcode,
+                            "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
+                            "reasonDetail": r["reason_detail"],
+                            "attemptedQueries": attempted,
+                            "occurredAt": r["occurred_at"],
+                        }
+                    )
+
                 return {
                     "runId": target_run_id,
-                    "run": self._serialize_run(run_row),
-                    "summaryByReason": [],
-                    "items": [],
-                    "total": 0,
+                    "run": self._serialize_run(run_row) if run_row else None,
+                    "summaryByReason": summary,
+                    "items": items,
+                    "total": total,
                     "page": page,
                     "pageSize": page_size,
                 }
-
-            source_run_id = (
-                int(run_row["failure_ref_run_id"])
-                if run_row is not None and run_row["failure_ref_run_id"] is not None
-                else target_run_id
-            )
-
-            summary_rows = conn.execute(
-                """
-                SELECT reason_code, COUNT(*) AS cnt
-                  FROM geocode_failures
-                 WHERE run_id = ?
-                 GROUP BY reason_code
-                 ORDER BY cnt DESC, reason_code ASC
-                """,
-                (source_run_id,),
-            ).fetchall()
-            summary = [
-                {
-                    "reasonCode": sr["reason_code"],
-                    "reasonLabel": FAIL_REASON_LABELS.get(sr["reason_code"], sr["reason_code"]),
-                    "count": int(sr["cnt"]),
-                }
-                for sr in summary_rows
-            ]
-
-            where_clauses = ["run_id = ?"]
-            params: list = [source_run_id]
-
-            if reason_code and reason_code.strip():
-                where_clauses.append("reason_code = ?")
-                params.append(reason_code.strip())
-            if sigungu and sigungu.strip():
-                where_clauses.append("sigungu = ?")
-                params.append(sigungu.strip())
-
-            keyword = (q or "").strip()
-            if keyword:
-                like = f"%{_escape_like(keyword)}%"
-                where_clauses.append(
-                    "(name LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR sigungu LIKE ? ESCAPE '\\' OR reason_detail LIKE ? ESCAPE '\\' OR store_id LIKE ? ESCAPE '\\')"
-                )
-                params.extend([like, like, like, like, like])
-
-            where_sql = " AND ".join(where_clauses)
-            total = int(
-                conn.execute(
-                    f"SELECT COUNT(*) FROM geocode_failures WHERE {where_sql}",
-                    params,
-                ).fetchone()[0]
-            )
-            rows = conn.execute(
-                f"""
-                SELECT *
-                  FROM geocode_failures
-                 WHERE {where_sql}
-                 ORDER BY reason_code ASC, sigungu ASC, name ASC
-                 LIMIT ? OFFSET ?
-                """,
-                [*params, page_size, offset],
-            ).fetchall()
-
-            items = []
-            for r in rows:
-                try:
-                    attempted = json.loads(r["attempted_queries"] or "[]")
-                except json.JSONDecodeError:
-                    attempted = []
-                rcode = r["reason_code"]
-                items.append(
-                    {
-                        "id": r["id"],
-                        "runId": target_run_id,
-                        "storeId": r["store_id"],
-                        "sourceSeqNo": r["source_seq_no"],
-                        "sigungu": r["sigungu"],
-                        "name": r["name"],
-                        "category": r["category"],
-                        "categoryName": _category_display_name(r["category"]),
-                        "address": r["address"],
-                        "reasonCode": rcode,
-                        "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode),
-                        "reasonDetail": r["reason_detail"],
-                        "attemptedQueries": attempted,
-                        "occurredAt": r["occurred_at"],
-                    }
-                )
-
-            return {
-                "runId": target_run_id,
-                "run": self._serialize_run(run_row) if run_row else None,
-                "summaryByReason": summary,
-                "items": items,
-                "total": total,
-                "page": page,
-                "pageSize": page_size,
-            }
         finally:
             conn.close()
 

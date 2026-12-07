@@ -68,8 +68,11 @@ _BOARD_META_SELECTORS: tuple[str, ...] = (
 )
 
 
-def _extract_board_meta(soup: BeautifulSoup, list_co: int) -> tuple[Optional[int], Optional[int]]:
-    """게시판 메타·페이징 컨테이너를 우선 탐색해 총 건수/총 페이지를 추출하고, 없으면 전체 텍스트로 폴백한다."""
+def _extract_board_meta(
+    soup: BeautifulSoup,
+    list_co: int,
+) -> tuple[Optional[int], Optional[int], bool]:
+    """게시판 메타·페이징 컨테이너를 우선 탐색해 (총 건수, 총 페이지, 명시적 페이지 표기 여부)를 추출한다."""
     total_count: Optional[int] = None
     total_pages: Optional[int] = None
 
@@ -103,10 +106,11 @@ def _extract_board_meta(soup: BeautifulSoup, list_co: int) -> tuple[Optional[int
             if m:
                 total_pages = int(m.group(2).replace(",", ""))
 
+    has_explicit_pages = total_pages is not None
     if total_pages is None and total_count is not None and list_co > 0:
         total_pages = max(1, math.ceil(total_count / list_co))
 
-    return total_count, total_pages
+    return total_count, total_pages, has_explicit_pages
 
 
 def _resolve_column_indices(table) -> dict[str, int]:
@@ -207,7 +211,7 @@ def parse_jge_list_html(
             category_options.append(CategoryOption(value=val, label=label))
 
     # 2. 총 건수 / 총 페이지 추출 (게시판 메타 컨테이너 우선, 없으면 전체 텍스트 폴백)
-    total_count, total_pages = _extract_board_meta(soup, list_co)
+    total_count, total_pages, has_explicit_pages = _extract_board_meta(soup, list_co)
 
     # 3. 사용처 테이블 탐색 (_resolve_column_indices 와 동일한 키워드 집합으로 통일)
     target_table = None
@@ -252,7 +256,18 @@ def parse_jge_list_html(
             continue
         if len(cells) == 1:
             cell_text = cells[0].get_text(" ", strip=True)
-            if any(k in cell_text for k in ("데이터가 없", "검색된 내용", "등록된 게시물", "결과가 없")):
+            if any(
+                k in cell_text
+                for k in (
+                    "데이터가 없",
+                    "검색된 내용",
+                    "등록된 게시물",
+                    "결과가 없",
+                    "조회된",
+                    "내역이 없",
+                    "자료가 없",
+                )
+            ):
                 empty_notice_found = True
             continue
         if len(cells) <= required_max_idx:
@@ -294,10 +309,21 @@ def parse_jge_list_html(
             )
         )
 
-    if not records and not empty_notice_found and not allow_empty:
+    if not records and not empty_notice_found and total_count != 0 and not allow_empty:
         raise DomStructureError(
             "jge.go.kr 사용처 테이블에서 유효한 행을 파싱하지 못했습니다 (컬럼 구조 변경 의심)."
         )
+
+    # 명시적 페이지 표기가 없고 서버가 listCo보다 적은 실제 페이지 크기로 응답한 경우 total_pages를 보정한다.
+    if (
+        not has_explicit_pages
+        and total_count is not None
+        and total_count > 0
+        and records
+        and len(records) < list_co
+        and len(records) < total_count
+    ):
+        total_pages = max(1, math.ceil(total_count / len(records)))
 
     return ParsedPage(
         records=records,

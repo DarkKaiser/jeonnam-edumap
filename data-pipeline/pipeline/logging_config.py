@@ -98,7 +98,6 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
                 self.stream = self._open()
             msg = f"{formatted_msg}{self.terminator}"
             msg_bytes = len(msg.encode(self.encoding or "utf-8", errors="replace"))
-            self.stream.flush()
             try:
                 current_size = os.fstat(self.stream.fileno()).st_size
             except (OSError, AttributeError, ValueError):
@@ -307,7 +306,7 @@ def load_log_config_from_env(
     data_dir: Optional[Path] = None,
 ) -> LogConfig:
     """환경변수에서 파일 로깅 설정을 읽어 LogConfig를 생성한다."""
-    base_data_dir = data_dir or Path(os.getenv("DATA_DIR", "/data"))
+    base_data_dir = data_dir or Path((os.getenv("DATA_DIR") or "/data").strip() or "/data")
     raw_log_dir = (os.getenv("LOG_DIR") or "").strip()
     log_dir = Path(raw_log_dir) if raw_log_dir else (base_data_dir / "logs")
 

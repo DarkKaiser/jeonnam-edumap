@@ -539,8 +539,44 @@ def test_h1_h3_s3_stale_running_auto_recover_dirty_cookie_and_keepalive_headers(
             timeout=5,
         )
         assert r_logout.status_code == 200
+
+        # L-3: 재로그인 성공 시 요청 쿠키에 남아 있던 기존 세션 토큰은 서버에서 즉시 폐기
+        r_login1 = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "pw"}, timeout=5)
+        assert r_login1.status_code == 200
+        old_tok = http.cookies.get(SESSION_COOKIE_NAME)
+        assert old_tok and authenticator.sessions.get_session(old_tok) is not None
+
+        r_login2 = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "pw"}, timeout=5)
+        assert r_login2.status_code == 200
+        new_tok = http.cookies.get(SESSION_COOKIE_NAME)
+        assert new_tok and new_tok != old_tok
+        assert authenticator.sessions.get_session(old_tok) is None
+        assert authenticator.sessions.get_session(new_tok) is not None
     finally:
         http.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_m8_read_log_tail_lines_enforces_max_scan_bytes_for_newline_free_file(tmp_path: Path):
+    """M-8: 개행이 전혀 없는 대용량 로그 파일도 max_scan_bytes 상한 내에서 안전하게 tail을 반환한다."""
+    from pipeline.admin_server import AdminRequestHandler
+
+    huge_single_line = tmp_path / "no_newline.log"
+    payload = b"A" * (256 * 1024) + b"TAIL_MARKER_END"
+    huge_single_line.write_bytes(payload)
+
+    with huge_single_line.open("rb") as fp:
+        lines, total_lines, matched_lines, tail_only = AdminRequestHandler._read_log_tail_lines(
+            fp,
+            len(payload),
+            max_lines=100,
+            max_scan_bytes=64 * 1024,
+        )
+    assert tail_only is True
+    assert total_lines is None
+    assert matched_lines is None
+    assert len(lines) == 1
+    assert lines[0].endswith("TAIL_MARKER_END")
+    assert len(lines[0]) <= 4096

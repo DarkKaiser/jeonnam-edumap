@@ -434,3 +434,36 @@ def test_c2_c3_s4_header_variants_meta_container_priority_and_stop_event():
     fetcher = JgeFetcher(delay_seconds=0.0, stop_event=stop_evt)
     with pytest.raises(InterruptedError):
         fetcher.fetch_page(curr_page=1)
+
+
+def test_l1_empty_notice_variants_and_effective_page_size_correction():
+    """L-1: 확장 빈 결과 문구/총 0건 허용 및 서버 실제 페이지 크기 기반 total_pages 보정을 검증한다."""
+    empty_notice_html = """
+    <html><body>
+      <div class="board_info">총 0건</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody><tr><td colspan="5">조회된 내역이 없습니다.</td></tr></tbody>
+      </table>
+    </body></html>
+    """
+    parsed_empty = parse_jge_list_html(empty_notice_html, list_co=50, allow_empty=False)
+    assert parsed_empty.records == []
+    assert parsed_empty.total_count == 0
+
+    # 명시적 페이지 표기 없이 listCo=50 요청에 서버가 2건씩만 응답하고 총 10건인 경우 total_pages=5로 보정
+    small_page_html = """
+    <html><body>
+      <div class="board_info">총 10건</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>10</td><td>여수</td><td>서점A</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+          <tr><td>9</td><td>여수</td><td>서점B</td><td>서점</td><td>여수시 중앙로 2</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    parsed_small = parse_jge_list_html(small_page_html, list_co=50)
+    assert parsed_small.total_count == 10
+    assert parsed_small.total_pages == 5

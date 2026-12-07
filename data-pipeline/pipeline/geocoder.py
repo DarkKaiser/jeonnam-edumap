@@ -44,8 +44,8 @@ _FLOOR_UNIT_RE = re.compile(
     r"(?:(?:^|\s|(?<=[가-힣A-Za-z]))지하\s*\d+층"
     r"|(?:^|\s|(?<=[가-힣]))[Bb]\d+(?:,\d+)*층"
     r"|(?<!\d)\d+(?:,\d+)*층"
-    r"|(?<!\d)\d+(?:,\d+)*호(?:실)?(?=$|[\s,.)/])"
-    r"|(?<!\d)\d+동\s*\d+호(?:실)?(?=$|[\s,.)/])"
+    r"|(?<![\d-])\d+(?:,\d+)*호(?:실)?(?=$|[\s,.)/])"
+    r"|(?<![\d-])\d+동\s*\d+호(?:실)?(?=$|[\s,.)/])"
     r"|외\s*\d+필지|외\s*\d+-\d+).*$"
 )
 _ROAD_CORE_RE = re.compile(
@@ -135,6 +135,48 @@ _KNOWN_ADDRESS_TYPOS: tuple[tuple[str, str], ...] = (
 )
 _TONG_BAN_RE = re.compile(r"\s+\d+/\d+\b.*$")
 _URL_RE = re.compile(r"^https?://", re.I)
+# H-2: '전남 외' 주소의 시·도 및 시·군·구 추출 규칙 (키워드 폴백 전국 오매핑 방지)
+_OUTSIDE_SIDO_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:서울특별시|서울시|서울)(?:\s+|$)"), "서울"),
+    (re.compile(r"^(?:부산광역시|부산시|부산)(?:\s+|$)"), "부산"),
+    (re.compile(r"^(?:대구광역시|대구시|대구)(?:\s+|$)"), "대구"),
+    (re.compile(r"^(?:인천광역시|인천시|인천)(?:\s+|$)"), "인천"),
+    (re.compile(r"^(?:광주광역시|광주)(?:\s+|$)"), "광주"),
+    (re.compile(r"^(?:대전광역시|대전시|대전)(?:\s+|$)"), "대전"),
+    (re.compile(r"^(?:울산광역시|울산시|울산)(?:\s+|$)"), "울산"),
+    (re.compile(r"^(?:세종특별자치시|세종시|세종)(?:\s+|$)"), "세종"),
+    (re.compile(r"^(?:경기도|경기)(?:\s+|$)"), "경기"),
+    (re.compile(r"^(?:강원특별자치도|강원도|강원)(?:\s+|$)"), "강원"),
+    (re.compile(r"^(?:충청북도|충북)(?:\s+|$)"), "충북"),
+    (re.compile(r"^(?:충청남도|충남)(?:\s+|$)"), "충남"),
+    (re.compile(r"^(?:전북특별자치도|전라북도|전북)(?:\s+|$)"), "전북"),
+    (re.compile(r"^(?:경상북도|경북)(?:\s+|$)"), "경북"),
+    (re.compile(r"^(?:경상남도|경남)(?:\s+|$)"), "경남"),
+    (re.compile(r"^(?:제주특별자치도|제주도|제주)(?:\s+|$)"), "제주"),
+)
+_OUTSIDE_SUB_REGION_RE = re.compile(r"^([가-힣]{1,6}(?:시|군|구))(?=\s|$)")
+_GWANGJU_5GU_RE = re.compile(r"^((?:동|서|남|북|광산)구)(?=\s|$)")
+_SIDO_FULL_TO_SHORT: dict[str, str] = {
+    "서울특별시": "서울",
+    "부산광역시": "부산",
+    "대구광역시": "대구",
+    "인천광역시": "인천",
+    "광주광역시": "광주",
+    "대전광역시": "대전",
+    "울산광역시": "울산",
+    "세종특별자치시": "세종",
+    "경기도": "경기",
+    "강원특별자치도": "강원",
+    "강원도": "강원",
+    "충청북도": "충북",
+    "충청남도": "충남",
+    "전북특별자치도": "전북",
+    "전라북도": "전북",
+    "경상북도": "경북",
+    "경상남도": "경남",
+    "제주특별자치도": "제주",
+    "제주도": "제주",
+}
 DEFAULT_ADDRESS_TYPOS_FILENAME = "address_typos.json"
 DEFAULT_GEOCODE_CACHE_DB_NAME = "geocode_cache.db"
 LEGACY_GEOCODE_CACHE_JSON_NAME = "geocode_cache.json"
@@ -369,6 +411,38 @@ def extract_eupmyeondong(
     return None
 
 
+def extract_outside_region(address: str) -> Optional[tuple[str, Optional[str]]]:
+    """'전남 외' 주소 앞부분에서 (시·도 약칭, 시·군·구)를 추출한다. 지역 정보가 없으면 None."""
+    cleaned = re.sub(r"\s+", " ", (address or "").strip())
+    if not cleaned:
+        return None
+    if cleaned.startswith(OFFICIAL_METRO_PREFIX):
+        rest = cleaned[len(OFFICIAL_METRO_PREFIX) :].strip()
+        gu_match = _GWANGJU_5GU_RE.match(rest)
+        if gu_match:
+            return ("광주", gu_match.group(1))
+        return None
+    for pattern, sido_short in _OUTSIDE_SIDO_RULES:
+        m = pattern.match(cleaned)
+        if m:
+            rest = cleaned[m.end() :].strip()
+            sub_match = _OUTSIDE_SUB_REGION_RE.match(rest)
+            return (sido_short, sub_match.group(1) if sub_match else None)
+    return None
+
+
+def _sido_matches_text(expected_sido: str, text: str) -> bool:
+    """카카오/네이버 응답의 시·도 문자열이 기대 시·도 약칭('서울', '광주' 등)과 일치하는지 확인한다."""
+    if not text:
+        return False
+    if expected_sido in text:
+        return True
+    for full_name, short_name in _SIDO_FULL_TO_SHORT.items():
+        if short_name == expected_sido and full_name in text:
+            return True
+    return False
+
+
 def _is_too_generic_store_name(name: str) -> bool:
     """단독 키워드 매칭 시 동일 시·군 내 엉뚱한 매장으로 오매핑될 위험이 큰 상호인지 판별한다."""
     compact = re.sub(r"\s+", "", clean_store_name_for_keyword(name))
@@ -516,6 +590,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         session: Optional[requests.Session] = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.5,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         if not rest_api_key.strip():
             raise GeocoderAuthError("KAKAO_REST_API_KEY가 설정되지 않았습니다.")
@@ -524,31 +599,68 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         self.session = session or requests.Session()
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
+        self.stop_event = stop_event
+
+    def _check_cancelled(self) -> None:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InterruptedError("서버 종료 요청으로 카카오 지오코딩이 중단되었습니다.")
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        if seconds <= 0:
+            self._check_cancelled()
+            return
+        if self.stop_event is not None:
+            if self.stop_event.wait(timeout=seconds):
+                raise InterruptedError("서버 종료 요청으로 카카오 지오코딩이 중단되었습니다.")
+            return
+        time.sleep(seconds)
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"KakaoAK {self.rest_api_key}"}
 
     @staticmethod
-    def _doc_matches_sigungu(doc: dict, expected_sigungu: Optional[str]) -> bool:
-        if not expected_sigungu or expected_sigungu == "전남 외":
+    def _doc_matches_sigungu(
+        doc: dict,
+        expected_sigungu: Optional[str],
+        expected_sido: Optional[str] = None,
+    ) -> bool:
+        has_sigungu = bool(expected_sigungu and expected_sigungu != "전남 외")
+        has_sido = bool(expected_sido)
+        if not has_sigungu and not has_sido:
             return True
-        short_name = expected_sigungu[:-1] if len(expected_sigungu) >= 2 else expected_sigungu
 
-        # 1순위: 카카오 address.json 응답의 구조화 시·군 필드(region_2depth_name) 검증
-        structured_regions: list[str] = []
+        short_name = (
+            expected_sigungu[:-1]
+            if (expected_sigungu and len(expected_sigungu) >= 2)
+            else (expected_sigungu or "")
+        )
+
+        # 1순위: 카카오 address.json 응답의 구조화 시·도/시·군 필드(region_1depth_name, region_2depth_name) 검증
+        structured_r1: list[str] = []
+        structured_r2: list[str] = []
         for nested_key in ("road_address", "address"):
             nested = doc.get(nested_key)
             if isinstance(nested, dict):
+                r1 = str(nested.get("region_1depth_name") or "").strip()
                 r2 = str(nested.get("region_2depth_name") or "").strip()
+                if r1:
+                    structured_r1.append(r1)
                 if r2:
-                    structured_regions.append(r2)
-        if structured_regions:
-            return any(
-                r2 == expected_sigungu
-                or r2 == short_name
-                or expected_sigungu in r2.split()
-                for r2 in structured_regions
-            )
+                    structured_r2.append(r2)
+
+        if structured_r1 or structured_r2:
+            if has_sido and structured_r1:
+                if not any(_sido_matches_text(expected_sido or "", r1) for r1 in structured_r1):
+                    return False
+            if has_sigungu and structured_r2:
+                return any(
+                    r2 == expected_sigungu
+                    or r2 == short_name
+                    or (expected_sigungu or "") in r2.split()
+                    for r2 in structured_r2
+                )
+            if has_sido and structured_r1 and not has_sigungu:
+                return True
 
         # 2순위: 키워드 검색 등 구조화 필드가 없는 응답은 address_name/road_address_name 검증
         addr_text = " ".join(
@@ -563,10 +675,16 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         if not addr_text.strip():
             # 주소 메타가 없는 모의 응답 등은 기존 동작 호환을 위해 허용
             return True
+        if has_sido and not _sido_matches_text(expected_sido or "", addr_text):
+            return False
+        if not has_sigungu:
+            return True
+        assert expected_sigungu is not None
         return expected_sigungu in addr_text or (
             f"전남 {short_name}" in addr_text
             or f"전라남도 {short_name}" in addr_text
             or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
+            or (has_sido and f"{expected_sido} {short_name}" in addr_text)
         )
 
     @staticmethod
@@ -596,6 +714,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         *,
         size: int = 1,
         expected_sigungu: Optional[str] = None,
+        expected_sido: Optional[str] = None,
         preferred_eupmyeondong: Optional[str] = None,
         strict_eupmyeondong: bool = False,
         reject_region_center: bool = False,
@@ -603,6 +722,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         resp = None
         last_transient: Optional[str] = None
         for attempt in range(self.max_retries + 1):
+            self._check_cancelled()
             try:
                 resp = self.session.get(
                     url,
@@ -614,7 +734,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 last_transient = f"카카오 API 네트워크 오류: {exc}"
                 if attempt < self.max_retries:
                     if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                        self._sleep_interruptible(self.retry_backoff_seconds * (2**attempt))
                     continue
                 logger.warning("카카오 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
                 raise GeocoderTransientError(last_transient) from exc
@@ -629,14 +749,14 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                         resp, self.retry_backoff_seconds * (2**attempt)
                     )
                     if wait_sec > 0:
-                        time.sleep(wait_sec)
+                        self._sleep_interruptible(wait_sec)
                     continue
                 raise GeocoderQuotaError("카카오 로컬 API 호출 한도를 초과했습니다 (HTTP 429).")
-            if resp.status_code >= 500:
+            if resp.status_code == 408 or resp.status_code >= 500:
                 last_transient = f"카카오 API 서버 오류 (HTTP {resp.status_code})"
                 if attempt < self.max_retries:
                     if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                        self._sleep_interruptible(self.retry_backoff_seconds * (2**attempt))
                     continue
                 logger.warning("카카오 API 일시 서버 오류 (%d): %s", resp.status_code, query)
                 raise GeocoderTransientError(last_transient)
@@ -661,7 +781,9 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 continue
             if reject_region_center and self._is_imprecise_address_doc(doc):
                 continue
-            if expected_sigungu and not self._doc_matches_sigungu(doc, expected_sigungu):
+            if (expected_sigungu or expected_sido) and not self._doc_matches_sigungu(
+                doc, expected_sigungu, expected_sido=expected_sido
+            ):
                 continue
             try:
                 lat = float(doc["y"])
@@ -690,13 +812,15 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         self,
         query: str,
         expected_sigungu: Optional[str] = None,
+        expected_sido: Optional[str] = None,
     ) -> Optional[tuple[float, float]]:
-        size = 5 if expected_sigungu and expected_sigungu != "전남 외" else 1
+        size = 5 if (expected_sigungu and expected_sigungu != "전남 외") or expected_sido else 1
         return self._request(
             self.ADDRESS_URL,
             query,
             size=size,
             expected_sigungu=expected_sigungu,
+            expected_sido=expected_sido,
             reject_region_center=True,
         )
 
@@ -706,13 +830,21 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         expected_sigungu: Optional[str] = None,
         preferred_eupmyeondong: Optional[str] = None,
         strict_eupmyeondong: bool = False,
+        expected_sido: Optional[str] = None,
     ) -> Optional[tuple[float, float]]:
-        size = 5 if (expected_sigungu and expected_sigungu != "전남 외") or preferred_eupmyeondong else 1
+        size = (
+            5
+            if (expected_sigungu and expected_sigungu != "전남 외")
+            or expected_sido
+            or preferred_eupmyeondong
+            else 1
+        )
         return self._request(
             self.KEYWORD_URL,
             keyword,
             size=size,
             expected_sigungu=expected_sigungu,
+            expected_sido=expected_sido,
             preferred_eupmyeondong=preferred_eupmyeondong,
             strict_eupmyeondong=strict_eupmyeondong,
         )
@@ -731,6 +863,7 @@ class NaverGeocoderClient(BaseGeocoderClient):
         session: Optional[requests.Session] = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.5,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         if not client_id.strip() or not client_secret.strip():
             raise GeocoderAuthError("NAVER_NCP_CLIENT_ID / SECRET이 설정되지 않았습니다.")
@@ -740,31 +873,69 @@ class NaverGeocoderClient(BaseGeocoderClient):
         self.session = session or requests.Session()
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
+        self.stop_event = stop_event
+
+    def _check_cancelled(self) -> None:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InterruptedError("서버 종료 요청으로 네이버 지오코딩이 중단되었습니다.")
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        if seconds <= 0:
+            self._check_cancelled()
+            return
+        if self.stop_event is not None:
+            if self.stop_event.wait(timeout=seconds):
+                raise InterruptedError("서버 종료 요청으로 네이버 지오코딩이 중단되었습니다.")
+            return
+        time.sleep(seconds)
 
     @staticmethod
-    def _addr_matches_sigungu(addr: dict, expected_sigungu: Optional[str]) -> bool:
-        if not expected_sigungu or expected_sigungu == "전남 외":
+    def _addr_matches_sigungu(
+        addr: dict,
+        expected_sigungu: Optional[str],
+        expected_sido: Optional[str] = None,
+    ) -> bool:
+        has_sigungu = bool(expected_sigungu and expected_sigungu != "전남 외")
+        has_sido = bool(expected_sido)
+        if not has_sigungu and not has_sido:
             return True
-        short_name = expected_sigungu[:-1] if len(expected_sigungu) >= 2 else expected_sigungu
+        short_name = (
+            expected_sigungu[:-1]
+            if (expected_sigungu and len(expected_sigungu) >= 2)
+            else (expected_sigungu or "")
+        )
 
-        # 1순위: addressElements 내 SIGUGUN 구조화 필드 검증
+        # 1순위: addressElements 내 SIDO / SIGUGUN 구조화 필드 검증
         elements = addr.get("addressElements")
         if isinstance(elements, list):
+            sido_names: list[str] = []
             sigungu_names: list[str] = []
             for elem in elements:
                 if not isinstance(elem, dict):
                     continue
                 types = elem.get("types")
+                if isinstance(types, list) and "SIDO" in types:
+                    for key in ("longName", "shortName"):
+                        val = str(elem.get(key) or "").strip()
+                        if val:
+                            sido_names.append(val)
                 if isinstance(types, list) and "SIGUGUN" in types:
                     for key in ("longName", "shortName"):
                         val = str(elem.get(key) or "").strip()
                         if val:
                             sigungu_names.append(val)
-            if sigungu_names:
+            if has_sido and sido_names:
+                if not any(_sido_matches_text(expected_sido or "", v) for v in sido_names):
+                    return False
+            if has_sigungu and sigungu_names:
                 return any(
-                    v == expected_sigungu or v == short_name or expected_sigungu in v.split()
+                    v == expected_sigungu
+                    or v == short_name
+                    or (expected_sigungu or "") in v.split()
                     for v in sigungu_names
                 )
+            if has_sido and sido_names and not has_sigungu:
+                return True
 
         # 2순위: roadAddress / jibunAddress 문자열 검증
         addr_text = " ".join(
@@ -778,19 +949,27 @@ class NaverGeocoderClient(BaseGeocoderClient):
         )
         if not addr_text.strip():
             return True
+        if has_sido and not _sido_matches_text(expected_sido or "", addr_text):
+            return False
+        if not has_sigungu:
+            return True
+        assert expected_sigungu is not None
         return expected_sigungu in addr_text or (
             f"전남 {short_name}" in addr_text
             or f"전라남도 {short_name}" in addr_text
             or f"{OFFICIAL_METRO_PREFIX} {short_name}" in addr_text
+            or (has_sido and f"{expected_sido} {short_name}" in addr_text)
         )
 
     def geocode_address(
         self,
         query: str,
         expected_sigungu: Optional[str] = None,
+        expected_sido: Optional[str] = None,
     ) -> Optional[tuple[float, float]]:
         resp = None
         for attempt in range(self.max_retries + 1):
+            self._check_cancelled()
             try:
                 resp = self.session.get(
                     self.URL,
@@ -804,7 +983,7 @@ class NaverGeocoderClient(BaseGeocoderClient):
             except requests.RequestException as exc:
                 if attempt < self.max_retries:
                     if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                        self._sleep_interruptible(self.retry_backoff_seconds * (2**attempt))
                     continue
                 logger.warning("네이버 지오코딩 네트워크 오류 (query=%s): %s", query, exc)
                 raise GeocoderTransientError(f"네이버 API 네트워크 오류: {exc}") from exc
@@ -817,13 +996,13 @@ class NaverGeocoderClient(BaseGeocoderClient):
                         resp, self.retry_backoff_seconds * (2**attempt)
                     )
                     if wait_sec > 0:
-                        time.sleep(wait_sec)
+                        self._sleep_interruptible(wait_sec)
                     continue
                 raise GeocoderQuotaError("네이버 Geocoding API 호출 한도 초과 (HTTP 429)")
-            if resp.status_code >= 500:
+            if resp.status_code == 408 or resp.status_code >= 500:
                 if attempt < self.max_retries:
                     if self.retry_backoff_seconds > 0:
-                        time.sleep(self.retry_backoff_seconds * (2**attempt))
+                        self._sleep_interruptible(self.retry_backoff_seconds * (2**attempt))
                     continue
                 raise GeocoderTransientError(f"네이버 API 서버 오류 (HTTP {resp.status_code})")
             if resp.status_code != 200:
@@ -843,7 +1022,9 @@ class NaverGeocoderClient(BaseGeocoderClient):
         for addr in addresses:
             if not isinstance(addr, dict):
                 continue
-            if expected_sigungu and not self._addr_matches_sigungu(addr, expected_sigungu):
+            if (expected_sigungu or expected_sido) and not self._addr_matches_sigungu(
+                addr, expected_sigungu, expected_sido=expected_sido
+            ):
                 continue
             try:
                 return float(addr["y"]), float(addr["x"])
@@ -865,11 +1046,12 @@ class GeocodeCache:
         self._pending_deletes: set[str] = set()
         self.load()
 
-    def _connect_sqlite(self) -> sqlite3.Connection:
+    def _connect_sqlite(self, *, set_wal: bool = False) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.path), timeout=10.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        if set_wal:
+            conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA journal_size_limit=67108864")
         return conn
@@ -879,7 +1061,7 @@ class GeocodeCache:
         self._pending_upserts.clear()
         self._pending_deletes.clear()
         try:
-            conn = self._connect_sqlite()
+            conn = self._connect_sqlite(set_wal=True)
             try:
                 conn.executescript(_SQLITE_CACHE_SCHEMA_SQL)
                 rows = conn.execute("SELECT * FROM geocode_cache").fetchall()
@@ -921,7 +1103,7 @@ class GeocodeCache:
                 )
             except OSError:
                 logger.warning("SQLite 지오코딩 캐시 초기화 실패(%s): %s", self.path, exc)
-            conn = self._connect_sqlite()
+            conn = self._connect_sqlite(set_wal=True)
             try:
                 conn.executescript(_SQLITE_CACHE_SCHEMA_SQL)
             finally:
@@ -1162,6 +1344,18 @@ class GeocodeCache:
         os.replace(tmp_path, self.path)
         self._dirty = False
 
+    def checkpoint_wal(self) -> None:
+        """SQLite WAL 로그를 메인 DB 파일로 정리(TRUNCATE)한다."""
+        if not self._is_sqlite or not self.path.exists():
+            return
+        conn = self._connect_sqlite()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            conn.close()
+
 
 class StoreGeocoder:
     """3단계 폴백 + 100건 단위 원자적 체크포인트 지오코딩 오케스트레이터."""
@@ -1188,6 +1382,8 @@ class StoreGeocoder:
         self.failed_cache_retry_days = max(0, int(failed_cache_retry_days))
         self.max_consecutive_transient_errors = max(0, int(max_consecutive_transient_errors))
         self.stop_event = stop_event
+        if stop_event is not None and hasattr(client, "stop_event") and getattr(client, "stop_event") is None:
+            setattr(client, "stop_event", stop_event)
         resolved_typos_path = (
             address_typos_path
             if address_typos_path is not None
@@ -1205,15 +1401,19 @@ class StoreGeocoder:
         try:
             addr_sig = inspect.signature(client.geocode_address)
             self._address_accepts_sigungu = "expected_sigungu" in addr_sig.parameters
+            self._address_accepts_sido = "expected_sido" in addr_sig.parameters
         except (TypeError, ValueError):
             self._address_accepts_sigungu = False
+            self._address_accepts_sido = False
         try:
             sig = inspect.signature(client.geocode_keyword)
             self._keyword_accepts_sigungu = "expected_sigungu" in sig.parameters
+            self._keyword_accepts_sido = "expected_sido" in sig.parameters
             self._keyword_accepts_emd = "preferred_eupmyeondong" in sig.parameters
             self._keyword_accepts_strict_emd = "strict_eupmyeondong" in sig.parameters
         except (TypeError, ValueError):
             self._keyword_accepts_sigungu = False
+            self._keyword_accepts_sido = False
             self._keyword_accepts_emd = False
             self._keyword_accepts_strict_emd = False
         self._supports_keyword = bool(
@@ -1224,7 +1424,7 @@ class StoreGeocoder:
         """캐시 엔트리를 재사용할지 여부를 판별한다(성공 좌표 재검증 + 실패 캐시 쿨다운 지원)."""
         if cached.latitude is not None and cached.longitude is not None:
             return is_valid_coordinate(cached.latitude, cached.longitude, sigungu)
-        if cached.stage == "online_url":
+        if cached.stage in ("online_url", "empty_address"):
             return True
         if not self.retry_failed_cache:
             return True
@@ -1293,6 +1493,13 @@ class StoreGeocoder:
         api_calls = 0
         out_of_bounds_sample: Optional[tuple[str, str, float, float]] = None
         attempted_queries: list[str] = []
+        outside_region = (
+            extract_outside_region(store.address) if store.sigungu == "전남 외" else None
+        )
+        expected_sido: Optional[str] = outside_region[0] if outside_region else None
+        expected_sigungu: Optional[str] = (
+            outside_region[1] if outside_region else store.sigungu
+        )
 
         # 1~3단계 주소 검색
         for stage, query in build_fallback_address_queries(
@@ -1304,7 +1511,13 @@ class StoreGeocoder:
             attempted_queries.append(f"{stage}:{query}")
             api_calls += 1
             try:
-                if self._address_accepts_sigungu:
+                if self._address_accepts_sigungu and self._address_accepts_sido:
+                    coords = self.client.geocode_address(
+                        query,
+                        expected_sigungu=expected_sigungu,
+                        expected_sido=expected_sido,
+                    )
+                elif self._address_accepts_sigungu:
                     coords = self.client.geocode_address(query, expected_sigungu=store.sigungu)
                 else:
                     coords = self.client.geocode_address(query)
@@ -1339,7 +1552,8 @@ class StoreGeocoder:
                     out_of_bounds_sample = (stage, query, coords[0], coords[1])
 
         # 3단계 최종 폴백: 키워드 검색을 지원하는 클라이언트(카카오 등)에서만 실행
-        if self._supports_keyword:
+        # H-2: '전남 외' 매장은 주소에서 시·도가 확인된 경우에만 지역 접두사와 함께 키워드 폴백을 허용해 전국 오매핑 차단
+        if self._supports_keyword and (store.sigungu != "전남 외" or outside_region is not None):
             keyword_candidates: list[tuple[str, str]] = []
             seen_keywords: set[str] = set()
             expected_emd = extract_eupmyeondong(
@@ -1348,6 +1562,9 @@ class StoreGeocoder:
                 extra_typos=self.extra_address_typos,
             )
             generic_name = _is_too_generic_store_name(store.name)
+            outside_prefix = (
+                " ".join(filter(None, outside_region)) if outside_region is not None else ""
+            )
 
             def _add_kw(stage_name: str, kw: Optional[str]) -> None:
                 v = re.sub(r"\s+", " ", (kw or "").strip())
@@ -1364,30 +1581,21 @@ class StoreGeocoder:
                     _add_kw("stage3_emd_clean_keyword", f"{store.sigungu} {expected_emd} {cleaned_name_emd}")
 
             if not generic_name:
-                base_keyword = (
-                    f"{store.sigungu} {store.name}"
-                    if store.sigungu != "전남 외"
-                    else store.name
-                )
+                region_prefix = store.sigungu if store.sigungu != "전남 외" else outside_prefix
+                base_keyword = f"{region_prefix} {store.name}".strip()
                 _add_kw("stage3_keyword", base_keyword)
 
                 cleaned_name = clean_store_name_for_keyword(store.name)
                 if cleaned_name and cleaned_name != store.name.strip() and not _is_too_generic_store_name(cleaned_name):
-                    clean_kw = (
-                        f"{store.sigungu} {cleaned_name}"
-                        if store.sigungu != "전남 외"
-                        else cleaned_name
-                    )
+                    clean_kw = f"{region_prefix} {cleaned_name}".strip()
                     _add_kw("stage3_clean_keyword", clean_kw)
 
-            _add_kw(
-                "stage3_building_keyword",
-                extract_building_keyword(
-                    store.address,
-                    store.sigungu,
-                    extra_typos=self.extra_address_typos,
-                ),
+            bldg_kw = extract_building_keyword(
+                store.address,
+                store.sigungu if store.sigungu != "전남 외" else outside_prefix,
+                extra_typos=self.extra_address_typos,
             )
+            _add_kw("stage3_building_keyword", bldg_kw)
 
             for kw_stage, kw in keyword_candidates:
                 self._check_cancelled()
@@ -1399,27 +1607,18 @@ class StoreGeocoder:
                     and kw_stage in ("stage3_emd_keyword", "stage3_emd_clean_keyword")
                 )
                 try:
-                    if (
-                        self._keyword_accepts_sigungu
-                        and self._keyword_accepts_emd
-                        and self._keyword_accepts_strict_emd
-                    ):
-                        coords = self.client.geocode_keyword(
-                            kw,
-                            expected_sigungu=store.sigungu,
-                            preferred_eupmyeondong=expected_emd,
-                            strict_eupmyeondong=strict_emd,
+                    kw_kwargs: dict[str, object] = {}
+                    if self._keyword_accepts_sigungu:
+                        kw_kwargs["expected_sigungu"] = (
+                            expected_sigungu if self._keyword_accepts_sido else store.sigungu
                         )
-                    elif self._keyword_accepts_sigungu and self._keyword_accepts_emd:
-                        coords = self.client.geocode_keyword(
-                            kw,
-                            expected_sigungu=store.sigungu,
-                            preferred_eupmyeondong=expected_emd,
-                        )
-                    elif self._keyword_accepts_sigungu:
-                        coords = self.client.geocode_keyword(kw, expected_sigungu=store.sigungu)
-                    else:
-                        coords = self.client.geocode_keyword(kw)
+                    if self._keyword_accepts_sido:
+                        kw_kwargs["expected_sido"] = expected_sido
+                    if self._keyword_accepts_emd:
+                        kw_kwargs["preferred_eupmyeondong"] = expected_emd
+                    if self._keyword_accepts_strict_emd:
+                        kw_kwargs["strict_eupmyeondong"] = strict_emd
+                    coords = self.client.geocode_keyword(kw, **kw_kwargs)  # type: ignore[arg-type]
                 except GeocoderTransientError as exc:
                     return (
                         GeocodeResult(
@@ -1529,7 +1728,22 @@ class StoreGeocoder:
         consecutive_transient_errors = 0
         completed_all = False
         # 동일 주소(같은 건물·상가) 다수 매장의 중복 주소 API 호출을 줄이기 위한 세션 내 주소 캐시
+        # M-3: 상호명 가나다순 정렬 순서에 무관하게 기존 유효 주소 좌표를 재활용할 수 있도록 1패스 사전 워밍업
         address_stage_cache: dict[tuple[str, str], GeocodeResult] = {}
+        for store in stores:
+            addr_key = (store.sigungu, (store.address or "").strip())
+            if not addr_key[1] or addr_key in address_stage_cache:
+                continue
+            key = self._cache_key(store)
+            cached = self.cache.get(key)
+            if (
+                cached is not None
+                and cached.latitude is not None
+                and cached.longitude is not None
+                and cached.stage in _ADDRESS_ONLY_STAGES
+                and is_valid_coordinate(cached.latitude, cached.longitude, store.sigungu)
+            ):
+                address_stage_cache[addr_key] = cached
 
         try:
             for store in stores:
@@ -1545,13 +1759,19 @@ class StoreGeocoder:
                     cache_hits += 1
                     succeeded += 1
                     cached_meta = self.cache.get(key)
+                    # M-2: 캐시 엔트리가 실제 유효 좌표를 보유할 때만 stage/matched_query를 계승해 실패 메타 오매핑 차단
+                    has_valid_cached_meta = (
+                        cached_meta is not None
+                        and cached_meta.latitude is not None
+                        and cached_meta.longitude is not None
+                    )
                     reused_res = GeocodeResult(
                         latitude=store.latitude,
                         longitude=store.longitude,
-                        matched_query=cached_meta.matched_query if cached_meta else None,
+                        matched_query=cached_meta.matched_query if has_valid_cached_meta else None,
                         stage=(
                             cached_meta.stage
-                            if cached_meta and cached_meta.stage
+                            if has_valid_cached_meta and cached_meta.stage
                             else "reused"
                         ),
                     )
@@ -1656,6 +1876,8 @@ class StoreGeocoder:
                 self.cache.prune_stale(active_keys)
             # 중간에 인증/할당량/회로차단기 예외가 발생하더라도 지금까지 성공한 캐시는 반드시 저장
             self.cache.save()
+            if hasattr(self.cache, "checkpoint_wal"):
+                self.cache.checkpoint_wal()
 
         if self.failed_csv_path is not None:
             self._write_failed_csv(failed_records)

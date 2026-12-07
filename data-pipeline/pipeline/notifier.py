@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
@@ -24,6 +25,8 @@ class NotifyConfig:
     app_key: str
     application_id: str = "jeonnam-edumap-server"
     timeout_seconds: float = 10.0
+    max_retries: int = 1
+    retry_delay_seconds: float = 1.0
 
     def validate(self) -> None:
         if not self.url.strip():
@@ -125,6 +128,8 @@ class NotifyClient(BaseNotifier):
             app_key=config.app_key.strip(),
             application_id=config.application_id.strip(),
             timeout_seconds=config.timeout_seconds,
+            max_retries=max(0, int(config.max_retries)),
+            retry_delay_seconds=max(0.0, float(config.retry_delay_seconds)),
         )
         self._injected_session = session
         self._thread_local = threading.local()
@@ -162,33 +167,62 @@ class NotifyClient(BaseNotifier):
             "X-Application-Id": self.config.application_id,
         }
 
-        try:
-            resp = self._get_session().post(
-                self.config.url,
-                json=payload,
-                headers=headers,
-                timeout=self.config.timeout_seconds,
-            )
-            if 200 <= resp.status_code < 300:
-                return True
-            body = (resp.text or "").strip()
-        except requests.RequestException as exc:
+        total_attempts = self.config.max_retries + 1
+        for attempt in range(total_attempts):
+            try:
+                resp = self._get_session().post(
+                    self.config.url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self.config.timeout_seconds,
+                )
+                if 200 <= resp.status_code < 300:
+                    return True
+                body = (resp.text or "").strip()
+                if resp.status_code >= 500 and attempt + 1 < total_attempts:
+                    logger.warning(
+                        "notify-server 일시 서버 오류 (status=%d, app=%s, 시도 %d/%d) — %.1f초 후 재시도",
+                        resp.status_code,
+                        self.config.application_id,
+                        attempt + 1,
+                        total_attempts,
+                        self.config.retry_delay_seconds,
+                    )
+                    if self.config.retry_delay_seconds > 0:
+                        time.sleep(self.config.retry_delay_seconds)
+                    continue
+            except requests.RequestException as exc:
+                if attempt + 1 < total_attempts:
+                    logger.warning(
+                        "notify-server 알림 전송 일시 실패 (app=%s, error=%s, 시도 %d/%d): %s — %.1f초 후 재시도",
+                        self.config.application_id,
+                        error_occurred,
+                        attempt + 1,
+                        total_attempts,
+                        exc,
+                        self.config.retry_delay_seconds,
+                    )
+                    if self.config.retry_delay_seconds > 0:
+                        time.sleep(self.config.retry_delay_seconds)
+                    continue
+                logger.warning(
+                    "notify-server 알림 전송 실패 (app=%s, error=%s): %s",
+                    self.config.application_id,
+                    error_occurred,
+                    exc,
+                )
+                return False
+
+            if len(body) > MAX_ERROR_BODY_CHARS:
+                body = body[:MAX_ERROR_BODY_CHARS] + "...(생략)"
             logger.warning(
-                "notify-server 알림 전송 실패 (app=%s, error=%s): %s",
+                "notify-server 비정상 응답 (status=%d, app=%s, body=%s)",
+                resp.status_code,
                 self.config.application_id,
-                error_occurred,
-                exc,
+                body,
             )
             return False
 
-        if len(body) > MAX_ERROR_BODY_CHARS:
-            body = body[:MAX_ERROR_BODY_CHARS] + "...(생략)"
-        logger.warning(
-            "notify-server 비정상 응답 (status=%d, app=%s, body=%s)",
-            resp.status_code,
-            self.config.application_id,
-            body,
-        )
         return False
 
 

@@ -50,8 +50,8 @@ _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 def _load_env_file_if_present(env_path: Path | None = None) -> None:
     """docker exec 수동 실행 시 ${DATA_DIR}/${APP_NAME}.env를 미설정 환경변수에 보완 로드한다."""
     if env_path is None:
-        app_name = os.getenv("APP_NAME", "jeonnam-edumap-server")
-        data_dir = Path(os.getenv("DATA_DIR", "/data"))
+        app_name = (os.getenv("APP_NAME") or "jeonnam-edumap-server").strip() or "jeonnam-edumap-server"
+        data_dir = Path((os.getenv("DATA_DIR") or "/data").strip() or "/data")
         env_path = data_dir / f"{app_name}.env"
 
     if not env_path.is_file():
@@ -204,7 +204,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     _load_env_file_if_present()
-    data_dir = Path(os.getenv("DATA_DIR", "/data"))
+    data_dir = Path((os.getenv("DATA_DIR") or "/data").strip() or "/data")
     configure_logging(
         role="cli",
         debug=_env_bool("DEBUG", False),

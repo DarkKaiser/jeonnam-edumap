@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import com.darkkaiser.jeonnamedumap.domain.model.Store
-import java.net.URLEncoder
 
 object ExternalMapIntents {
     const val OFFICIAL_JGE_URL =
@@ -38,7 +37,8 @@ object ExternalMapIntents {
     fun openKakaoDirections(context: Context, store: Store) {
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
-        val encodedName = encode(store.name)
+        val safeName = store.name.replace(",", " ").replace(Regex("\\s+"), " ").trim()
+        val encodedName = encode(safeName)
         val appUri = Uri.parse("kakaomap://route?ep=$lat,$lng&by=PUBLICTRANSIT")
         val webUri = Uri.parse("https://map.kakao.com/link/to/$encodedName,$lat,$lng")
         launchWithFallback(context, appUri, webUri)
@@ -78,5 +78,5 @@ object ExternalMapIntents {
         }
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
+    private fun encode(value: String): String = Uri.encode(value)
 }

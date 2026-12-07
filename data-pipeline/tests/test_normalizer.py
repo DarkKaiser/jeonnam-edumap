@@ -290,3 +290,58 @@ def test_c4_c5_guitar_category_disambiguation_and_outside_metro_abbreviations():
         normalize_address("광주 여수시 망마로 61", "여수시")
         == "전남광주통합특별시 여수시 망마로 61"
     )
+
+
+def test_m1_l1_sigungu_facility_prefix_protection_and_duplicate_field_merge():
+    """M-1(시외/시민/시립/시청 공백 주소 보호) 및 L-1(중복 병합 시 빈 phone/raw_category 보완) 검증."""
+    # M-1: 행정·공공시설명 앞 시·군명이 절단되지 않아야 함
+    assert (
+        normalize_address("여수시외버스터미널 1층", "여수시")
+        == "전남광주통합특별시 여수시 여수시외버스터미널 1층"
+    )
+    assert (
+        normalize_address("광양시청 광장 1", "광양시")
+        == "전남광주통합특별시 광양시 광양시청 광장 1"
+    )
+    assert (
+        normalize_address("순천시민로 10", "순천시")
+        == "전남광주통합특별시 순천시 순천시민로 10"
+    )
+    assert (
+        normalize_address("목포시립도서관", "목포시")
+        == "전남광주통합특별시 목포시 목포시립도서관"
+    )
+    assert (
+        normalize_address("목포시장로 5", "목포시")
+        == "전남광주통합특별시 목포시 목포시장로 5"
+    )
+    # 반면 공백이 빠진 행정동/면('순천시외서면')은 정상 분리
+    assert (
+        normalize_address("순천시외서면 중앙길 1", "순천시")
+        == "전남광주통합특별시 순천시 외서면 중앙길 1"
+    )
+
+    # L-1: 동일 ID 중복 레코드 병합 시 승자에게 비어 있는 phone/raw_category를 패자에서 보완
+    rec_winner = RawStoreRecord(
+        source_seq_no=1,
+        region="여수",
+        name="바다서점",
+        raw_category="",
+        address="전남광주통합특별시 여수시 중앙로 10",
+        official_category_label="교육활동",
+        phone=None,
+    )
+    rec_loser = RawStoreRecord(
+        source_seq_no=2,
+        region="여수",
+        name="바다서점",
+        raw_category="서점/문구",
+        address="여수시 중앙로 10",
+        official_category_label=None,
+        phone="061-650-0000",
+    )
+    merged = normalize_records([rec_winner, rec_loser])
+    assert len(merged) == 1
+    assert merged[0].category == "EDUCATION"
+    assert merged[0].phone == "061-650-0000"
+    assert merged[0].raw_category == "서점/문구"

@@ -100,6 +100,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
+        self._reject_semaphore = threading.BoundedSemaphore(16)
         self._active_workers_lock = threading.Lock()
         self._active_workers = 0
         if sync_lock_path is not None:
@@ -118,7 +119,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
             return self._active_workers * 2 >= self.max_workers
 
     def _send_busy_503_and_close(self, request) -> None:
-        """S-2: 메인 accept 루프 지연을 최소화(최대 20ms)하며 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
+        """M-7: 별도 경량 거절 스레드에서 요청 헤더를 최대 20ms 드레인 후 503과 SHUT_WR을 전송해 메인 루프 블로킹과 TCP RST를 모두 방지한다."""
         try:
             request.settimeout(0.02)
             try:
@@ -135,10 +136,27 @@ class AdminHTTPServer(ThreadingHTTPServer):
         finally:
             self.close_request(request)
 
+    def _reject_busy_async(self, request) -> None:
+        if not self._reject_semaphore.acquire(blocking=False):
+            self.close_request(request)
+            return
+
+        def _runner() -> None:
+            try:
+                self._send_busy_503_and_close(request)
+            finally:
+                self._reject_semaphore.release()
+
+        try:
+            threading.Thread(target=_runner, name="edumap-admin-busy-503", daemon=True).start()
+        except Exception:
+            self._reject_semaphore.release()
+            self.close_request(request)
+
     def process_request(self, request, client_address) -> None:
         """동시 처리 스레드 상한을 제한해 관리자 포트 연결 폭주 시 리소스 고갈을 방지한다."""
         if not self._worker_semaphore.acquire(blocking=False):
-            self._send_busy_503_and_close(request)
+            self._reject_busy_async(request)
             return
         with self._active_workers_lock:
             self._active_workers += 1
@@ -636,6 +654,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload, extra_headers=extra)
             return
 
+        # L-3: 재로그인 성공 시 요청에 남아 있던 기존 세션 쿠키는 즉시 폐기
+        old_token = self._extract_session_token()
+        if old_token and old_token != result.session.token:
+            self.server.authenticator.sessions.revoke_session(old_token)
+
         cookie_header = self._build_session_cookie_header(
             result.session.token,
             max_age=self.server.authenticator.config.session_ttl_seconds,
@@ -865,27 +888,33 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         fp,
         file_size: int,
         max_lines: int,
+        *,
+        max_scan_bytes: int = _MAX_LOG_SEARCH_BYTES,
     ) -> tuple[list[str], Optional[int], Optional[int], bool]:
         """키워드 필터가 없는 조회 시 파일 끝에서 역방향 청크 읽기로 최근 max_lines줄을 O(1)에 추출한다.
 
+        M-8: 개행이 없는 초거대 비정상 로그 파일의 OOM을 막기 위해 최대 스캔 바이트 상한(max_scan_bytes)을 적용한다.
         반환: (lines, total_lines, matched_lines, tail_scanned_only)
         파일 시작점(offset=0)까지 도달한 경우에는 정확한 total_lines/matched_lines를 함께 반환한다.
         """
         if file_size <= 0:
             return [], 0, 0, False
 
+        scan_limit = max(_LOG_TAIL_CHUNK_BYTES, int(max_scan_bytes))
         pos = file_size
+        scanned_bytes = 0
         chunks: list[bytes] = []
         newline_count = 0
         # 파일 중간에서 멈출 경우 첫 불완전 줄을 제거해야 하므로 max_lines + 1개 개행이 모일 때까지 역방향 스캔
-        while pos > 0 and newline_count <= max_lines:
-            read_size = min(_LOG_TAIL_CHUNK_BYTES, pos)
+        while pos > 0 and newline_count <= max_lines and scanned_bytes < scan_limit:
+            read_size = min(_LOG_TAIL_CHUNK_BYTES, pos, scan_limit - scanned_bytes)
             pos -= read_size
             fp.seek(pos)
             chunk = fp.read(read_size)
             if not chunk:
                 break
             chunks.append(chunk)
+            scanned_bytes += len(chunk)
             newline_count += chunk.count(b"\n")
 
         raw = b"".join(reversed(chunks))
@@ -896,7 +925,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             if first_nl != -1:
                 raw = raw[first_nl + 1 :]
             else:
-                raw = b""
+                # 개행이 전혀 없는 초거대 단일 행일 때도 말미 일부를 안전하게 표시
+                raw = raw[-4096:]
 
         raw_lines = raw.split(b"\n")
         if raw_lines and raw_lines[-1] == b"":

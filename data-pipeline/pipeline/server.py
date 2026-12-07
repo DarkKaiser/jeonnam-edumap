@@ -35,6 +35,7 @@ from pipeline.logging_config import configure_logging
 from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
 from pipeline.scheduler import (
     BackgroundSyncScheduler,
+    SyncAlreadyRunningError,
     SyncProcessLock,
     SyncState,
     execute_sync,
@@ -78,11 +79,12 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self.notifier = notifier or NoOpNotifier()
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
+        self._reject_semaphore = threading.BoundedSemaphore(16)
         self._active_workers_lock = threading.Lock()
         self._active_workers = 0
         self._etag_lock = threading.Lock()
-        # key(path str) -> (st_mtime_ns, st_size, etag)
-        self._etag_cache: dict[str, tuple[int, int, str]] = {}
+        # key(path str) -> (st_ino, st_mtime_ns, st_size, etag)
+        self._etag_cache: dict[str, tuple[int, int, int, str]] = {}
         self._error_notify_lock = threading.Lock()
         # key((path, exc_type)) -> last_notified_monotonic
         self._error_notify_last: dict[tuple[str, str], float] = {}
@@ -96,7 +98,7 @@ class EduMapHTTPServer(ThreadingHTTPServer):
             return self._active_workers * 2 >= self.max_workers
 
     def _send_busy_503_and_close(self, request) -> None:
-        """S-2: 메인 accept 루프 지연을 최소화(최대 20ms)하며 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
+        """M-7: 별도 경량 거절 스레드에서 요청 헤더를 최대 20ms 드레인 후 503과 SHUT_WR을 전송해 메인 루프 블로킹과 TCP RST를 모두 방지한다."""
         try:
             request.settimeout(0.02)
             try:
@@ -113,10 +115,27 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         finally:
             self.close_request(request)
 
+    def _reject_busy_async(self, request) -> None:
+        if not self._reject_semaphore.acquire(blocking=False):
+            self.close_request(request)
+            return
+
+        def _runner() -> None:
+            try:
+                self._send_busy_503_and_close(request)
+            finally:
+                self._reject_semaphore.release()
+
+        try:
+            threading.Thread(target=_runner, name="edumap-busy-503", daemon=True).start()
+        except Exception:
+            self._reject_semaphore.release()
+            self.close_request(request)
+
     def process_request(self, request, client_address) -> None:
         """동시 처리 스레드 상한을 제한해 연결 폭주·Slowloris 시 OOM을 방지한다."""
         if not self._worker_semaphore.acquire(blocking=False):
-            self._send_busy_503_and_close(request)
+            self._reject_busy_async(request)
             return
         with self._active_workers_lock:
             self._active_workers += 1
@@ -164,13 +183,19 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         fp,
         st_mtime_ns: int,
         st_size: int,
+        st_ino: int = 0,
     ) -> str:
-        """이미 열린 파일 디스크립터와 (mtime_ns, size) 기준으로 ETag를 캐싱·계산해 TOCTOU를 제거한다."""
+        """이미 열린 파일 디스크립터와 (ino, mtime_ns, size) 기준으로 ETag를 캐싱·계산해 TOCTOU를 제거한다."""
         key = str(file_path)
         with self._etag_lock:
             cached = self._etag_cache.get(key)
-            if cached is not None and cached[0] == st_mtime_ns and cached[1] == st_size:
-                return cached[2]
+            if (
+                cached is not None
+                and cached[0] == st_ino
+                and cached[1] == st_mtime_ns
+                and cached[2] == st_size
+            ):
+                return cached[3]
         fp.seek(0)
         digest = hashlib.sha256()
         for chunk in iter(lambda: fp.read(65536), b""):
@@ -178,18 +203,29 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         fp.seek(0)
         etag = f'"{digest.hexdigest()[:16]}"'
         with self._etag_lock:
-            self._etag_cache[key] = (st_mtime_ns, st_size, etag)
+            self._etag_cache[key] = (st_ino, st_mtime_ns, st_size, etag)
         return etag
 
-    def get_file_etag(self, file_path: Path, st_mtime_ns: int, st_size: int) -> str:
-        """파일의 (mtime_ns, size) 기준으로 ETag를 캐싱해 304 요청 시 불필요한 디스크 읽기/해싱을 제거한다."""
+    def get_file_etag(
+        self,
+        file_path: Path,
+        st_mtime_ns: int,
+        st_size: int,
+        st_ino: int = 0,
+    ) -> str:
+        """파일의 (ino, mtime_ns, size) 기준으로 ETag를 캐싱해 304 요청 시 불필요한 디스크 읽기/해싱을 제거한다."""
         key = str(file_path)
         with self._etag_lock:
             cached = self._etag_cache.get(key)
-            if cached is not None and cached[0] == st_mtime_ns and cached[1] == st_size:
-                return cached[2]
+            if (
+                cached is not None
+                and cached[0] == st_ino
+                and cached[1] == st_mtime_ns
+                and cached[2] == st_size
+            ):
+                return cached[3]
         with file_path.open("rb") as fp:
-            return self.get_file_etag_from_fp(file_path, fp, st_mtime_ns, st_size)
+            return self.get_file_etag_from_fp(file_path, fp, st_mtime_ns, st_size, st_ino=st_ino)
 
 
 class EduMapRequestHandler(BaseHTTPRequestHandler):
@@ -335,7 +371,7 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                 if not stat.S_ISREG(st.st_mode):
                     raise FileNotFoundError
                 etag = self.server.get_file_etag_from_fp(
-                    file_path, fp, st.st_mtime_ns, st.st_size
+                    file_path, fp, st.st_mtime_ns, st.st_size, st_ino=st.st_ino
                 )
 
                 if self._etag_matches(self.headers.get("If-None-Match"), etag):
@@ -427,7 +463,9 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def build_geocoder_client_from_env() -> BaseGeocoderClient:
+def build_geocoder_client_from_env(
+    stop_event: Optional[threading.Event] = None,
+) -> BaseGeocoderClient:
     provider = os.getenv("GEOCODER_PROVIDER", "kakao").strip().lower()
     if provider == "none":
         return NoOpGeocoderClient()
@@ -435,9 +473,13 @@ def build_geocoder_client_from_env() -> BaseGeocoderClient:
         return NaverGeocoderClient(
             client_id=os.getenv("NAVER_NCP_CLIENT_ID", ""),
             client_secret=os.getenv("NAVER_NCP_CLIENT_SECRET", ""),
+            stop_event=stop_event,
         )
     # KAKAO_REST_API_KEY가 비어 있을 때 NoOp 폴백으로 좌표 0건 번들이 정상 배포되는 사고를 방지
-    return KakaoGeocoderClient(rest_api_key=os.getenv("KAKAO_REST_API_KEY", ""))
+    return KakaoGeocoderClient(
+        rest_api_key=os.getenv("KAKAO_REST_API_KEY", ""),
+        stop_event=stop_event,
+    )
 
 
 def main() -> None:
@@ -478,15 +520,22 @@ def main() -> None:
 
     history_store = HistoryStore(history_dir / "edumap_history.db")
     sync_lock_path = data_dir / ".sync.lock"
-    if SyncProcessLock.is_locked(sync_lock_path):
+    # M-5: 기동 시 고아 running 회차 정리를 프로세스 락 획득 블록 내부에서 수행해 TOCTOU 제거
+    startup_lock = SyncProcessLock(sync_lock_path)
+    try:
+        startup_lock.acquire(retry_attempts=1)
+    except SyncAlreadyRunningError:
         logger.warning(
             "다른 프로세스가 수집 락(%s)을 점유 중이어서 running 회차 중단 정리를 건너뜁니다.",
             sync_lock_path,
         )
     else:
-        interrupted = history_store.mark_interrupted_runs()
-        if interrupted > 0:
-            logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
+        try:
+            interrupted = history_store.mark_interrupted_runs()
+            if interrupted > 0:
+                logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
+        finally:
+            startup_lock.release()
 
     sync_state = SyncState(public_dir, history_store=history_store)
     sync_state.set_schedule_meta(
@@ -505,7 +554,7 @@ def main() -> None:
         stop_event: Optional[threading.Event] = None,
     ):
         fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
-        geo_client = build_geocoder_client_from_env()
+        geo_client = build_geocoder_client_from_env(stop_event=stop_event)
         cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
         geocoder = StoreGeocoder(
             client=geo_client,

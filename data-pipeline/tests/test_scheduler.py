@@ -812,3 +812,79 @@ def test_s1_s4_sync_state_cli_last_sync_at_and_scheduler_stop_event_propagation(
     assert received_stop_event[0] is sched.stop_event
     sched.stop(timeout=1.0)
     assert sched.stop_event.is_set()
+
+
+def test_h3_h4_l4_lightweight_history_recovery_missing_gz_detection_and_empty_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """H-3(SyncState 경량 get_latest_completed_run 사용), H-4(stores.json.gz 유실/손상 감지),
+    L-4(빈 DATA_DIR='' 안전 폴백) 검증."""
+    from pipeline.logging_config import load_log_config_from_env
+    from scripts.build_dataset import _load_env_file_if_present
+
+    public_dir = tmp_path / "public"
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+
+    # H-3: failed 상태 외부 복구 시 get_overview_stats() 대신 경량 get_latest_completed_run()만 호출
+    overview_called = False
+    orig_overview = history.get_overview_stats
+
+    def _forbid_overview():
+        nonlocal overview_called
+        overview_called = True
+        return orig_overview()
+
+    history.get_overview_stats = _forbid_overview  # type: ignore[method-assign]
+    state = SyncState(public_dir, history_store=history)
+    state.mark_failed("RuntimeError: fail")
+
+    r_ok = history.start_run(mode="full", trigger_source="cli")
+    history.complete_run(
+        r_ok,
+        changed=False,
+        version="v-light",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=0.2,
+        geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+        merged_stores=[],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=datetime.now(KST) + timedelta(seconds=5),
+    )
+    snap = state.snapshot()
+    assert snap["lastSyncStatus"] == "ready"
+    assert overview_called is False
+
+    # H-4: manifest.json은 존재하지만 stores.json.gz가 유실/손상되면 _has_valid_bundle() == False
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore("s1", 1, "여수서점", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1", latitude=34.76, longitude=127.66)
+        ],
+        output_dir=public_dir,
+    )
+    sched = BackgroundSyncScheduler(
+        sync_fn=lambda: None,  # type: ignore[arg-type, return-value]
+        state=state,
+        public_dir=public_dir,
+        history_store=history,
+    )
+    assert sched._has_valid_bundle() is True
+    (public_dir / "stores.json.gz").unlink()
+    assert sched._has_valid_bundle() is False
+    # _compute_initial_wait_seconds 역시 get_overview_stats()를 호출하지 않아야 함
+    _ = sched._compute_initial_wait_seconds()
+    assert overview_called is False
+
+    # L-4: DATA_DIR="" 빈 문자열일 때 현재 디렉터리(".")가 아닌 "/data"로 안전 폴백
+    monkeypatch.setenv("DATA_DIR", "")
+    monkeypatch.delenv("LOG_DIR", raising=False)
+    log_cfg = load_log_config_from_env()
+    assert log_cfg.log_dir == Path("/data") / "logs"
+    # 파일 없는 기본 경로에서도 예외 없이 종료
+    _load_env_file_if_present()

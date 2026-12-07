@@ -125,3 +125,61 @@ def test_base_notifier_shutdown_executor_reinitializes_safely():
     assert BaseNotifier._pending_semaphore.acquire(blocking=False) is True
     BaseNotifier._pending_semaphore.release()
     BaseNotifier.shutdown_executor(wait=True)
+
+
+def test_l5_notify_client_retries_transient_error_and_5xx_but_not_4xx():
+    """L-5: NotifyClient가 일시 네트워크/5xx 오류 시 1회 재시도로 복구하고 4xx는 재시도하지 않음을 검증한다."""
+
+    class Resp:
+        def __init__(self, status_code: int, text: str = "") -> None:
+            self.status_code = status_code
+            self.text = text
+
+    # 1. 첫 시도 네트워크 오류 -> 재시도 성공
+    class FlakyNetSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def post(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise requests.ConnectionError("transient network drop")
+            return Resp(200, "ok")
+
+    s_net = FlakyNetSession()
+    cfg = NotifyConfig(
+        url="https://api.darkkaiser.com:2443/api/v1/notifications",
+        app_key="k",
+        max_retries=1,
+        retry_delay_seconds=0.0,
+    )
+    assert NotifyClient(cfg, session=s_net).notify("retry net") is True  # type: ignore[arg-type]
+    assert s_net.calls == 2
+
+    # 2. 첫 시도 503 -> 재시도 성공
+    class Flaky503Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def post(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return Resp(503, "busy")
+            return Resp(200, "ok")
+
+    s_503 = Flaky503Session()
+    assert NotifyClient(cfg, session=s_503).notify_error("retry 503") is True  # type: ignore[arg-type]
+    assert s_503.calls == 2
+
+    # 3. 400 클라이언트 오류 -> 재시도 없이 1회만 호출
+    class Bad400Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def post(self, *args, **kwargs):
+            self.calls += 1
+            return Resp(400, "bad request")
+
+    s_400 = Bad400Session()
+    assert NotifyClient(cfg, session=s_400).notify("no retry 400") is False  # type: ignore[arg-type]
+    assert s_400.calls == 1
