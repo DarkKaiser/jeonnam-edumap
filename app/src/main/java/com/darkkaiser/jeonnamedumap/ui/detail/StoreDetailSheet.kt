@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.Directions
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.Streetview
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Button
@@ -292,23 +291,6 @@ fun StoreDetailSheet(
                             }
                         }
                     }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val lat = store.latitude ?: return@OutlinedButton
-                        val lng = store.longitude ?: return@OutlinedButton
-                        ExternalMapIntents.openKakaoRoadview(context, lat, lng)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Streetview,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("카카오 로드뷰 보기")
                 }
             }
 

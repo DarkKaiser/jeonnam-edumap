@@ -58,12 +58,6 @@ object ExternalMapIntents {
         launchWithFallback(context, appUri, webUri)
     }
 
-    fun openKakaoRoadview(context: Context, latitude: Double, longitude: Double) {
-        val appUri = Uri.parse("kakaomap://roadView?p=$latitude,$longitude")
-        val webUri = Uri.parse("https://map.kakao.com/link/roadview/$latitude,$longitude")
-        launchWithFallback(context, appUri, webUri)
-    }
-
     fun openWebUrl(context: Context, url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
