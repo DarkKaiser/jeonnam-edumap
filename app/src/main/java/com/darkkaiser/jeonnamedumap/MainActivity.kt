@@ -2,8 +2,10 @@ package com.darkkaiser.jeonnamedumap
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
@@ -11,6 +13,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -24,18 +27,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
+import com.darkkaiser.jeonnamedumap.ui.main.LocationUiStatus
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamedumap.ui.main.MainScreen
 import com.darkkaiser.jeonnamedumap.ui.theme.JeonnamEduMapTheme
+import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -44,15 +53,27 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainMapViewModel by viewModels()
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var hasLocationPermission by mutableStateOf(false)
+    private var isLocationServiceEnabled by mutableStateOf(true)
+    private var isLocatingCurrentPosition by mutableStateOf(false)
     private var showLocationSettingsDialog by mutableStateOf(false)
+    private var showGpsEnableFallbackDialog by mutableStateOf(false)
     private var locationUpdatesActive = false
     private var hasRequestedInitialLocationPermission = false
     private var lastPermissionRequestFromUser = false
+    private var moveToUserOnNextFix = false
+    private var currentLocationCancellation: CancellationTokenSource? = null
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val location = result.lastLocation ?: return
+            isLocatingCurrentPosition = false
+            isLocationServiceEnabled = true
+            val shouldMove = moveToUserOnNextFix
+            moveToUserOnNextFix = false
             viewModel.onUserLocationUpdated(location.latitude, location.longitude)
+            if (shouldMove) {
+                viewModel.requestCameraMove(location.latitude, location.longitude, 15.0)
+            }
         }
     }
 
@@ -66,10 +87,26 @@ class MainActivity : ComponentActivity() {
         lastPermissionRequestFromUser = false
         if (granted) {
             showLocationSettingsDialog = false
+            isLocationServiceEnabled = checkLocationServiceEnabled()
             startLocationUpdates()
+            if (fromUser) {
+                requestImmediateUserLocation(moveCamera = true)
+            }
         } else if (fromUser && !canShowLocationRationale()) {
             // '다시 묻지 않음(영구 거부)' 상태에서는 앱 설정 이동 안내 다이얼로그를 표시한다.
             showLocationSettingsDialog = true
+        }
+    }
+
+    private val locationSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) {
+        isLocationServiceEnabled = checkLocationServiceEnabled()
+        if (isLocationServiceEnabled && hasLocationPermission) {
+            startLocationUpdates()
+            fetchImmediateLocation(moveCamera = true)
+        } else {
+            isLocatingCurrentPosition = false
         }
     }
 
@@ -79,6 +116,7 @@ class MainActivity : ComponentActivity() {
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         hasLocationPermission = checkLocationPermission()
+        isLocationServiceEnabled = checkLocationServiceEnabled()
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -91,9 +129,11 @@ class MainActivity : ComponentActivity() {
 
             SideEffect {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
-                val useLightBarIcons = !uiState.isSplashVisible && !darkTheme
-                controller.isAppearanceLightStatusBars = useLightBarIcons
-                controller.isAppearanceLightNavigationBars = useLightBarIcons
+                val isSkyview = uiState.mapVisualStyle == MapVisualStyle.SKYVIEW && !uiState.isSearchActive
+                val useLightStatusIcons = !uiState.isSplashVisible && !darkTheme && !isSkyview
+                val useLightNavIcons = !uiState.isSplashVisible && !darkTheme
+                controller.isAppearanceLightStatusBars = useLightStatusIcons
+                controller.isAppearanceLightNavigationBars = useLightNavIcons
             }
 
             LaunchedEffect(uiState.isSplashVisible) {
@@ -103,11 +143,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val locationStatus = when {
+                !hasLocationPermission -> LocationUiStatus.PERMISSION_REQUIRED
+                !isLocationServiceEnabled -> LocationUiStatus.GPS_DISABLED
+                isLocatingCurrentPosition && uiState.userLocation == null -> LocationUiStatus.LOCATING
+                uiState.userLocation != null -> LocationUiStatus.READY
+                else -> LocationUiStatus.LOCATING
+            }
+
             JeonnamEduMapTheme(darkTheme = darkTheme) {
                 MainScreen(
                     viewModel = viewModel,
-                    hasLocationPermission = hasLocationPermission,
-                    onRequestLocationPermission = { requestLocationPermissions(fromUserAction = true) },
+                    locationStatus = locationStatus,
+                    onMyLocationAction = { handleMyLocationButtonClick(uiState.userLocation) },
                 )
 
                 if (showLocationSettingsDialog) {
@@ -136,6 +184,33 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+
+                if (showGpsEnableFallbackDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showGpsEnableFallbackDialog = false },
+                        title = { Text("위치 서비스(GPS)가 꺼져 있습니다") },
+                        text = {
+                            Text(
+                                "현재 위치를 확인하려면 기기의 위치 서비스(GPS)를 켜 주세요.",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showGpsEnableFallbackDialog = false
+                                    openSystemLocationSettings()
+                                },
+                            ) {
+                                Text("위치 설정 열기")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showGpsEnableFallbackDialog = false }) {
+                                Text("닫기")
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -143,6 +218,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         hasLocationPermission = checkLocationPermission()
+        isLocationServiceEnabled = checkLocationServiceEnabled()
         if (hasLocationPermission) {
             startLocationUpdates()
         }
@@ -150,7 +226,96 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        currentLocationCancellation?.cancel()
+        currentLocationCancellation = null
         stopLocationUpdates()
+    }
+
+    private fun handleMyLocationButtonClick(currentUserLoc: com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint?) {
+        hasLocationPermission = checkLocationPermission()
+        if (!hasLocationPermission) {
+            requestLocationPermissions(fromUserAction = true)
+            return
+        }
+
+        if (currentUserLoc != null && checkLocationServiceEnabled()) {
+            viewModel.requestCameraMove(currentUserLoc.latitude, currentUserLoc.longitude, 15.0)
+            return
+        }
+
+        // 권한은 이미 허용된 상태: GPS 활성화 여부를 검사해 켜기 유도 또는 즉시 측위 실행
+        requestImmediateUserLocation(moveCamera = true)
+    }
+
+    private fun requestImmediateUserLocation(moveCamera: Boolean) {
+        val locationRequest = buildLocationRequest()
+        val settingsRequest = LocationSettingsRequest.Builder()
+            .addLocationRequest(locationRequest)
+            .setAlwaysShow(true)
+            .build()
+
+        isLocatingCurrentPosition = true
+        LocationServices.getSettingsClient(this)
+            .checkLocationSettings(settingsRequest)
+            .addOnSuccessListener {
+                isLocationServiceEnabled = true
+                startLocationUpdates()
+                fetchImmediateLocation(moveCamera = moveCamera)
+            }
+            .addOnFailureListener { exception ->
+                isLocationServiceEnabled = checkLocationServiceEnabled()
+                if (exception is ResolvableApiException) {
+                    runCatching {
+                        locationSettingsLauncher.launch(
+                            IntentSenderRequest.Builder(exception.resolution).build(),
+                        )
+                    }.onFailure {
+                        isLocatingCurrentPosition = false
+                        showGpsEnableFallbackDialog = true
+                    }
+                } else {
+                    isLocatingCurrentPosition = false
+                    if (!isLocationServiceEnabled) {
+                        showGpsEnableFallbackDialog = true
+                    }
+                }
+            }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fetchImmediateLocation(moveCamera: Boolean) {
+        if (!hasLocationPermission) return
+        moveToUserOnNextFix = moveCamera
+        isLocatingCurrentPosition = true
+        currentLocationCancellation?.cancel()
+        val cts = CancellationTokenSource()
+        currentLocationCancellation = cts
+
+        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
+            .addOnSuccessListener { location ->
+                if (location != null) {
+                    isLocatingCurrentPosition = false
+                    isLocationServiceEnabled = true
+                    val shouldMove = moveToUserOnNextFix
+                    moveToUserOnNextFix = false
+                    viewModel.onUserLocationUpdated(location.latitude, location.longitude)
+                    if (shouldMove) {
+                        viewModel.requestCameraMove(location.latitude, location.longitude, 15.0)
+                    }
+                } else {
+                    isLocatingCurrentPosition = false
+                }
+            }
+            .addOnFailureListener {
+                isLocatingCurrentPosition = false
+            }
+    }
+
+    private fun buildLocationRequest(): LocationRequest {
+        return LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15_000L)
+            .setMinUpdateIntervalMillis(5_000L)
+            .setMinUpdateDistanceMeters(25f)
+            .build()
     }
 
     @SuppressLint("MissingPermission")
@@ -160,15 +325,16 @@ class MainActivity : ComponentActivity() {
 
         fusedLocationClient.lastLocation.addOnSuccessListener { location ->
             if (location != null) {
+                isLocatingCurrentPosition = false
                 viewModel.onUserLocationUpdated(location.latitude, location.longitude)
             }
         }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15_000L)
-            .setMinUpdateIntervalMillis(5_000L)
-            .setMinUpdateDistanceMeters(25f)
-            .build()
-        fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+        fusedLocationClient.requestLocationUpdates(
+            buildLocationRequest(),
+            locationCallback,
+            Looper.getMainLooper(),
+        )
     }
 
     private fun stopLocationUpdates() {
@@ -187,6 +353,11 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
         return fine || coarse
+    }
+
+    private fun checkLocationServiceEnabled(): Boolean {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return true
+        return LocationManagerCompat.isLocationEnabled(lm)
     }
 
     private fun canShowLocationRationale(): Boolean {
@@ -219,6 +390,11 @@ class MainActivity : ComponentActivity() {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", packageName, null),
         )
+        runCatching { startActivity(intent) }
+    }
+
+    private fun openSystemLocationSettings() {
+        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
         runCatching { startActivity(intent) }
     }
 }

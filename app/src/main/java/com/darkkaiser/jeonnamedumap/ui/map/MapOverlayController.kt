@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
@@ -29,6 +30,9 @@ import com.kakao.vectormap.label.LabelTextStyle
 
 /**
  * 카카오맵 SDK v2 기반 3단계(시·군 배지 -> 격자 클러스터 -> 개별/동일 건물 묶음 핀) 오버레이 렌더링 컨트롤러.
+ * - 업종별 색상 + 내부 심볼 이중 코딩
+ * - 즐겨찾기(찜) 매장 황금 뱃지 강조
+ * - 스카이뷰 고대비 캡션 및 시스템 글꼴 크기(fontScale) 반영
  */
 class MapOverlayController(
     private val context: Context,
@@ -37,12 +41,15 @@ class MapOverlayController(
     private val onBuildingGroupClicked: (SameLocationGroup) -> Unit,
 ) {
     private val density = context.resources.displayMetrics.density
+    private val effectiveFontScale: Float
+        get() = context.resources.configuration.fontScale.coerceIn(1.0f, 1.35f)
 
     private val sigunguStyleCache = HashMap<String, LabelStyles>()
     private val clusterStyleCache = HashMap<Int, LabelStyles>()
-    private val pinStyleCache = HashMap<StoreCategory, LabelStyles>()
-    private val selectedPinStyleCache = HashMap<StoreCategory, LabelStyles>()
-    private val multiPinStyleCache = HashMap<Int, LabelStyles>()
+    private val miniPinStyleCache = HashMap<String, LabelStyles>()
+    private val pinStyleCache = HashMap<String, LabelStyles>()
+    private val selectedPinStyleCache = HashMap<String, LabelStyles>()
+    private val multiPinStyleCache = HashMap<String, LabelStyles>()
     private var userLocationStyle: LabelStyles? = null
 
     private var userLocationLayer: LabelLayer? = null
@@ -87,13 +94,15 @@ class MapOverlayController(
         sigunguCounts: List<SigunguAggregate>,
         storesInBounds: List<Store>,
         coordinateGroups: List<SameLocationGroup>,
+        isSkyview: Boolean = false,
     ) {
         val signature = buildSignature(
-            displayMode,
-            zoom.toInt(),
-            sigunguCounts,
-            storesInBounds,
-            coordinateGroups,
+            mode = displayMode,
+            zoomBucket = zoom.toInt(),
+            sigungus = sigunguCounts,
+            stores = storesInBounds,
+            groups = coordinateGroups,
+            isSkyview = isSkyview,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -104,7 +113,12 @@ class MapOverlayController(
         when (displayMode) {
             MapDisplayMode.SIGUNGU_BADGE -> renderSigunguBadges(kakaoMap, layer, sigunguCounts)
             MapDisplayMode.CLUSTER -> renderClusters(kakaoMap, layer, storesInBounds, zoom)
-            MapDisplayMode.INDIVIDUAL_PIN -> renderIndividualAndBuildingPins(kakaoMap, layer, coordinateGroups)
+            MapDisplayMode.INDIVIDUAL_PIN -> renderIndividualAndBuildingPins(
+                kakaoMap = kakaoMap,
+                layer = layer,
+                coordinateGroups = coordinateGroups,
+                isSkyview = isSkyview,
+            )
         }
     }
 
@@ -130,6 +144,7 @@ class MapOverlayController(
     fun renderSelectedStore(
         kakaoMap: KakaoMap,
         selectedStore: Store?,
+        isSkyview: Boolean = false,
     ) {
         val labelManager = kakaoMap.labelManager ?: return
         val layer = selectedStoreLayer ?: labelManager.addLayer(
@@ -141,7 +156,12 @@ class MapOverlayController(
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
 
-        val styles = getOrCreateSelectedPinStyle(kakaoMap, store.category) ?: return
+        val styles = getOrCreateSelectedPinStyle(
+            kakaoMap = kakaoMap,
+            category = store.category,
+            isBookmarked = store.isBookmarked,
+            isSkyview = isSkyview,
+        ) ?: return
         val options = LabelOptions.from(LatLng.from(lat, lng))
             .setStyles(styles)
             .setTexts(LabelTextBuilder().setTexts(store.name))
@@ -153,6 +173,7 @@ class MapOverlayController(
     fun clear() {
         sigunguStyleCache.clear()
         clusterStyleCache.clear()
+        miniPinStyleCache.clear()
         pinStyleCache.clear()
         selectedPinStyleCache.clear()
         multiPinStyleCache.clear()
@@ -198,12 +219,16 @@ class MapOverlayController(
                     val store = item.store
                     val lat = store.latitude ?: continue
                     val lng = store.longitude ?: continue
-                    // 충분히 확대되기 전(클러스터 모드)에는 사용처 이름 겹침을 막기 위해 원 안에 개수(1)만 표시한다.
-                    val styles = getOrCreateClusterStyle(kakaoMap, 1) ?: continue
+                    // 단일 매장은 숫자 '1' 원 대신 소형 업종 색상 핀으로 표시해 클러스터와 명확히 구분한다.
+                    val styles = getOrCreateMiniCategoryPinStyle(
+                        kakaoMap = kakaoMap,
+                        category = store.category,
+                        isBookmarked = store.isBookmarked,
+                    ) ?: continue
                     val options = LabelOptions.from(LatLng.from(lat, lng))
                         .setStyles(styles)
                         .setTag(store)
-                        .setRank(12)
+                        .setRank(if (store.isBookmarked) 14 else 12)
                     layer.addLabel(options)
                 }
             }
@@ -214,11 +239,18 @@ class MapOverlayController(
         kakaoMap: KakaoMap,
         layer: LabelLayer,
         coordinateGroups: List<SameLocationGroup>,
+        isSkyview: Boolean,
     ) {
         for (group in coordinateGroups) {
             val pos = LatLng.from(group.latitude, group.longitude)
             if (group.isMultiStore) {
-                val styles = getOrCreateMultiStorePinStyle(kakaoMap, group.stores.size) ?: continue
+                val hasBookmarked = group.stores.any { it.isBookmarked }
+                val styles = getOrCreateMultiStorePinStyle(
+                    kakaoMap = kakaoMap,
+                    count = group.stores.size,
+                    hasBookmarked = hasBookmarked,
+                    isSkyview = isSkyview,
+                ) ?: continue
                 val options = LabelOptions.from(pos)
                     .setStyles(styles)
                     .setTexts(
@@ -227,25 +259,34 @@ class MapOverlayController(
                         ),
                     )
                     .setTag(group)
-                    .setRank(25)
+                    .setRank(if (hasBookmarked) 28 else 25)
                 layer.addLabel(options)
             } else {
                 val store = group.primaryStore
-                val styles = getOrCreateCategoryPinStyle(kakaoMap, store.category) ?: continue
+                val styles = getOrCreateCategoryPinStyle(
+                    kakaoMap = kakaoMap,
+                    category = store.category,
+                    isBookmarked = store.isBookmarked,
+                    isSkyview = isSkyview,
+                ) ?: continue
                 val options = LabelOptions.from(pos)
                     .setStyles(styles)
                     .setTexts(LabelTextBuilder().setTexts(store.name))
                     .setTag(store)
-                    .setRank(10)
+                    .setRank(if (store.isBookmarked) 18 else 10)
                 layer.addLabel(options)
             }
         }
     }
 
-    private fun captionTextStyle(): LabelTextStyle {
-        val textSizePx = (11.5f * density).toInt().coerceAtLeast(18)
-        val strokePx = (2f * density).toInt().coerceAtLeast(2)
-        return LabelTextStyle.from(textSizePx, Color.parseColor("#111827"), strokePx, Color.WHITE)
+    private fun captionTextStyle(isSkyview: Boolean): LabelTextStyle {
+        val textSizePx = (11.5f * density * effectiveFontScale).toInt().coerceAtLeast(18)
+        val strokePx = (2.2f * density).toInt().coerceAtLeast(2)
+        return if (isSkyview) {
+            LabelTextStyle.from(textSizePx, Color.WHITE, strokePx, Color.parseColor("#0F172A"))
+        } else {
+            LabelTextStyle.from(textSizePx, Color.parseColor("#111827"), strokePx, Color.WHITE)
+        }
     }
 
     private fun getOrCreateSigunguBadgeStyle(
@@ -253,12 +294,14 @@ class MapOverlayController(
         sigungu: String,
         count: Int,
     ): LabelStyles? {
-        val label = "$sigungu $count"
-        sigunguStyleCache[label]?.let { return it }
+        val scaleBucket = (effectiveFontScale * 10).toInt()
+        val cacheKey = "$sigungu:$count:$scaleBucket"
+        sigunguStyleCache[cacheKey]?.let { return it }
 
+        val label = "$sigungu $count"
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 12.5f * density
+            textSize = 12.5f * density * effectiveFontScale
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val textWidth = textPaint.measureText(label)
@@ -289,7 +332,7 @@ class MapOverlayController(
 
         val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { sigunguStyleCache[label] = it }
+            ?.also { sigunguStyleCache[cacheKey] = it }
     }
 
     private fun getOrCreateClusterStyle(
@@ -301,14 +344,12 @@ class MapOverlayController(
         val diameterDp = when {
             size >= 100 -> 48f
             size >= 20 -> 42f
-            size >= 2 -> 36f
-            else -> 30f
+            else -> 36f
         }
         val bgColor = when {
             size >= 100 -> Color.parseColor("#1E3A8A")
             size >= 20 -> Color.parseColor("#1D4ED8")
-            size >= 2 -> Color.parseColor("#0D9488")
-            else -> Color.parseColor("#059669")
+            else -> Color.parseColor("#0D9488")
         }
         val px = (diameterDp * density).toInt()
         val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
@@ -339,66 +380,117 @@ class MapOverlayController(
             ?.also { clusterStyleCache[size] = it }
     }
 
-    private fun getOrCreateCategoryPinStyle(
+    private fun getOrCreateMiniCategoryPinStyle(
         kakaoMap: KakaoMap,
         category: StoreCategory,
+        isBookmarked: Boolean,
     ): LabelStyles? {
-        pinStyleCache[category]?.let { return it }
+        val key = "${category.code}:$isBookmarked"
+        miniPinStyleCache[key]?.let { return it }
 
-        val width = (28f * density).toInt()
-        val height = (34f * density).toInt()
+        val width = (24f * density).toInt()
+        val height = (28f * density).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = width / 2f
-        val r = 11f * density
-        val cy = r + 2f * density
+        val r = 8.5f * density
+        val cy = r + 2.5f * density
+
+        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = category.colorArgb.toInt() }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isBookmarked) BOOKMARK_GOLD else Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = (if (isBookmarked) 2.2f else 1.8f) * density
+        }
+        val pointerPath = Path().apply {
+            moveTo(cx - r * 0.52f, cy + r * 0.65f)
+            lineTo(cx + r * 0.52f, cy + r * 0.65f)
+            lineTo(cx, height - 1.5f * density)
+            close()
+        }
+        canvas.drawPath(pointerPath, pinPaint)
+        canvas.drawCircle(cx, cy, r, pinPaint)
+        canvas.drawCircle(cx, cy, r, borderPaint)
+        drawCategorySymbol(canvas, category, cx, cy, r * 0.52f)
+        if (isBookmarked) {
+            drawBookmarkStarBadge(canvas, cx + r * 0.72f, cy - r * 0.72f, 4.2f * density)
+        }
+
+        val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 1.0f)
+        return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
+            ?.also { miniPinStyleCache[key] = it }
+    }
+
+    private fun getOrCreateCategoryPinStyle(
+        kakaoMap: KakaoMap,
+        category: StoreCategory,
+        isBookmarked: Boolean,
+        isSkyview: Boolean,
+    ): LabelStyles? {
+        val scaleBucket = (effectiveFontScale * 10).toInt()
+        val key = "${category.code}:$isBookmarked:$isSkyview:$scaleBucket"
+        pinStyleCache[key]?.let { return it }
+
+        val width = (34f * density).toInt()
+        val height = (40f * density).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val cx = width / 2f
+        val r = 13f * density
+        val cy = r + 3.5f * density
 
         val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = category.colorArgb.toInt()
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = if (isBookmarked) BOOKMARK_GOLD else Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = 2f * density
+            strokeWidth = (if (isBookmarked) 2.5f else 2f) * density
         }
-        val innerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
-        val pointerPath = android.graphics.Path().apply {
-            moveTo(cx - r * 0.55f, cy + r * 0.65f)
-            lineTo(cx + r * 0.55f, cy + r * 0.65f)
+        val pointerPath = Path().apply {
+            moveTo(cx - r * 0.55f, cy + r * 0.66f)
+            lineTo(cx + r * 0.55f, cy + r * 0.66f)
             lineTo(cx, height - 2f * density)
             close()
         }
         canvas.drawPath(pointerPath, pinPaint)
         canvas.drawCircle(cx, cy, r, pinPaint)
         canvas.drawCircle(cx, cy, r, borderPaint)
-        canvas.drawCircle(cx, cy, r * 0.36f, innerDot)
+        drawCategorySymbol(canvas, category, cx, cy, r * 0.55f)
+        if (isBookmarked) {
+            drawBookmarkStarBadge(canvas, cx + r * 0.74f, cy - r * 0.72f, 5.2f * density)
+        }
 
         val style = LabelStyle.from(bitmap)
             .setAnchorPoint(0.5f, 1.0f)
-            .setTextStyles(captionTextStyle())
+            .setTextStyles(captionTextStyle(isSkyview))
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { pinStyleCache[category] = it }
+            ?.also { pinStyleCache[key] = it }
     }
 
     private fun getOrCreateSelectedPinStyle(
         kakaoMap: KakaoMap,
         category: StoreCategory,
+        isBookmarked: Boolean,
+        isSkyview: Boolean,
     ): LabelStyles? {
-        selectedPinStyleCache[category]?.let { return it }
+        val scaleBucket = (effectiveFontScale * 10).toInt()
+        val key = "${category.code}:$isBookmarked:$isSkyview:$scaleBucket"
+        selectedPinStyleCache[key]?.let { return it }
 
-        val width = (46f * density).toInt()
-        val height = (50f * density).toInt()
+        val width = (50f * density).toInt()
+        val height = (54f * density).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = width / 2f
-        val r = 14.5f * density
-        val cy = r + 7f * density
+        val r = 15.5f * density
+        val cy = r + 7.5f * density
         val baseColor = category.colorArgb.toInt()
 
         val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(
-                72,
+                84,
                 Color.red(baseColor),
                 Color.green(baseColor),
                 Color.blue(baseColor),
@@ -406,16 +498,15 @@ class MapOverlayController(
         }
         val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = baseColor }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = if (isBookmarked) BOOKMARK_GOLD else Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = 2.8f * density
+            strokeWidth = 3f * density
         }
-        val innerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
         // 반투명 강조 링 (Halo)
         canvas.drawCircle(cx, cy, r + 6.5f * density, haloPaint)
 
-        val pointerPath = android.graphics.Path().apply {
+        val pointerPath = Path().apply {
             moveTo(cx - r * 0.58f, cy + r * 0.65f)
             lineTo(cx + r * 0.58f, cy + r * 0.65f)
             lineTo(cx, height - 2f * density)
@@ -424,34 +515,45 @@ class MapOverlayController(
         canvas.drawPath(pointerPath, pinPaint)
         canvas.drawCircle(cx, cy, r, pinPaint)
         canvas.drawCircle(cx, cy, r, borderPaint)
-        canvas.drawCircle(cx, cy, r * 0.40f, innerDot)
+        drawCategorySymbol(canvas, category, cx, cy, r * 0.55f)
+        if (isBookmarked) {
+            drawBookmarkStarBadge(canvas, cx + r * 0.72f, cy - r * 0.72f, 5.8f * density)
+        }
 
-        val textSizePx = (13f * density).toInt().coerceAtLeast(21)
-        val strokePx = (2.5f * density).toInt().coerceAtLeast(3)
-        val emphasizedCaption = LabelTextStyle.from(textSizePx, Color.parseColor("#0F172A"), strokePx, Color.WHITE)
+        val textSizePx = (13f * density * effectiveFontScale).toInt().coerceAtLeast(21)
+        val strokePx = (2.6f * density).toInt().coerceAtLeast(3)
+        val emphasizedCaption = if (isSkyview) {
+            LabelTextStyle.from(textSizePx, Color.WHITE, strokePx, Color.parseColor("#0F172A"))
+        } else {
+            LabelTextStyle.from(textSizePx, Color.parseColor("#0F172A"), strokePx, Color.WHITE)
+        }
 
         val style = LabelStyle.from(bitmap)
             .setAnchorPoint(0.5f, 1.0f)
             .setTextStyles(emphasizedCaption)
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { selectedPinStyleCache[category] = it }
+            ?.also { selectedPinStyleCache[key] = it }
     }
 
     private fun getOrCreateMultiStorePinStyle(
         kakaoMap: KakaoMap,
         count: Int,
+        hasBookmarked: Boolean,
+        isSkyview: Boolean,
     ): LabelStyles? {
-        multiPinStyleCache[count]?.let { return it }
+        val scaleBucket = (effectiveFontScale * 10).toInt()
+        val key = "$count:$hasBookmarked:$isSkyview:$scaleBucket"
+        multiPinStyleCache[key]?.let { return it }
 
         val label = "${count}곳"
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 12f * density
+            textSize = 12f * density * effectiveFontScale
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val textW = textPaint.measureText(label)
-        val width = (textW + 18f * density).toInt().coerceAtLeast((42f * density).toInt())
-        val height = (28f * density).toInt()
+        val width = (textW + 20f * density).toInt().coerceAtLeast((44f * density).toInt())
+        val height = (textPaint.textSize + 14f * density).toInt().coerceAtLeast((28f * density).toInt())
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -460,9 +562,9 @@ class MapOverlayController(
             color = Color.parseColor("#0F766E")
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = if (hasBookmarked) BOOKMARK_GOLD else Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = 2f * density
+            strokeWidth = (if (hasBookmarked) 2.5f else 2f) * density
         }
         canvas.drawRoundRect(rect, height / 2f, height / 2f, bgPaint)
         canvas.drawRoundRect(rect, height / 2f, height / 2f, strokePaint)
@@ -472,9 +574,9 @@ class MapOverlayController(
 
         val style = LabelStyle.from(bitmap)
             .setAnchorPoint(0.5f, 0.5f)
-            .setTextStyles(captionTextStyle())
+            .setTextStyles(captionTextStyle(isSkyview))
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { multiPinStyleCache[count] = it }
+            ?.also { multiPinStyleCache[key] = it }
     }
 
     private fun getOrCreateUserLocationStyle(kakaoMap: KakaoMap): LabelStyles? {
@@ -503,9 +605,174 @@ class MapOverlayController(
             ?.also { userLocationStyle = it }
     }
 
+    /**
+     * 핀 중앙에 12개 업종별 직관적 벡터 심볼을 그려 색상+형태 이중 코딩을 제공한다.
+     */
+    private fun drawCategorySymbol(
+        canvas: Canvas,
+        category: StoreCategory,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+    ) {
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = (radius * 0.24f).coerceAtLeast(1.4f * density)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        when (category) {
+            StoreCategory.EDUCATION -> {
+                // 펼친 책 심볼
+                val path = Path().apply {
+                    moveTo(cx, cy - radius * 0.55f)
+                    lineTo(cx - radius * 0.85f, cy - radius * 0.72f)
+                    lineTo(cx - radius * 0.85f, cy + radius * 0.55f)
+                    lineTo(cx, cy + radius * 0.72f)
+                    lineTo(cx + radius * 0.85f, cy + radius * 0.55f)
+                    lineTo(cx + radius * 0.85f, cy - radius * 0.72f)
+                    close()
+                }
+                canvas.drawPath(path, strokePaint)
+                canvas.drawLine(cx, cy - radius * 0.55f, cx, cy + radius * 0.72f, strokePaint)
+            }
+            StoreCategory.CAREER_APTITUDE -> {
+                // 별(적성/진로 탐색) 심볼
+                val star = buildStarPath(cx, cy, radius * 0.92f, radius * 0.44f)
+                canvas.drawPath(star, fillPaint)
+            }
+            StoreCategory.ARTS_EXPERIENCE -> {
+                // 3개 물감 도트(예술 체험)
+                canvas.drawCircle(cx - radius * 0.48f, cy + radius * 0.2f, radius * 0.26f, fillPaint)
+                canvas.drawCircle(cx, cy - radius * 0.45f, radius * 0.26f, fillPaint)
+                canvas.drawCircle(cx + radius * 0.48f, cy + radius * 0.2f, radius * 0.26f, fillPaint)
+            }
+            StoreCategory.OUTDOOR_EXPERIENCE -> {
+                // 나무/산(야외 체험) 삼각형 + 기둥
+                val tree = Path().apply {
+                    moveTo(cx, cy - radius * 0.9f)
+                    lineTo(cx - radius * 0.78f, cy + radius * 0.45f)
+                    lineTo(cx + radius * 0.78f, cy + radius * 0.45f)
+                    close()
+                }
+                canvas.drawPath(tree, fillPaint)
+                canvas.drawLine(cx, cy + radius * 0.45f, cx, cy + radius * 0.88f, strokePaint)
+            }
+            StoreCategory.SPORTS_ACTIVITY -> {
+                // 덤벨(체육활동)
+                canvas.drawLine(cx - radius * 0.72f, cy, cx + radius * 0.72f, cy, strokePaint)
+                canvas.drawLine(cx - radius * 0.65f, cy - radius * 0.48f, cx - radius * 0.65f, cy + radius * 0.48f, strokePaint)
+                canvas.drawLine(cx + radius * 0.65f, cy - radius * 0.48f, cx + radius * 0.65f, cy + radius * 0.48f, strokePaint)
+            }
+            StoreCategory.SPORTS_GOODS -> {
+                // 공(체육용품)
+                canvas.drawCircle(cx, cy, radius * 0.72f, strokePaint)
+                canvas.drawLine(cx - radius * 0.65f, cy, cx + radius * 0.65f, cy, strokePaint)
+                canvas.drawLine(cx, cy - radius * 0.65f, cx, cy + radius * 0.65f, strokePaint)
+            }
+            StoreCategory.MUSICAL_INSTRUMENT -> {
+                // 8분음표(악기구입)
+                canvas.drawCircle(cx - radius * 0.25f, cy + radius * 0.46f, radius * 0.34f, fillPaint)
+                canvas.drawLine(cx + radius * 0.05f, cy + radius * 0.42f, cx + radius * 0.05f, cy - radius * 0.78f, strokePaint)
+                canvas.drawLine(cx + radius * 0.05f, cy - radius * 0.78f, cx + radius * 0.65f, cy - radius * 0.48f, strokePaint)
+            }
+            StoreCategory.KIDS_APPAREL -> {
+                // 티셔츠(아동복)
+                val shirt = Path().apply {
+                    moveTo(cx - radius * 0.36f, cy - radius * 0.7f)
+                    lineTo(cx + radius * 0.36f, cy - radius * 0.7f)
+                    lineTo(cx + radius * 0.85f, cy - radius * 0.2f)
+                    lineTo(cx + radius * 0.56f, cy + radius * 0.06f)
+                    lineTo(cx + radius * 0.45f, cy - radius * 0.1f)
+                    lineTo(cx + radius * 0.45f, cy + radius * 0.72f)
+                    lineTo(cx - radius * 0.45f, cy + radius * 0.72f)
+                    lineTo(cx - radius * 0.45f, cy - radius * 0.1f)
+                    lineTo(cx - radius * 0.56f, cy + radius * 0.06f)
+                    lineTo(cx - radius * 0.85f, cy - radius * 0.2f)
+                    close()
+                }
+                canvas.drawPath(shirt, fillPaint)
+            }
+            StoreCategory.OPTICAL -> {
+                // 안경(안경점)
+                canvas.drawCircle(cx - radius * 0.48f, cy, radius * 0.35f, strokePaint)
+                canvas.drawCircle(cx + radius * 0.48f, cy, radius * 0.35f, strokePaint)
+                canvas.drawLine(cx - radius * 0.12f, cy, cx + radius * 0.12f, cy, strokePaint)
+            }
+            StoreCategory.IT_DEVICES -> {
+                // 모니터/기기(정보통신기기)
+                val rect = RectF(cx - radius * 0.78f, cy - radius * 0.62f, cx + radius * 0.78f, cy + radius * 0.32f)
+                canvas.drawRoundRect(rect, radius * 0.18f, radius * 0.18f, strokePaint)
+                canvas.drawLine(cx - radius * 0.36f, cy + radius * 0.68f, cx + radius * 0.36f, cy + radius * 0.68f, strokePaint)
+            }
+            StoreCategory.ACCOMMODATION -> {
+                // 지붕+집(숙박업)
+                val house = Path().apply {
+                    moveTo(cx, cy - radius * 0.82f)
+                    lineTo(cx + radius * 0.8f, cy - radius * 0.1f)
+                    lineTo(cx + radius * 0.58f, cy - radius * 0.1f)
+                    lineTo(cx + radius * 0.58f, cy + radius * 0.72f)
+                    lineTo(cx - radius * 0.58f, cy + radius * 0.72f)
+                    lineTo(cx - radius * 0.58f, cy - radius * 0.1f)
+                    lineTo(cx - radius * 0.8f, cy - radius * 0.1f)
+                    close()
+                }
+                canvas.drawPath(house, fillPaint)
+            }
+            StoreCategory.TRANSPORTATION -> {
+                // 버스 앞면(교통수단)
+                val body = RectF(cx - radius * 0.65f, cy - radius * 0.68f, cx + radius * 0.65f, cy + radius * 0.52f)
+                canvas.drawRoundRect(body, radius * 0.22f, radius * 0.22f, strokePaint)
+                canvas.drawCircle(cx - radius * 0.3f, cy + radius * 0.18f, radius * 0.14f, fillPaint)
+                canvas.drawCircle(cx + radius * 0.3f, cy + radius * 0.18f, radius * 0.14f, fillPaint)
+            }
+            StoreCategory.OTHER -> {
+                canvas.drawCircle(cx, cy, radius * 0.45f, fillPaint)
+            }
+        }
+    }
+
+    private fun drawBookmarkStarBadge(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+    ) {
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BOOKMARK_GOLD }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f * density
+        }
+        val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#78350F") }
+        canvas.drawCircle(cx, cy, radius, bg)
+        canvas.drawCircle(cx, cy, radius, border)
+        canvas.drawPath(buildStarPath(cx, cy, radius * 0.64f, radius * 0.3f), starPaint)
+    }
+
+    private fun buildStarPath(cx: Float, cy: Float, outerR: Float, innerR: Float): Path {
+        val path = Path()
+        for (i in 0 until 10) {
+            val angle = Math.toRadians((i * 36.0) - 90.0)
+            val r = if (i % 2 == 0) outerR else innerR
+            val x = cx + (r * kotlin.math.cos(angle)).toFloat()
+            val y = cy + (r * kotlin.math.sin(angle)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return path
+    }
+
     companion object {
         private const val USER_LOCATION_LAYER_ID = "user_location_layer"
         private const val SELECTED_STORE_LAYER_ID = "selected_store_layer"
+        private const val BOOKMARK_GOLD = 0xFFF59E0B.toInt()
 
         internal fun buildSignature(
             mode: MapDisplayMode,
@@ -513,6 +780,7 @@ class MapOverlayController(
             sigungus: List<SigunguAggregate>,
             stores: List<Store>,
             groups: List<SameLocationGroup>,
+            isSkyview: Boolean = false,
         ): String {
             return when (mode) {
                 MapDisplayMode.SIGUNGU_BADGE ->
@@ -521,7 +789,8 @@ class MapOverlayController(
                     var h1 = 17L
                     var h2 = 31L
                     for (store in stores) {
-                        val itemHash = 31L * store.id.hashCode() + store.category.ordinal
+                        val bmFlag = if (store.isBookmarked) 1 else 0
+                        val itemHash = 31L * (31L * store.id.hashCode() + store.category.ordinal) + bmFlag
                         h1 = h1 * 131L + itemHash
                         h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
                     }
@@ -531,13 +800,14 @@ class MapOverlayController(
                     var h1 = 17L
                     var h2 = 31L
                     for (group in groups) {
+                        val bmCount = group.stores.count { it.isBookmarked }
                         val itemHash =
-                            31L * (31L * group.key.hashCode() + group.stores.size) +
-                                group.primaryStore.id.hashCode()
+                            31L * (31L * (31L * group.key.hashCode() + group.stores.size) +
+                                group.primaryStore.id.hashCode()) + bmCount
                         h1 = h1 * 131L + itemHash
                         h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
                     }
-                    "I:${groups.size}:$h1:$h2"
+                    "I:$isSkyview:${groups.size}:$h1:$h2"
                 }
             }
         }

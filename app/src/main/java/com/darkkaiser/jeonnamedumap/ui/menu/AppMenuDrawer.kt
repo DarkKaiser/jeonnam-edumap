@@ -1,6 +1,5 @@
 package com.darkkaiser.jeonnamedumap.ui.menu
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.PermDeviceInformation
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,18 +39,22 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
@@ -59,7 +64,9 @@ import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
+import com.darkkaiser.jeonnamedumap.ui.theme.BrandHeaderGradientColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppMenuDrawerSheet(
     isDrawerOpen: Boolean,
@@ -67,6 +74,7 @@ fun AppMenuDrawerSheet(
     appThemeMode: AppThemeMode,
     bookmarkedCount: Int,
     notedCount: Int,
+    recentViewedCount: Int = 0,
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
@@ -81,35 +89,22 @@ fun AppMenuDrawerSheet(
     onOpenAppInfo: () -> Unit,
     onRequestSync: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val deadlineInfo = AllowanceDeadlineCalculator.calculate()
-
-    LaunchedEffect(syncFeedbackEventId) {
-        if (isDrawerOpen && syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
-            Toast.makeText(context, syncStatusMessage, Toast.LENGTH_SHORT).show()
-        }
-    }
     ModalDrawerSheet(
         modifier = Modifier.width(312.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding(),
         ) {
             // 상단 브랜드 헤더
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF0F766E),
-                                Color(0xFF0D9488),
-                                Color(0xFF0284C7),
-                            ),
-                        ),
-                    )
+                    .background(Brush.linearGradient(colors = BrandHeaderGradientColors))
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 22.dp),
             ) {
@@ -267,65 +262,41 @@ fun AppMenuDrawerSheet(
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                SingleChoiceSegmentedButtonRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AppThemeMode.entries.forEach { mode ->
+                    val modes = AppThemeMode.entries
+                    modes.forEachIndexed { index, mode ->
                         val selected = mode == appThemeMode
                         val modeIcon = when (mode) {
                             AppThemeMode.SYSTEM -> Icons.Outlined.SettingsBrightness
                             AppThemeMode.LIGHT -> Icons.Outlined.LightMode
                             AppThemeMode.DARK -> Icons.Outlined.DarkMode
                         }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        SegmentedButton(
+                            selected = selected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectThemeMode(mode)
                             },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = modes.size,
                             ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectThemeMode(mode) },
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
+                            icon = {
                                 Icon(
                                     imageVector = modeIcon,
                                     contentDescription = null,
-                                    tint = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            }
+                            },
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -354,6 +325,7 @@ fun AppMenuDrawerSheet(
                         val countSummary = buildList {
                             if (bookmarkedCount > 0) add("찜 $bookmarkedCount")
                             if (notedCount > 0) add("메모 $notedCount")
+                            if (recentViewedCount > 0 && isEmpty()) add("최근 $recentViewedCount")
                         }.joinToString(" · ")
                         if (countSummary.isNotBlank()) {
                             Text(

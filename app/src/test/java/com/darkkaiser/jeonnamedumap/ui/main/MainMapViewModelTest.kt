@@ -19,6 +19,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.SortOption
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
 import com.darkkaiser.jeonnamedumap.ui.map.MapOverlayController
 import kotlinx.coroutines.Dispatchers
@@ -519,13 +520,94 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `지도 핀 프리뷰 카드, 이동수단 설정, 검색 결과 지도 맞춤, 최근 본 사용처 및 북마크 시그니처가 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
+        advanceUntilIdle()
+
+        // 1. 지도 핀 1차 탭 -> 프리뷰 카드만 열리고 상세 시트는 닫혀 있으며 최근 본 사용처에 기록됨
+        val namak = viewModel.uiState.value.searchResults.first { it.id == "s1" }
+        viewModel.onStorePinSelected(namak, moveCamera = true)
+        advanceUntilIdle()
+        assertEquals("s1", viewModel.uiState.value.previewStore?.id)
+        assertEquals(null, viewModel.uiState.value.detailStore)
+        assertEquals(listOf("s1"), viewModel.uiState.value.recentViewedStores.map { it.id })
+
+        // 프리뷰 -> 상세 열기 -> 닫기 시 프리뷰로 복귀, 프리뷰 닫기 시 완전 해제
+        viewModel.openSelectedStoreDetail()
+        advanceUntilIdle()
+        assertEquals("s1", viewModel.uiState.value.detailStore?.id)
+        assertEquals(null, viewModel.uiState.value.previewStore)
+
+        viewModel.dismissStoreDetail()
+        advanceUntilIdle()
+        assertEquals("s1", viewModel.uiState.value.previewStore?.id)
+        assertEquals(null, viewModel.uiState.value.detailStore)
+
+        viewModel.dismissStorePreview()
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.selectedStore)
+
+        // 2. 길찾기 이동수단 변경 (기본 CAR -> WALK -> PUBLIC_TRANSIT)
+        assertEquals(TravelMode.CAR, viewModel.uiState.value.travelMode)
+        viewModel.setTravelMode(TravelMode.WALK)
+        advanceUntilIdle()
+        assertEquals(TravelMode.WALK, viewModel.uiState.value.travelMode)
+
+        // 3. 검색 결과 지도 맞춤(Fit Bounds) 명령 발행 및 소비
+        viewModel.setSearchActive(true)
+        viewModel.fitCameraToSearchResults()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSearchActive)
+        val boundsCmd = viewModel.uiState.value.pendingBoundsCommand
+        assertNotNull(boundsCmd)
+        assertEquals(3, boundsCmd!!.points.size) // 좌표 보유 3곳
+        viewModel.consumeBoundsCommand(boundsCmd.id)
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.pendingBoundsCommand)
+
+        // 4. 최근 검색어 삭제 후 실행 취소(복원) 검증
+        viewModel.onSearchSubmit("서점")
+        viewModel.onSearchSubmit("피아노")
+        advanceUntilIdle()
+        val beforeClear = viewModel.uiState.value.recentSearches
+        assertEquals(listOf("피아노", "서점"), beforeClear)
+        viewModel.clearRecentSearches()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.recentSearches.isEmpty())
+        viewModel.restoreRecentSearches(beforeClear)
+        advanceUntilIdle()
+        assertEquals(listOf("피아노", "서점"), viewModel.uiState.value.recentSearches)
+
+        // 5. MapOverlayController 시그니처가 북마크 여부 및 스카이뷰 변경을 감지
+        val storeA = Store("a", 1, "테스트", StoreCategory.EDUCATION, "서점", "여수시", "주소", null, 34.7, 127.6, isBookmarked = false)
+        val storeABookmarked = storeA.copy(isBookmarked = true)
+        val g1 = listOf(SameLocationGroup("k", 34.7, 127.6, listOf(storeA)))
+        val g2 = listOf(SameLocationGroup("k", 34.7, 127.6, listOf(storeABookmarked)))
+        assertNotEquals(
+            MapOverlayController.buildSignature(MapDisplayMode.INDIVIDUAL_PIN, 17, emptyList(), listOf(storeA), g1, false),
+            MapOverlayController.buildSignature(MapDisplayMode.INDIVIDUAL_PIN, 17, emptyList(), listOf(storeABookmarked), g2, false),
+        )
+        assertNotEquals(
+            MapOverlayController.buildSignature(MapDisplayMode.INDIVIDUAL_PIN, 17, emptyList(), listOf(storeA), g1, false),
+            MapOverlayController.buildSignature(MapDisplayMode.INDIVIDUAL_PIN, 17, emptyList(), listOf(storeA), g1, true),
+        )
+
+        collector.cancel()
+    }
+
     private class InMemoryAppPreferencesStore : AppPreferencesStore {
         private val mapFlow = MutableStateFlow(ExternalMapPreference.BOTH)
         private val themeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
         private val mapStyleFlow = MutableStateFlow(MapVisualStyle.NORMAL)
+        private val travelFlow = MutableStateFlow(TravelMode.CAR)
+        private val recentViewedFlow = MutableStateFlow<List<String>>(emptyList())
         override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = mapFlow
         override val appThemeModeFlow: Flow<AppThemeMode> = themeFlow
         override val mapVisualStyleFlow: Flow<MapVisualStyle> = mapStyleFlow
+        override val travelModeFlow: Flow<TravelMode> = travelFlow
+        override val recentViewedStoreIdsFlow: Flow<List<String>> = recentViewedFlow
         override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
             mapFlow.value = preference
         }
@@ -534,6 +616,15 @@ class MainMapViewModelTest {
         }
         override suspend fun setMapVisualStyle(style: MapVisualStyle) {
             mapStyleFlow.value = style
+        }
+        override suspend fun setTravelMode(mode: TravelMode) {
+            travelFlow.value = mode
+        }
+        override suspend fun recordRecentViewedStore(storeId: String) {
+            recentViewedFlow.value = (listOf(storeId) + recentViewedFlow.value.filterNot { it == storeId }).take(10)
+        }
+        override suspend fun clearRecentViewedStores() {
+            recentViewedFlow.value = emptyList()
         }
     }
 
@@ -660,6 +751,11 @@ class MainMapViewModelTest {
 
         override fun observeNotedStores(): Flow<List<Store>> = notes.map { noteMap ->
             allStores.filter { it.id in noteMap.keys }
+        }
+
+        override fun observeStoresByIds(ids: List<String>): Flow<List<Store>> = bookmarks.map { bm ->
+            val byId = allStores.associateBy { it.id }
+            ids.mapNotNull { id -> byId[id]?.copy(isBookmarked = id in bm) }
         }
 
         override suspend fun saveStoreNote(storeId: String, note: String) {

@@ -21,6 +21,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.SortOption
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.domain.util.ZoomDisplayPolicy
@@ -39,8 +40,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import javax.inject.Inject
+import kotlin.math.roundToInt
+
+enum class LocationUiStatus {
+    PERMISSION_REQUIRED,
+    GPS_DISABLED,
+    LOCATING,
+    READY,
+}
 
 data class CameraState(
     val bounds: GeoBounds = GeoBounds.JEONNAM_DEFAULT,
@@ -52,6 +60,11 @@ data class CameraMoveCommand(
     val latitude: Double,
     val longitude: Double,
     val zoom: Double,
+)
+
+data class CameraBoundsCommand(
+    val id: Long = System.nanoTime(),
+    val points: List<LatLngPoint>,
 )
 
 data class ZoomStepCommand(
@@ -79,6 +92,8 @@ data class OverlayUiState(
     val isSearchActive: Boolean = false,
     val selectedStoreId: String? = null,
     val selectedStoreSnapshot: Store? = null,
+    val isStoreDetailSheetOpen: Boolean = false,
+    val returnToPreviewOnDetailClose: Boolean = false,
     val selectedBuildingStores: List<Store> = emptyList(),
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
@@ -90,6 +105,7 @@ data class OverlayUiState(
     val isSyncStatusError: Boolean = false,
     val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
+    val pendingBoundsCommand: CameraBoundsCommand? = null,
     val pendingZoomCommand: ZoomStepCommand? = null,
 )
 
@@ -107,14 +123,17 @@ data class MainUiState(
     val searchResults: List<Store> = emptyList(),
     val bookmarkedStores: List<Store> = emptyList(),
     val notedStores: List<Store> = emptyList(),
+    val recentViewedStores: List<Store> = emptyList(),
     val storeNotes: Map<String, String> = emptyMap(),
     val recentSearches: List<String> = emptyList(),
     val datasetStats: DatasetStats = DatasetStats(),
     val syncMetadata: SyncMetadata = SyncMetadata(),
     val externalMapPreference: ExternalMapPreference = ExternalMapPreference.BOTH,
+    val travelMode: TravelMode = TravelMode.CAR,
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val isSearchActive: Boolean = false,
     val selectedStore: Store? = null,
+    val isStoreDetailSheetOpen: Boolean = false,
     val selectedStoreNote: String = "",
     val selectedStoreSameBuildingStores: List<Store> = emptyList(),
     val selectedBuildingStores: List<Store> = emptyList(),
@@ -129,10 +148,19 @@ data class MainUiState(
     val isSyncStatusError: Boolean = false,
     val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
+    val pendingBoundsCommand: CameraBoundsCommand? = null,
     val pendingZoomCommand: ZoomStepCommand? = null,
 ) {
     val totalCountInBounds: Int
         get() = storesInBounds.size
+
+    /** 지도 위 핀 1차 탭 시 표시되는 경량 프리뷰 카드 대상. */
+    val previewStore: Store?
+        get() = if (selectedStore != null && !isStoreDetailSheetOpen) selectedStore else null
+
+    /** 상세 바텀시트 대상. */
+    val detailStore: Store?
+        get() = if (selectedStore != null && isStoreDetailSheetOpen) selectedStore else null
 }
 
 @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -196,7 +224,7 @@ class MainMapViewModel @Inject constructor(
             categories = params.selectedCategories,
             sigungu = params.selectedSigungu,
             onlyBookmarked = params.onlyBookmarked,
-            limit = 200,
+            limit = SEARCH_RESULT_LIMIT,
             sortByDistance = params.sortByDistance,
             userLat = params.quantizedLat,
             userLng = params.quantizedLng,
@@ -234,6 +262,12 @@ class MainMapViewModel @Inject constructor(
         onlyBookmarked = true,
         limit = 500,
     )
+
+    private val rawRecentViewedStores = appPreferencesStore.recentViewedStoreIdsFlow
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) flowOf(emptyList()) else repository.observeStoresByIds(ids)
+        }
 
     private val auxDataFlow = combine(
         rawSearchResults,
@@ -276,17 +310,30 @@ class MainMapViewModel @Inject constructor(
             }
         }
 
-    private val preferencesFlow = combine(
+    private val prefCoreFlow = combine(
         appPreferencesStore.externalMapPreferenceFlow,
+        appPreferencesStore.travelModeFlow,
         appPreferencesStore.appThemeModeFlow,
         appPreferencesStore.mapVisualStyleFlow,
-        rawBookmarkedStores,
-        repository.observeAllSigunguCounts(),
-    ) { externalMapPreference, appThemeMode, mapVisualStyle, bookmarkedStores, allSigunguCounts ->
-        PreferencesAndBookmarksBundle(
+    ) { externalMapPreference, travelMode, appThemeMode, mapVisualStyle ->
+        PrefCoreBundle(
             externalMapPreference = externalMapPreference,
+            travelMode = travelMode,
             appThemeMode = appThemeMode,
             mapVisualStyle = mapVisualStyle,
+        )
+    }
+
+    private val preferencesFlow = combine(
+        prefCoreFlow,
+        rawBookmarkedStores,
+        repository.observeAllSigunguCounts(),
+    ) { core, bookmarkedStores, allSigunguCounts ->
+        PreferencesAndBookmarksBundle(
+            externalMapPreference = core.externalMapPreference,
+            travelMode = core.travelMode,
+            appThemeMode = core.appThemeMode,
+            mapVisualStyle = core.mapVisualStyle,
             bookmarkedStores = bookmarkedStores,
             allSigunguCounts = allSigunguCounts,
         )
@@ -297,12 +344,14 @@ class MainMapViewModel @Inject constructor(
         selectedStoreSameBuildingFlow,
         repository.observeAllStoreNotes(),
         repository.observeNotedStores(),
-    ) { note, sameBuilding, allNotes, notedStores ->
+        rawRecentViewedStores,
+    ) { note, sameBuilding, allNotes, notedStores, recentViewed ->
         SelectedAndNotesBundle(
             selectedNote = note,
             sameBuildingStores = sameBuilding,
             allNotes = allNotes,
             notedStores = notedStores,
+            recentViewedStores = recentViewed,
         )
     }
 
@@ -338,11 +387,23 @@ class MainMapViewModel @Inject constructor(
                 ),
             )
         }
+        val enrichedRecentViewed = notesBundle.recentViewedStores.map { item ->
+            item.copy(
+                isBookmarked = item.id in aux.bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = mapData.userLocation?.latitude,
+                    fromLng = mapData.userLocation?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
         val selectedStore = overlay.selectedStoreSnapshot?.let { snap ->
             val refreshed = mapData.storesInBounds.firstOrNull { it.id == snap.id }
                 ?: enrichedSearch.firstOrNull { it.id == snap.id }
                 ?: enrichedBookmarks.firstOrNull { it.id == snap.id }
                 ?: enrichedNoted.firstOrNull { it.id == snap.id }
+                ?: enrichedRecentViewed.firstOrNull { it.id == snap.id }
                 ?: snap
             refreshed.copy(
                 isBookmarked = refreshed.id in aux.bookmarkedIds,
@@ -391,14 +452,17 @@ class MainMapViewModel @Inject constructor(
             searchResults = enrichedSearch,
             bookmarkedStores = enrichedBookmarks,
             notedStores = enrichedNoted,
+            recentViewedStores = enrichedRecentViewed,
             storeNotes = notesBundle.allNotes,
             recentSearches = aux.recentSearches,
             datasetStats = aux.datasetStats,
             syncMetadata = aux.syncMetadata,
             externalMapPreference = prefBundle.externalMapPreference,
+            travelMode = prefBundle.travelMode,
             appThemeMode = prefBundle.appThemeMode,
             isSearchActive = overlay.isSearchActive,
             selectedStore = selectedStore,
+            isStoreDetailSheetOpen = overlay.isStoreDetailSheetOpen,
             selectedStoreNote = selectedNote,
             selectedStoreSameBuildingStores = enrichedSameBuilding,
             selectedBuildingStores = buildingStores,
@@ -413,6 +477,7 @@ class MainMapViewModel @Inject constructor(
             isSyncStatusError = overlay.isSyncStatusError,
             syncFeedbackEventId = overlay.syncFeedbackEventId,
             pendingCameraCommand = overlay.pendingCameraCommand,
+            pendingBoundsCommand = overlay.pendingBoundsCommand,
             pendingZoomCommand = overlay.pendingZoomCommand,
         )
     }.stateIn(
@@ -586,6 +651,39 @@ class MainMapViewModel @Inject constructor(
         overlayState.update { it.copy(isSearchActive = active) }
     }
 
+    /**
+     * 현재 검색 결과 중 좌표가 있는 매장들이 모두 보이도록 지도 카메라를 이동하고 검색 오버레이를 닫는다.
+     */
+    fun fitCameraToSearchResults() {
+        val trimmedQuery = filterState.value.query.trim()
+        if (trimmedQuery.isNotEmpty()) {
+            viewModelScope.launch { repository.saveRecentSearch(trimmedQuery) }
+        }
+        val geocodedPoints = uiState.value.searchResults.mapNotNull { store ->
+            val lat = store.latitude ?: return@mapNotNull null
+            val lng = store.longitude ?: return@mapNotNull null
+            LatLngPoint(lat, lng)
+        }
+        overlayState.update { current ->
+            current.copy(
+                isSearchActive = false,
+                pendingBoundsCommand = if (geocodedPoints.isNotEmpty()) {
+                    CameraBoundsCommand(points = geocodedPoints)
+                } else {
+                    current.pendingBoundsCommand
+                },
+            )
+        }
+    }
+
+    fun resetToJeonnamOverview() {
+        requestCameraMove(
+            latitude = JeonnamSigungu.DEFAULT_LAT,
+            longitude = JeonnamSigungu.DEFAULT_LNG,
+            zoom = JEONNAM_OVERVIEW_ZOOM,
+        )
+    }
+
     fun onCategoryToggled(category: StoreCategory) {
         filterState.update { current ->
             val next = if (category in current.selectedCategories) {
@@ -642,17 +740,28 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
-    fun onStoreSelected(store: Store, moveCamera: Boolean = true) {
+    /**
+     * 목록·검색·즐겨찾기 등에서 매장을 선택했을 때 호출한다.
+     * 기본값(`openDetail = true`)은 상세 시트를 바로 열며, 지도 핀 1차 탭은 [onStorePinSelected]를 사용한다.
+     */
+    fun onStoreSelected(
+        store: Store,
+        moveCamera: Boolean = true,
+        openDetail: Boolean = true,
+    ) {
         val trimmedQuery = filterState.value.query.trim()
         if (trimmedQuery.isNotEmpty() && overlayState.value.isSearchActive) {
             viewModelScope.launch { repository.saveRecentSearch(trimmedQuery) }
         }
+        viewModelScope.launch { appPreferencesStore.recordRecentViewedStore(store.id) }
         overlayState.update {
             it.copy(
                 isSearchActive = false,
                 selectedBuildingStores = emptyList(),
                 selectedStoreId = store.id,
                 selectedStoreSnapshot = store,
+                isStoreDetailSheetOpen = openDetail,
+                returnToPreviewOnDetailClose = false,
                 pendingCameraCommand = if (moveCamera && store.latitude != null && store.longitude != null) {
                     CameraMoveCommand(
                         latitude = store.latitude,
@@ -666,14 +775,67 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 지도 위 핀을 1차 탭했을 때 지도 조작을 막지 않는 하단 프리뷰 카드를 표시한다.
+     */
+    fun onStorePinSelected(store: Store, moveCamera: Boolean = false) {
+        viewModelScope.launch { appPreferencesStore.recordRecentViewedStore(store.id) }
+        overlayState.update {
+            it.copy(
+                selectedBuildingStores = emptyList(),
+                selectedStoreId = store.id,
+                selectedStoreSnapshot = store,
+                isStoreDetailSheetOpen = false,
+                returnToPreviewOnDetailClose = false,
+                pendingCameraCommand = if (moveCamera && store.latitude != null && store.longitude != null) {
+                    CameraMoveCommand(
+                        latitude = store.latitude,
+                        longitude = store.longitude,
+                        zoom = cameraState.value.zoom.coerceAtLeast(16.5),
+                    )
+                } else {
+                    it.pendingCameraCommand
+                },
+            )
+        }
+    }
+
+    /** 프리뷰 카드에서 상세 보기 탭 시 전체 상세 바텀시트를 연다. */
+    fun openSelectedStoreDetail() {
+        overlayState.update { current ->
+            if (current.selectedStoreId == null) {
+                current
+            } else {
+                current.copy(
+                    isStoreDetailSheetOpen = true,
+                    returnToPreviewOnDetailClose = true,
+                )
+            }
+        }
+    }
+
+    /** 프리뷰 카드 닫기 (지도 빈 공간 탭 또는 닫기 버튼). */
+    fun dismissStorePreview() {
+        overlayState.update {
+            it.copy(
+                selectedStoreId = null,
+                selectedStoreSnapshot = null,
+                isStoreDetailSheetOpen = false,
+                returnToPreviewOnDetailClose = false,
+            )
+        }
+    }
+
     fun onBuildingGroupSelected(group: SameLocationGroup) {
         if (group.stores.size == 1) {
-            onStoreSelected(group.primaryStore, moveCamera = false)
+            onStorePinSelected(group.primaryStore, moveCamera = false)
         } else {
             overlayState.update {
                 it.copy(
                     selectedStoreId = null,
                     selectedStoreSnapshot = null,
+                    isStoreDetailSheetOpen = false,
+                    returnToPreviewOnDetailClose = false,
                     selectedBuildingStores = group.stores,
                 )
             }
@@ -685,7 +847,21 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun dismissStoreDetail() {
-        overlayState.update { it.copy(selectedStoreId = null, selectedStoreSnapshot = null) }
+        overlayState.update { current ->
+            if (current.returnToPreviewOnDetailClose) {
+                current.copy(
+                    isStoreDetailSheetOpen = false,
+                    returnToPreviewOnDetailClose = false,
+                )
+            } else {
+                current.copy(
+                    selectedStoreId = null,
+                    selectedStoreSnapshot = null,
+                    isStoreDetailSheetOpen = false,
+                    returnToPreviewOnDetailClose = false,
+                )
+            }
+        }
     }
 
     fun setShowCategoryPicker(show: Boolean) {
@@ -719,12 +895,26 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
+    fun setTravelMode(mode: TravelMode) {
+        viewModelScope.launch {
+            appPreferencesStore.setTravelMode(mode)
+        }
+    }
+
+    fun clearRecentViewedStores() {
+        viewModelScope.launch {
+            appPreferencesStore.clearRecentViewedStores()
+        }
+    }
+
     fun openSameBuildingStores(stores: List<Store>) {
         if (stores.size <= 1) return
         overlayState.update {
             it.copy(
                 selectedStoreId = null,
                 selectedStoreSnapshot = null,
+                isStoreDetailSheetOpen = false,
+                returnToPreviewOnDetailClose = false,
                 selectedBuildingStores = stores,
             )
         }
@@ -776,6 +966,16 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
+    fun consumeBoundsCommand(commandId: Long) {
+        overlayState.update { current ->
+            if (current.pendingBoundsCommand?.id == commandId) {
+                current.copy(pendingBoundsCommand = null)
+            } else {
+                current
+            }
+        }
+    }
+
     fun clearSyncStatusMessage() {
         overlayState.update { it.copy(syncStatusMessage = null) }
     }
@@ -790,6 +990,15 @@ class MainMapViewModel @Inject constructor(
 
     fun clearRecentSearches() {
         viewModelScope.launch { repository.clearRecentSearches() }
+    }
+
+    fun restoreRecentSearches(terms: List<String>) {
+        if (terms.isEmpty()) return
+        viewModelScope.launch {
+            terms.asReversed().forEach { term ->
+                repository.saveRecentSearch(term)
+            }
+        }
     }
 
     fun requestCameraMove(latitude: Double, longitude: Double, zoom: Double) {
@@ -863,8 +1072,16 @@ class MainMapViewModel @Inject constructor(
         val bookmarkedIds: Set<String>,
     )
 
+    private data class PrefCoreBundle(
+        val externalMapPreference: ExternalMapPreference,
+        val travelMode: TravelMode,
+        val appThemeMode: AppThemeMode,
+        val mapVisualStyle: MapVisualStyle,
+    )
+
     private data class PreferencesAndBookmarksBundle(
         val externalMapPreference: ExternalMapPreference,
+        val travelMode: TravelMode,
         val appThemeMode: AppThemeMode,
         val mapVisualStyle: MapVisualStyle,
         val bookmarkedStores: List<Store>,
@@ -876,12 +1093,15 @@ class MainMapViewModel @Inject constructor(
         val sameBuildingStores: List<Store>,
         val allNotes: Map<String, String>,
         val notedStores: List<Store>,
+        val recentViewedStores: List<Store>,
     )
 
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
-        const val SPLASH_MIN_DURATION_MS = 2_500L
-        const val SPLASH_FINISH_DELAY_MS = 500L
+        const val SPLASH_MIN_DURATION_MS = 800L
+        const val SPLASH_FINISH_DELAY_MS = 250L
         const val INITIAL_USER_LOCATION_ZOOM = 15.0
+        const val JEONNAM_OVERVIEW_ZOOM = 9.5
+        const val SEARCH_RESULT_LIMIT = 200
     }
 }

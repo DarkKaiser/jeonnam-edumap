@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -20,7 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -28,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -43,11 +50,13 @@ import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.ui.main.CameraBoundsCommand
 import com.darkkaiser.jeonnamedumap.ui.main.CameraMoveCommand
 import com.darkkaiser.jeonnamedumap.ui.main.ZoomStepCommand
 import com.kakao.vectormap.KakaoMap
 import com.kakao.vectormap.KakaoMapReadyCallback
 import com.kakao.vectormap.LatLng
+import com.kakao.vectormap.MapGravity
 import com.kakao.vectormap.MapLifeCycleCallback
 import com.kakao.vectormap.MapType
 import com.kakao.vectormap.MapView
@@ -69,12 +78,17 @@ fun KakaoMapContainer(
     userLocation: LatLngPoint?,
     pendingCameraCommand: CameraMoveCommand?,
     onCameraCommandConsumed: (Long) -> Unit,
+    pendingBoundsCommand: CameraBoundsCommand?,
+    onBoundsCommandConsumed: (Long) -> Unit,
     pendingZoomCommand: ZoomStepCommand?,
     onZoomCommandConsumed: (Long) -> Unit,
     onCameraIdle: (GeoBounds, Double) -> Unit,
     onSigunguBadgeClick: (SigunguAggregate) -> Unit,
     onStorePinClick: (Store) -> Unit,
     onBuildingGroupClick: (SameLocationGroup) -> Unit,
+    onMapClick: () -> Unit = {},
+    topPaddingPx: Int = 0,
+    bottomPaddingPx: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     if (BuildConfig.KAKAO_NATIVE_APP_KEY.isBlank()) {
@@ -84,14 +98,19 @@ fun KakaoMapContainer(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current.density
 
     val currentOnCameraIdle by rememberUpdatedState(onCameraIdle)
     val currentOnSigunguClick by rememberUpdatedState(onSigunguBadgeClick)
     val currentOnStoreClick by rememberUpdatedState(onStorePinClick)
     val currentOnBuildingClick by rememberUpdatedState(onBuildingGroupClick)
+    val currentOnMapClick by rememberUpdatedState(onMapClick)
     val currentUserLocation by rememberUpdatedState(userLocation)
     val currentMapVisualStyle by rememberUpdatedState(mapVisualStyle)
+    val currentTopPaddingPx by rememberUpdatedState(topPaddingPx)
+    val currentBottomPaddingPx by rememberUpdatedState(bottomPaddingPx)
 
+    var retryNonce by remember { mutableIntStateOf(0) }
     var kakaoMapRef by remember { mutableStateOf<KakaoMap?>(null) }
     var currentZoom by remember { mutableDoubleStateOf(JeonnamSigungu.DEFAULT_ZOOM) }
     var mapErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -105,7 +124,7 @@ fun KakaoMapContainer(
         )
     }
 
-    val mapView = remember { MapView(context) }
+    val mapView = remember(retryNonce) { MapView(context) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -123,7 +142,21 @@ fun KakaoMapContainer(
         }
     }
 
-    LaunchedEffect(kakaoMapRef, displayMode, currentZoom, sigunguCounts, storesInBounds, coordinateGroups) {
+    val isSkyview = mapVisualStyle == MapVisualStyle.SKYVIEW
+
+    LaunchedEffect(kakaoMapRef, topPaddingPx, bottomPaddingPx) {
+        val map = kakaoMapRef ?: return@LaunchedEffect
+        runCatching {
+            map.setPadding(0, topPaddingPx.coerceAtLeast(0), 0, bottomPaddingPx.coerceAtLeast(0))
+            map.logo?.setPosition(
+                MapGravity.BOTTOM or MapGravity.CENTER_HORIZONTAL,
+                0f,
+                6f * density,
+            )
+        }
+    }
+
+    LaunchedEffect(kakaoMapRef, displayMode, currentZoom, sigunguCounts, storesInBounds, coordinateGroups, isSkyview) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         overlayController.render(
             kakaoMap = map,
@@ -132,6 +165,7 @@ fun KakaoMapContainer(
             sigunguCounts = sigunguCounts,
             storesInBounds = storesInBounds,
             coordinateGroups = coordinateGroups,
+            isSkyview = isSkyview,
         )
     }
 
@@ -140,9 +174,9 @@ fun KakaoMapContainer(
         overlayController.renderUserLocation(map, userLocation)
     }
 
-    LaunchedEffect(kakaoMapRef, selectedStore) {
+    LaunchedEffect(kakaoMapRef, selectedStore, isSkyview) {
         val map = kakaoMapRef ?: return@LaunchedEffect
-        overlayController.renderSelectedStore(map, selectedStore)
+        overlayController.renderSelectedStore(map, selectedStore, isSkyview = isSkyview)
     }
 
     LaunchedEffect(kakaoMapRef, mapVisualStyle) {
@@ -164,6 +198,27 @@ fun KakaoMapContainer(
         onCameraCommandConsumed(cmd.id)
     }
 
+    LaunchedEffect(kakaoMapRef, pendingBoundsCommand) {
+        val map = kakaoMapRef ?: return@LaunchedEffect
+        val cmd = pendingBoundsCommand ?: return@LaunchedEffect
+        val points = cmd.points.map { LatLng.from(it.latitude, it.longitude) }.toTypedArray()
+        if (points.size == 1) {
+            map.moveCamera(
+                CameraUpdateFactory.newCenterPosition(points.first(), 16),
+                CameraAnimation.from(400),
+            )
+        } else if (points.size > 1) {
+            val fitPadding = (48f * density).toInt()
+            runCatching {
+                map.moveCamera(
+                    CameraUpdateFactory.fitMapPoints(points, fitPadding, 17),
+                    CameraAnimation.from(450),
+                )
+            }
+        }
+        onBoundsCommandConsumed(cmd.id)
+    }
+
     LaunchedEffect(kakaoMapRef, pendingZoomCommand) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         val cmd = pendingZoomCommand ?: return@LaunchedEffect
@@ -176,82 +231,108 @@ fun KakaoMapContainer(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
-            factory = {
-                mapView.apply {
-                    start(
-                        object : MapLifeCycleCallback() {
-                            override fun onMapDestroy() {
-                                overlayController.clear()
-                                kakaoMapRef = null
-                            }
+        key(retryNonce) {
+            AndroidView(
+                factory = {
+                    mapView.apply {
+                        start(
+                            object : MapLifeCycleCallback() {
+                                override fun onMapDestroy() {
+                                    overlayController.clear()
+                                    kakaoMapRef = null
+                                }
 
-                            override fun onMapError(error: Exception?) {
-                                Log.e("KakaoMapContainer", "카카오맵 초기화 오류", error)
-                                mapErrorMessage = error?.message ?: "카카오맵 인증 또는 네트워크 오류가 발생했습니다."
-                            }
-                        },
-                        object : KakaoMapReadyCallback() {
-                            override fun getPosition(): LatLng {
-                                val loc = currentUserLocation
-                                return if (loc != null) {
-                                    LatLng.from(loc.latitude, loc.longitude)
-                                } else {
-                                    LatLng.from(
-                                        JeonnamSigungu.DEFAULT_LAT,
-                                        JeonnamSigungu.DEFAULT_LNG,
+                                override fun onMapError(error: Exception?) {
+                                    Log.e("KakaoMapContainer", "카카오맵 초기화 오류", error)
+                                    mapErrorMessage = error?.message ?: "지도를 불러오는 중 네트워크 오류가 발생했습니다."
+                                }
+                            },
+                            object : KakaoMapReadyCallback() {
+                                override fun getPosition(): LatLng {
+                                    val loc = currentUserLocation
+                                    return if (loc != null) {
+                                        LatLng.from(loc.latitude, loc.longitude)
+                                    } else {
+                                        LatLng.from(
+                                            JeonnamSigungu.DEFAULT_LAT,
+                                            JeonnamSigungu.DEFAULT_LNG,
+                                        )
+                                    }
+                                }
+
+                                override fun getZoomLevel(): Int {
+                                    return if (currentUserLocation != null) {
+                                        15
+                                    } else {
+                                        JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                    }
+                                }
+
+                                override fun onMapReady(kakaoMap: KakaoMap) {
+                                    mapErrorMessage = null
+                                    kakaoMapRef = kakaoMap
+                                    runCatching {
+                                        kakaoMap.setPadding(
+                                            0,
+                                            currentTopPaddingPx.coerceAtLeast(0),
+                                            0,
+                                            currentBottomPaddingPx.coerceAtLeast(0),
+                                        )
+                                        kakaoMap.logo?.setPosition(
+                                            MapGravity.BOTTOM or MapGravity.CENTER_HORIZONTAL,
+                                            0f,
+                                            6f * density,
+                                        )
+                                    }
+                                    overlayController.attachClickListener(kakaoMap)
+                                    kakaoMap.setOnMapClickListener { _, _, _, _ ->
+                                        currentOnMapClick()
+                                    }
+                                    applyMapVisualStyle(kakaoMap, currentMapVisualStyle)
+
+                                    kakaoMap.setOnCameraMoveEndListener { map, cameraPosition, _ ->
+                                        val zoom = cameraPosition.zoomLevel.toDouble()
+                                        currentZoom = zoom
+                                        val bounds = extractViewportBounds(
+                                            kakaoMap = map,
+                                            centerLat = cameraPosition.position.latitude,
+                                            centerLng = cameraPosition.position.longitude,
+                                            zoom = zoom,
+                                        )
+                                        currentOnCameraIdle(bounds, zoom)
+                                    }
+
+                                    // 최초 로드 직후 현재 뷰포트 1회 전달
+                                    val initialZoom = kakaoMap.zoomLevel.toDouble()
+                                    currentZoom = initialZoom
+                                    val initialPos = kakaoMap.cameraPosition?.position
+                                        ?: LatLng.from(JeonnamSigungu.DEFAULT_LAT, JeonnamSigungu.DEFAULT_LNG)
+                                    val initialBounds = extractViewportBounds(
+                                        kakaoMap = kakaoMap,
+                                        centerLat = initialPos.latitude,
+                                        centerLng = initialPos.longitude,
+                                        zoom = initialZoom,
                                     )
+                                    currentOnCameraIdle(initialBounds, initialZoom)
                                 }
-                            }
-
-                            override fun getZoomLevel(): Int {
-                                return if (currentUserLocation != null) {
-                                    15
-                                } else {
-                                    JeonnamSigungu.DEFAULT_ZOOM.toInt()
-                                }
-                            }
-
-                            override fun onMapReady(kakaoMap: KakaoMap) {
-                                mapErrorMessage = null
-                                kakaoMapRef = kakaoMap
-                                overlayController.attachClickListener(kakaoMap)
-                                applyMapVisualStyle(kakaoMap, currentMapVisualStyle)
-
-                                kakaoMap.setOnCameraMoveEndListener { map, cameraPosition, _ ->
-                                    val zoom = cameraPosition.zoomLevel.toDouble()
-                                    currentZoom = zoom
-                                    val bounds = extractViewportBounds(
-                                        kakaoMap = map,
-                                        centerLat = cameraPosition.position.latitude,
-                                        centerLng = cameraPosition.position.longitude,
-                                        zoom = zoom,
-                                    )
-                                    currentOnCameraIdle(bounds, zoom)
-                                }
-
-                                // 최초 로드 직후 현재 뷰포트 1회 전달
-                                val initialZoom = kakaoMap.zoomLevel.toDouble()
-                                currentZoom = initialZoom
-                                val initialPos = kakaoMap.cameraPosition?.position
-                                    ?: LatLng.from(JeonnamSigungu.DEFAULT_LAT, JeonnamSigungu.DEFAULT_LNG)
-                                val initialBounds = extractViewportBounds(
-                                    kakaoMap = kakaoMap,
-                                    centerLat = initialPos.latitude,
-                                    centerLng = initialPos.longitude,
-                                    zoom = initialZoom,
-                                )
-                                currentOnCameraIdle(initialBounds, initialZoom)
-                            }
-                        },
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                            },
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         mapErrorMessage?.let { errMsg ->
-            MapErrorOverlay(message = errMsg)
+            MapErrorOverlay(
+                message = errMsg,
+                onRetry = {
+                    mapErrorMessage = null
+                    kakaoMapRef = null
+                    overlayController.clear()
+                    retryNonce++
+                },
+            )
         }
     }
 }
@@ -326,13 +407,17 @@ private fun MissingMapKeyPlaceholder(modifier: Modifier = Modifier) {
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "카카오맵 네이티브 앱 키(KAKAO_NATIVE_APP_KEY)가 설정되지 않았습니다.",
+                    text = "지도를 표시할 준비가 되지 않았습니다.",
                     style = MaterialTheme.typography.titleSmall,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "secrets/android/local.secrets.properties에 KAKAO_NATIVE_APP_KEY를 입력하고 다시 빌드하면 지도가 표시됩니다.\n아래 목록과 상단 검색 기능은 지금도 정상 사용할 수 있습니다.",
+                    text = if (BuildConfig.DEBUG) {
+                        "secrets/android/local.secrets.properties에 KAKAO_NATIVE_APP_KEY를 입력하고 다시 빌드하면 지도가 표시됩니다.\n아래 목록과 상단 검색 기능은 지금도 정상 사용할 수 있습니다."
+                    } else {
+                        "아래 목록과 상단 검색 기능으로 사용처를 바로 조회할 수 있습니다."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -343,7 +428,10 @@ private fun MissingMapKeyPlaceholder(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun MapErrorOverlay(message: String) {
+private fun MapErrorOverlay(
+    message: String,
+    onRetry: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -362,20 +450,35 @@ private fun MapErrorOverlay(message: String) {
                     imageVector = Icons.Outlined.Map,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(32.dp),
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "카카오맵을 불러오지 못했습니다",
+                    text = "지도를 불러오지 못했습니다",
                     style = MaterialTheme.typography.titleSmall,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "$message\n\n카카오 디벨로퍼스에서 카카오맵 ON 여부와 Android 패키지명·키 해시 등록을 확인해 주세요.",
+                    text = if (BuildConfig.DEBUG) {
+                        "네트워크 연결을 확인한 뒤 다시 시도해 주세요.\n\n[디버그] $message"
+                    } else {
+                        "네트워크 연결 상태를 확인한 뒤 다시 시도해 주세요.\n오프라인 상태에서도 상단 검색과 저장된 목록은 이용할 수 있습니다."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(onClick = onRetry) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("다시 시도")
+                }
             }
         }
     }

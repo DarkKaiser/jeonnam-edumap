@@ -148,6 +148,9 @@ interface StoreDao {
     )
     fun observeNotedStores(): Flow<List<StoreEntity>>
 
+    @Query("SELECT * FROM stores WHERE id IN (:ids)")
+    fun observeStoresByIds(ids: List<String>): Flow<List<StoreEntity>>
+
     @Query("SELECT COUNT(*) FROM stores")
     suspend fun countAll(): Int
 

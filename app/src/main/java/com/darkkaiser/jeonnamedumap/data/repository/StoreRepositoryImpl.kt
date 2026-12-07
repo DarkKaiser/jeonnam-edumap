@@ -189,6 +189,19 @@ class StoreRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun observeStoresByIds(ids: List<String>): Flow<List<Store>> {
+        if (ids.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return combine(
+            storeDao.observeStoresByIds(ids),
+            observeBookmarkedIds(),
+        ) { entities, bookmarkedIds ->
+            val byId = entities.associateBy { it.id }
+            ids.mapNotNull { id ->
+                byId[id]?.toDomain(isBookmarked = id in bookmarkedIds)
+            }
+        }
+    }
+
     override suspend fun saveStoreNote(storeId: String, note: String) {
         val trimmed = note.trim()
         if (trimmed.isEmpty()) {

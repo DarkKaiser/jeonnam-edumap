@@ -1,6 +1,5 @@
 package com.darkkaiser.jeonnamedumap.ui.guide
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,13 +40,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
@@ -75,19 +75,14 @@ fun AllowanceGuideSheet(
     val context = LocalContext.current
     val deadlineInfo = AllowanceDeadlineCalculator.calculate()
 
-    LaunchedEffect(syncFeedbackEventId) {
-        if (syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
-            Toast.makeText(context, syncStatusMessage, Toast.LENGTH_SHORT).show()
-        }
-    }
-
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -241,7 +236,7 @@ fun AllowanceGuideSheet(
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("교육청 사이트", maxLines = 1, softWrap = false)
+                    Text("교육청 사이트", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = { ExternalMapIntents.dialPhone(context, "061-260-0266") },
@@ -250,7 +245,7 @@ fun AllowanceGuideSheet(
                 ) {
                     Icon(Icons.Outlined.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("콜센터 문의", maxLines = 1, softWrap = false)
+                    Text("콜센터 문의", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
 

@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.R
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
+import com.darkkaiser.jeonnamedumap.ui.theme.BrandHeaderGradientColors
+import com.darkkaiser.jeonnamedumap.ui.theme.BrandMintHighlight
 import kotlin.math.roundToInt
 
 /**
@@ -60,13 +62,7 @@ fun SplashScreen(
         "${(animatedProgress * 100f).roundToInt().coerceIn(0, 100)}%"
     }
 
-    val backgroundBrush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF0F766E),
-            Color(0xFF0D9488),
-            Color(0xFF0284C7),
-        ),
-    )
+    val backgroundBrush = Brush.linearGradient(colors = BrandHeaderGradientColors)
 
     Box(
         modifier = modifier
@@ -89,10 +85,8 @@ fun SplashScreen(
 
             Text(
                 text = "전남학생교육수당 사용처",
+                style = MaterialTheme.typography.headlineSmall,
                 color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
                 textAlign = TextAlign.Center,
             )
 
@@ -141,7 +135,7 @@ fun SplashScreen(
                         Text(
                             text = percentText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFD1FAE5),
+                            color = BrandMintHighlight,
                             fontWeight = FontWeight.Bold,
                         )
                     }

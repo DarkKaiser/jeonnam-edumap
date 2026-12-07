@@ -5,17 +5,34 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
+import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 
 object ExternalMapIntents {
     const val OFFICIAL_JGE_URL =
         "https://www.jge.go.kr/jgeedualw/na/ntt/selectNttList.do?mi=2401&bbsId=1062"
 
-    fun copyAddress(context: Context, address: String) {
+    /**
+     * 주소를 클립보드에 복사한다.
+     * Android 13(API 33) 이상에서는 시스템 클립보드 확인 UI가 자동 표시되므로 중복 토스트를 방지한다.
+     */
+    fun copyAddress(
+        context: Context,
+        address: String,
+        onCopiedFeedback: ((String) -> Unit)? = null,
+    ) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("사용처 주소", address))
-        Toast.makeText(context, "주소가 복사되었습니다.", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            if (onCopiedFeedback != null) {
+                onCopiedFeedback("주소가 복사되었습니다.")
+            } else {
+                Toast.makeText(context, "주소가 복사되었습니다.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun dialPhone(context: Context, phone: String) {
@@ -23,23 +40,45 @@ object ExternalMapIntents {
         runCatching { context.startActivity(intent) }
     }
 
-    fun openNaverDirections(context: Context, store: Store) {
+    fun openDirectionsWithPreference(
+        context: Context,
+        store: Store,
+        preference: ExternalMapPreference,
+        travelMode: TravelMode = TravelMode.CAR,
+    ) {
+        when (preference) {
+            ExternalMapPreference.KAKAO -> openKakaoDirections(context, store, travelMode)
+            ExternalMapPreference.NAVER,
+            ExternalMapPreference.BOTH,
+            -> openNaverDirections(context, store, travelMode)
+        }
+    }
+
+    fun openNaverDirections(
+        context: Context,
+        store: Store,
+        travelMode: TravelMode = TravelMode.CAR,
+    ) {
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
         val encodedName = encode(store.name)
         val appUri = Uri.parse(
-            "nmap://route/public?dlat=$lat&dlng=$lng&dname=$encodedName&appname=${context.packageName}",
+            "nmap://route/${travelMode.naverPath}?dlat=$lat&dlng=$lng&dname=$encodedName&appname=${context.packageName}",
         )
         val webUri = Uri.parse("https://map.naver.com/p/search/$encodedName")
         launchWithFallback(context, appUri, webUri)
     }
 
-    fun openKakaoDirections(context: Context, store: Store) {
+    fun openKakaoDirections(
+        context: Context,
+        store: Store,
+        travelMode: TravelMode = TravelMode.CAR,
+    ) {
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
         val safeName = store.name.replace(",", " ").replace(Regex("\\s+"), " ").trim()
         val encodedName = encode(safeName)
-        val appUri = Uri.parse("kakaomap://route?ep=$lat,$lng&by=PUBLICTRANSIT")
+        val appUri = Uri.parse("kakaomap://route?ep=$lat,$lng&by=${travelMode.kakaoBy}")
         val webUri = Uri.parse("https://map.kakao.com/link/to/$encodedName,$lat,$lng")
         launchWithFallback(context, appUri, webUri)
     }

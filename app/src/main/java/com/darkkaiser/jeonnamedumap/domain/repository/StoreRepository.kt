@@ -51,6 +51,8 @@ interface StoreRepository {
 
     fun observeNotedStores(): Flow<List<Store>>
 
+    fun observeStoresByIds(ids: List<String>): Flow<List<Store>>
+
     suspend fun saveStoreNote(storeId: String, note: String)
 
     fun observeRecentSearches(): Flow<List<String>>

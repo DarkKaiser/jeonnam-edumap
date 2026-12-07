@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
+import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -16,9 +17,14 @@ interface AppPreferencesStore {
     val externalMapPreferenceFlow: Flow<ExternalMapPreference>
     val appThemeModeFlow: Flow<AppThemeMode>
     val mapVisualStyleFlow: Flow<MapVisualStyle>
+    val travelModeFlow: Flow<TravelMode>
+    val recentViewedStoreIdsFlow: Flow<List<String>>
     suspend fun setExternalMapPreference(preference: ExternalMapPreference)
     suspend fun setAppThemeMode(mode: AppThemeMode)
     suspend fun setMapVisualStyle(style: MapVisualStyle)
+    suspend fun setTravelMode(mode: TravelMode)
+    suspend fun recordRecentViewedStore(storeId: String)
+    suspend fun clearRecentViewedStores()
 }
 
 @Singleton
@@ -36,6 +42,14 @@ class DataStoreAppPreferencesStore @Inject constructor(
 
     override val mapVisualStyleFlow: Flow<MapVisualStyle> = dataStore.data.map { prefs ->
         MapVisualStyle.fromCode(prefs[KEY_MAP_VISUAL_STYLE])
+    }
+
+    override val travelModeFlow: Flow<TravelMode> = dataStore.data.map { prefs ->
+        TravelMode.fromCode(prefs[KEY_TRAVEL_MODE])
+    }
+
+    override val recentViewedStoreIdsFlow: Flow<List<String>> = dataStore.data.map { prefs ->
+        parseStoreIdList(prefs[KEY_RECENT_VIEWED_STORE_IDS])
     }
 
     override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
@@ -56,9 +70,40 @@ class DataStoreAppPreferencesStore @Inject constructor(
         }
     }
 
+    override suspend fun setTravelMode(mode: TravelMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_TRAVEL_MODE] = mode.code
+        }
+    }
+
+    override suspend fun recordRecentViewedStore(storeId: String) {
+        val trimmed = storeId.trim()
+        if (trimmed.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = parseStoreIdList(prefs[KEY_RECENT_VIEWED_STORE_IDS])
+            val updated = (listOf(trimmed) + current.filterNot { it == trimmed }).take(MAX_RECENT_VIEWED)
+            prefs[KEY_RECENT_VIEWED_STORE_IDS] = updated.joinToString(ID_SEPARATOR)
+        }
+    }
+
+    override suspend fun clearRecentViewedStores() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_RECENT_VIEWED_STORE_IDS)
+        }
+    }
+
+    private fun parseStoreIdList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(ID_SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_RECENT_VIEWED)
+    }
+
     companion object {
+        private const val MAX_RECENT_VIEWED = 10
+        private const val ID_SEPARATOR = "|"
         private val KEY_EXTERNAL_MAP_PREFERENCE = stringPreferencesKey("pref_external_map")
         private val KEY_APP_THEME_MODE = stringPreferencesKey("pref_app_theme_mode")
         private val KEY_MAP_VISUAL_STYLE = stringPreferencesKey("pref_map_visual_style")
+        private val KEY_TRAVEL_MODE = stringPreferencesKey("pref_travel_mode")
+        private val KEY_RECENT_VIEWED_STORE_IDS = stringPreferencesKey("pref_recent_viewed_store_ids")
     }
 }

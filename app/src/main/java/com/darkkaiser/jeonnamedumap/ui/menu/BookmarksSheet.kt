@@ -1,6 +1,5 @@
 package com.darkkaiser.jeonnamedumap.ui.menu
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,111 +8,184 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.domain.model.Store
-import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
-import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.ui.common.StoreRowItem
+import com.darkkaiser.jeonnamedumap.ui.detail.icon
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookmarksSheet(
     stores: List<Store>,
     notedStores: List<Store>,
+    recentViewedStores: List<Store> = emptyList(),
     storeNotes: Map<String, String>,
     onStoreClick: (Store) -> Unit,
-    onToggleBookmark: (String) -> Unit,
+    onToggleBookmark: (Store) -> Unit,
+    onQuickDirections: ((Store) -> Unit)? = null,
+    onClearRecentViewed: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val activeStores = if (selectedTab == 0) stores else notedStores
+    var selectedCategory by remember(selectedTab) { mutableStateOf<StoreCategory?>(null) }
+
+    val baseStores = when (selectedTab) {
+        0 -> stores
+        1 -> notedStores
+        else -> recentViewedStores
+    }
+
+    val availableCategories = remember(baseStores) {
+        StoreCategory.entries.filter { cat -> baseStores.any { it.category == cat } }
+    }
+    val activeStores = remember(baseStores, selectedCategory) {
+        val cat = selectedCategory
+        if (cat == null) baseStores else baseStores.filter { it.category == cat }
+    }
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(260.dp, 460.dp)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp),
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = if (selectedTab == 0) Icons.Filled.Bookmark else Icons.Outlined.EditNote,
+                    imageVector = when (selectedTab) {
+                        0 -> Icons.Filled.Bookmark
+                        1 -> Icons.Outlined.EditNote
+                        else -> Icons.Outlined.History
+                    },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "내 즐겨찾기 · 메모",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "전남 전체에서 저장·메모한 사용처를 한눈에 보고 바로 이동합니다.",
+                        text = "저장·메모·최근 본 사용처를 한눈에 보고 바로 이동합니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (selectedTab == 2 && recentViewedStores.isNotEmpty()) {
+                    TextButton(onClick = onClearRecentViewed) {
+                        Text("비우기", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            PrimaryTabRow(selectedTabIndex = selectedTab) {
+            PrimaryTabRow(
+                selectedTabIndex = selectedTab,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("즐겨찾기 (${stores.size})") },
+                    text = { Text("찜 (${stores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("메모한 곳 (${notedStores.size})") },
+                    text = { Text("메모 (${notedStores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("최근 본 곳 (${recentViewedStores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+
+            // 저장된 업종이 2종 이상일 때 빠른 업종 필터 칩 표시
+            if (availableCategories.size >= 2) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item(key = "bm_cat_all") {
+                        FilterChip(
+                            selected = selectedCategory == null,
+                            onClick = { selectedCategory = null },
+                            label = { Text("전체 (${baseStores.size})") },
+                        )
+                    }
+                    items(availableCategories, key = { it.code }) { category ->
+                        val count = baseStores.count { it.category == category }
+                        FilterChip(
+                            selected = selectedCategory == category,
+                            onClick = {
+                                selectedCategory = if (selectedCategory == category) null else category
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = category.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("${category.shortLabel} ($count)") },
+                        )
+                    }
+                }
             }
 
             if (activeStores.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 40.dp, horizontal = 16.dp),
+                        .padding(vertical = 40.dp, horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
-                        imageVector = if (selectedTab == 0) {
-                            Icons.Outlined.BookmarkBorder
-                        } else {
-                            Icons.Outlined.EditNote
+                        imageVector = when (selectedTab) {
+                            0 -> Icons.Outlined.BookmarkBorder
+                            1 -> Icons.Outlined.EditNote
+                            else -> Icons.Outlined.History
                         },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
@@ -121,20 +193,20 @@ fun BookmarksSheet(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = if (selectedTab == 0) {
-                            "저장한 즐겨찾기 사용처가 없습니다"
-                        } else {
-                            "메모를 작성한 사용처가 없습니다"
+                        text = when (selectedTab) {
+                            0 -> "저장한 즐겨찾기 사용처가 없습니다"
+                            1 -> "메모를 작성한 사용처가 없습니다"
+                            else -> "최근 확인한 사용처가 없습니다"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (selectedTab == 0) {
-                            "자주 방문하는 서점·학원·체험처의 북마크 아이콘을 눌러 저장해 보세요."
-                        } else {
-                            "사용처 상세 화면 하단의 '내 메모'에 결제 일정이나 방문 메모를 남겨 보세요."
+                        text = when (selectedTab) {
+                            0 -> "자주 방문하는 서점·학원·체험처의 북마크 아이콘을 눌러 저장해 보세요."
+                            1 -> "사용처 상세 화면 하단의 '내 메모'에 결제 일정이나 방문 메모를 남겨 보세요."
+                            else -> "지도나 검색에서 사용처를 확인하면 이곳에 최근 10곳이 자동으로 기록됩니다."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -145,133 +217,23 @@ fun BookmarksSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 440.dp),
+                        .heightIn(max = maxListHeight),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     items(activeStores, key = { "${selectedTab}_${it.id}" }) { store ->
-                        BookmarkRow(
+                        StoreRowItem(
                             store = store,
                             note = storeNotes[store.id],
+                            showSigunguWithDistance = true,
+                            horizontalPadding = 20.dp,
                             onClick = { onStoreClick(store) },
-                            onToggleBookmark = { onToggleBookmark(store.id) },
+                            onToggleBookmark = { onToggleBookmark(store) },
+                            onQuickDirections = onQuickDirections?.let { action -> { action(store) } },
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun BookmarkRow(
-    store: Store,
-    note: String?,
-    onClick: () -> Unit,
-    onToggleBookmark: () -> Unit,
-) {
-    val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                CategoryBadge(category = store.category)
-                if (!store.hasLocation) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Outlined.LocationOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "위치 미확인",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                        }
-                    }
-                } else if (distanceLabel != null) {
-                    Text(
-                        text = "$distanceLabel · ${store.sigungu}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                } else {
-                    Text(
-                        text = store.sigungu,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = store.name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = store.address.ifBlank { store.sigungu },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!note.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.EditNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        IconButton(onClick = onToggleBookmark) {
-            Icon(
-                imageVector = if (store.isBookmarked) {
-                    Icons.Filled.Bookmark
-                } else {
-                    Icons.Outlined.BookmarkBorder
-                },
-                contentDescription = if (store.isBookmarked) "즐겨찾기 해제" else "즐겨찾기 추가",
-                tint = if (store.isBookmarked) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
         }
     }
 }
