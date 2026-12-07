@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Refresh
@@ -51,6 +52,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
+import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
 import com.darkkaiser.jeonnamedumap.ui.detail.ExternalMapIntents
 import java.text.SimpleDateFormat
@@ -71,6 +73,7 @@ fun AllowanceGuideSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val deadlineInfo = AllowanceDeadlineCalculator.calculate()
 
     LaunchedEffect(syncFeedbackEventId) {
         if (syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
@@ -106,6 +109,79 @@ fun AllowanceGuideSheet(
             )
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            // 연간 수당 포인트 사용 마감 D-Day 카드 (매년 12월 15일 기준)
+            val deadlineBg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            }
+            val deadlineFg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            }
+            val deadlineBadgeBg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            val deadlineBadgeFg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.onError
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = deadlineBg,
+                border = BorderStroke(1.dp, deadlineBadgeBg.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = deadlineBadgeBg,
+                    ) {
+                        Text(
+                            text = deadlineInfo.badgeText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = deadlineBadgeFg,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.EventAvailable,
+                                contentDescription = null,
+                                tint = deadlineFg,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = deadlineInfo.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = deadlineFg,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = deadlineInfo.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = deadlineFg.copy(alpha = 0.88f),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 결제 주의사항 카드
             Card(

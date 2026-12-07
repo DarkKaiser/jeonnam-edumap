@@ -114,6 +114,31 @@ interface StoreDao {
     )
     fun observeStoreStats(): Flow<StoreStatsRow>
 
+    @Query(
+        """
+        SELECT sigungu AS sigungu, COUNT(*) AS count
+        FROM stores
+        GROUP BY sigungu
+        """
+    )
+    fun observeAllSigunguTotals(): Flow<List<SigunguCountRow>>
+
+    @Query(
+        """
+        SELECT * FROM stores
+        WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+          AND latitude BETWEEN :minLat AND :maxLat
+          AND longitude BETWEEN :minLng AND :maxLng
+        ORDER BY name ASC
+        """
+    )
+    fun observeStoresAtSameLocation(
+        minLat: Double,
+        maxLat: Double,
+        minLng: Double,
+        maxLng: Double,
+    ): Flow<List<StoreEntity>>
+
     @Query("SELECT COUNT(*) FROM stores")
     suspend fun countAll(): Int
 

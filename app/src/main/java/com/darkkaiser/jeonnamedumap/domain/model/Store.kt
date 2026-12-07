@@ -165,10 +165,18 @@ enum class MapDisplayMode(val badgeLabel: String) {
 }
 
 enum class MapVisualStyle(
+    val code: String,
     val label: String,
 ) {
-    NORMAL("지도뷰"),
-    SKYVIEW("스카이뷰"),
+    NORMAL("NORMAL", "지도뷰"),
+    SKYVIEW("SKYVIEW", "스카이뷰");
+
+    companion object {
+        fun fromCode(code: String?): MapVisualStyle {
+            if (code.isNullOrBlank()) return NORMAL
+            return entries.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) } ?: NORMAL
+        }
+    }
 }
 
 data class SameLocationGroup(

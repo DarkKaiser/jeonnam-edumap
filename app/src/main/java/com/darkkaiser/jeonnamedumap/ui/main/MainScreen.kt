@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
@@ -75,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -102,6 +104,8 @@ import com.darkkaiser.jeonnamedumap.ui.menu.BookmarksSheet
 import com.darkkaiser.jeonnamedumap.ui.search.SearchOverlayScreen
 import com.darkkaiser.jeonnamedumap.ui.splash.SplashScreen
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -208,7 +212,10 @@ fun MainScreen(
                         hasActiveFilters = uiState.filter.hasActiveFilters,
                         onToggleSort = viewModel::toggleSortOption,
                         onClearAllFilters = viewModel::clearAllFilters,
-                        onStoreClick = { viewModel.onStoreSelected(it, moveCamera = true) },
+                        onStoreClick = { store ->
+                            coroutineScope.launch { scaffoldState.bottomSheetState.partialExpand() }
+                            viewModel.onStoreSelected(store, moveCamera = true)
+                        },
                         onToggleBookmark = viewModel::toggleBookmark,
                     )
                 },
@@ -280,14 +287,36 @@ fun MainScreen(
                                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                                 ),
                                 shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        coroutineScope.launch {
+                                            if (scaffoldState.bottomSheetState.currentValue == SheetValue.Expanded) {
+                                                scaffoldState.bottomSheetState.partialExpand()
+                                            } else {
+                                                scaffoldState.bottomSheetState.expand()
+                                            }
+                                        }
+                                    },
                             ) {
-                                Text(
-                                    text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
+                                Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -334,26 +363,19 @@ fun MainScreen(
 
             // 전체 화면 검색 오버레이
             if (uiState.isSearchActive) {
-                val activeFilters = buildList {
-                    if (uiState.filter.onlyBookmarked) add("즐겨찾기")
-                    uiState.filter.selectedSigungu?.let { add(it) }
-                    if (uiState.filter.selectedCategories.isNotEmpty()) {
-                        val catText = if (uiState.filter.selectedCategories.size == 1) {
-                            uiState.filter.selectedCategories.first().shortLabel
-                        } else {
-                            "업종 ${uiState.filter.selectedCategories.size}개"
-                        }
-                        add(catText)
-                    }
-                }.joinToString(" · ").ifBlank { null }
-
                 SearchOverlayScreen(
                     query = uiState.filter.query,
                     recentSearches = uiState.recentSearches,
                     results = uiState.searchResults,
                     showResultsWhenBlank = uiState.filter.selectedSigungu == JeonnamSigungu.OUTSIDE_JEONNAM,
-                    activeFilterSummary = activeFilters,
-                    hasActiveFilters = uiState.filter.hasActiveFilters,
+                    selectedSigungu = uiState.filter.selectedSigungu,
+                    selectedCategories = uiState.filter.selectedCategories,
+                    onlyBookmarked = uiState.filter.onlyBookmarked,
+                    onClearSigungu = { viewModel.onSigunguSelected(null) },
+                    onRemoveCategory = viewModel::onCategoryToggled,
+                    onClearBookmarked = {
+                        if (uiState.filter.onlyBookmarked) viewModel.toggleOnlyBookmarked()
+                    },
                     onClearAllFilters = viewModel::clearAllFilters,
                     onQueryChange = viewModel::onQueryChanged,
                     onSubmitSearch = viewModel::onSearchSubmit,
@@ -383,6 +405,12 @@ fun MainScreen(
                 StoreDetailSheet(
                     store = store,
                     externalMapPreference = uiState.externalMapPreference,
+                    note = uiState.selectedStoreNote,
+                    sameBuildingStores = uiState.selectedStoreSameBuildingStores,
+                    onSaveNote = { newNote -> viewModel.saveStoreNote(store.id, newNote) },
+                    onOpenSameBuildingStores = {
+                        viewModel.openSameBuildingStores(uiState.selectedStoreSameBuildingStores)
+                    },
                     onDismiss = viewModel::dismissStoreDetail,
                     onToggleBookmark = viewModel::toggleBookmark,
                     onOpenMapSettings = {
@@ -396,6 +424,7 @@ fun MainScreen(
             if (uiState.showSigunguPicker) {
                 SigunguPickerSheet(
                     selectedSigungu = uiState.filter.selectedSigungu,
+                    sigunguCounts = uiState.allSigunguCounts,
                     onSelect = viewModel::onSigunguSelected,
                     onDismiss = { viewModel.setShowSigunguPicker(false) },
                 )
@@ -854,9 +883,11 @@ private fun StoreListItem(
 @Composable
 private fun SigunguPickerSheet(
     selectedSigungu: String?,
+    sigunguCounts: Map<String, Int>,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val numberFormat = remember { NumberFormat.getNumberInstance(Locale.KOREA) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -877,20 +908,64 @@ private fun SigunguPickerSheet(
                 columns = GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(340.dp),
+                modifier = Modifier.height(380.dp),
             ) {
                 items(JeonnamSigungu.regions, key = { it.name }) { region ->
-                    FilterChip(
-                        selected = selectedSigungu == region.name,
-                        onClick = { onSelect(region.name) },
-                        label = {
+                    val isSelected = selectedSigungu == region.name
+                    val count = sigunguCounts[region.name]
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(region.name) },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Text(
                                 text = region.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        },
-                    )
+                            if (count != null) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${numberFormat.format(count)}곳",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

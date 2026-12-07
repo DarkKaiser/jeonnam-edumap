@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
 
@@ -68,8 +71,12 @@ fun SearchOverlayScreen(
     recentSearches: List<String>,
     results: List<Store>,
     showResultsWhenBlank: Boolean = false,
-    activeFilterSummary: String? = null,
-    hasActiveFilters: Boolean = false,
+    selectedSigungu: String? = null,
+    selectedCategories: Set<StoreCategory> = emptySet(),
+    onlyBookmarked: Boolean = false,
+    onClearSigungu: () -> Unit = {},
+    onRemoveCategory: (StoreCategory) -> Unit = {},
+    onClearBookmarked: () -> Unit = {},
     onClearAllFilters: (() -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
@@ -81,6 +88,8 @@ fun SearchOverlayScreen(
     onClose: () -> Unit,
 ) {
     val shouldShowResults = query.isNotBlank() || showResultsWhenBlank
+    val hasFilterChips = onlyBookmarked || selectedSigungu != null || selectedCategories.isNotEmpty()
+    val hasAnyFilter = hasFilterChips || query.isNotBlank()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -130,6 +139,79 @@ fun SearchOverlayScreen(
                         .weight(1f)
                         .focusRequester(focusRequester),
                 )
+            }
+
+            // 활성 필터 즉시 해제 칩 바 (검색 화면을 벗어나지 않고 바로 필터 해제 가능)
+            if (hasFilterChips) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                ) {
+                    if (onlyBookmarked) {
+                        item(key = "filter_bookmarked") {
+                            InputChip(
+                                selected = true,
+                                onClick = onClearBookmarked,
+                                label = { Text("즐겨찾기") },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "즐겨찾기 필터 해제",
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    if (selectedSigungu != null) {
+                        item(key = "filter_sigungu") {
+                            InputChip(
+                                selected = true,
+                                onClick = onClearSigungu,
+                                label = { Text(selectedSigungu) },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "지역 필터 해제",
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    items(
+                        StoreCategory.officialCategories.filter { it in selectedCategories },
+                        key = { "filter_cat_${it.code}" },
+                    ) { category ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveCategory(category) },
+                            label = { Text(category.shortLabel) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "${category.shortLabel} 필터 해제",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                        )
+                    }
+                    if (onClearAllFilters != null) {
+                        item(key = "filter_clear_all") {
+                            TextButton(
+                                onClick = onClearAllFilters,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("모두 해제", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider()
             }
 
             // 최근 검색어 (검색어가 비어 있을 때 표시)
@@ -213,20 +295,6 @@ fun SearchOverlayScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    if (!activeFilterSummary.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = "적용 중인 필터: $activeFilterSummary",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
                 }
             } else {
                 // 결과 요약 헤더
@@ -262,7 +330,7 @@ fun SearchOverlayScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                        if (hasActiveFilters && onClearAllFilters != null) {
+                        if (hasAnyFilter && onClearAllFilters != null) {
                             Spacer(modifier = Modifier.height(12.dp))
                             OutlinedButton(onClick = onClearAllFilters) {
                                 Text("필터 초기화")

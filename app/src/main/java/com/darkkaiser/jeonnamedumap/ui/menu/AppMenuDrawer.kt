@@ -57,6 +57,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
+import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
 
 @Composable
@@ -80,6 +81,7 @@ fun AppMenuDrawerSheet(
     onRequestSync: () -> Unit,
 ) {
     val context = LocalContext.current
+    val deadlineInfo = AllowanceDeadlineCalculator.calculate()
 
     LaunchedEffect(syncFeedbackEventId) {
         if (isDrawerOpen && syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
@@ -132,7 +134,68 @@ fun AppMenuDrawerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 수당 사용 마감 D-Day 요약 카드 (탭 시 이용 안내 열기)
+            val dDayBg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            }
+            val dDayFg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            }
+            val dDayBadgeBg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            val dDayBadgeFg = if (deadlineInfo.isUrgent) {
+                MaterialTheme.colorScheme.onError
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = dDayBg,
+                border = BorderStroke(1.dp, dDayBadgeBg.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenGuide),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = dDayBadgeBg,
+                    ) {
+                        Text(
+                            text = deadlineInfo.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = dDayBadgeFg,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = deadlineInfo.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = dDayFg,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // 사용처 외부 지도 설정 섹션
             Column(

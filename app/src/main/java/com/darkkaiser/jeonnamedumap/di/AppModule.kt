@@ -46,7 +46,8 @@ object AppModule {
             AppDatabase::class.java,
             "jeonnam_edumap.db",
         )
-            // 업그레이드 시 사용자 즐겨찾기/최근 검색 유실을 막기 위해 다운그레이드 시에만 파괴적 폴백 허용
+            .addMigrations(AppDatabase.MIGRATION_1_2)
+            // 업그레이드 시 사용자 즐겨찾기/최근 검색/메모 유실을 막기 위해 다운그레이드 시에만 파괴적 폴백 허용
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
     }

@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.Apartment
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Directions
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Phone
@@ -39,10 +43,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,17 +71,24 @@ import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
 fun StoreDetailSheet(
     store: Store,
     externalMapPreference: ExternalMapPreference = ExternalMapPreference.BOTH,
+    note: String = "",
+    sameBuildingStores: List<Store> = emptyList(),
+    onSaveNote: ((String) -> Unit)? = null,
+    onOpenSameBuildingStores: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onToggleBookmark: (String) -> Unit,
     onOpenMapSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
+    var isEditingNote by remember(store.id) { mutableStateOf(false) }
+    var draftNote by remember(store.id, note) { mutableStateOf(note) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
@@ -361,6 +377,142 @@ fun StoreDetailSheet(
                         Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text("카카오 검색")
+                    }
+                }
+            }
+
+            // 같은 건물(동일 좌표)에 다른 사용처가 함께 있는 경우 바로가기 버튼
+            if (sameBuildingStores.size > 1 && onOpenSameBuildingStores != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                FilledTonalButton(
+                    onClick = onOpenSameBuildingStores,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Apartment,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("같은 건물 다른 사용처 ${sameBuildingStores.size - 1}곳 보기")
+                }
+            }
+
+            // 사용처별 로컬 개인 메모 섹션
+            if (onSaveNote != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.EditNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "내 메모 (이 기기에만 저장)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (!isEditingNote) {
+                                TextButton(
+                                    onClick = {
+                                        draftNote = note
+                                        isEditingNote = true
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                        horizontal = 8.dp,
+                                        vertical = 0.dp,
+                                    ),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text(
+                                        text = if (note.isBlank()) "메모 추가" else "수정",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isEditingNote) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = draftNote,
+                                onValueChange = { if (it.length <= 120) draftNote = it },
+                                placeholder = { Text("예: 둘째 피아노 학원 · 매월 5일 결제") },
+                                singleLine = false,
+                                maxLines = 3,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (note.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            onSaveNote("")
+                                            draftNote = ""
+                                            isEditingNote = false
+                                        },
+                                    ) {
+                                        Text("삭제", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        draftNote = note
+                                        isEditingNote = false
+                                    },
+                                ) {
+                                    Text("취소")
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Button(
+                                    onClick = {
+                                        onSaveNote(draftNote)
+                                        isEditingNote = false
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                        horizontal = 14.dp,
+                                        vertical = 6.dp,
+                                    ),
+                                ) {
+                                    Text("저장")
+                                }
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = note.ifBlank { "방문 메모나 결제 일정을 기록해 둘 수 있어요." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (note.isBlank()) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
                     }
                 }
             }

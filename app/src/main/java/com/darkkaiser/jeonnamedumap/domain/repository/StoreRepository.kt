@@ -37,9 +37,17 @@ interface StoreRepository {
 
     fun observeDatasetStats(): Flow<DatasetStats>
 
+    fun observeAllSigunguCounts(): Flow<Map<String, Int>>
+
+    fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>>
+
     fun observeBookmarkedIds(): Flow<Set<String>>
 
     suspend fun toggleBookmark(storeId: String)
+
+    fun observeStoreNote(storeId: String): Flow<String>
+
+    suspend fun saveStoreNote(storeId: String, note: String)
 
     fun observeRecentSearches(): Flow<List<String>>
 

@@ -3,6 +3,7 @@ package com.darkkaiser.jeonnamedumap.data.repository
 import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamedumap.data.local.dao.UserActivityDao
 import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
+import com.darkkaiser.jeonnamedumap.data.local.entity.StoreNoteEntity
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
@@ -127,6 +128,7 @@ class StoreRepositoryImpl @Inject constructor(
 
     companion object {
         private val EMPTY_CATEGORY_PLACEHOLDER = listOf("")
+        private const val SAME_BUILDING_COORD_DELTA = 0.00001
     }
 
     override fun observeDatasetStats(): Flow<DatasetStats> {
@@ -139,12 +141,46 @@ class StoreRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun observeAllSigunguCounts(): Flow<Map<String, Int>> {
+        return storeDao.observeAllSigunguTotals().map { rows ->
+            rows.associate { it.sigungu to it.count }
+        }
+    }
+
+    override fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>> {
+        val delta = SAME_BUILDING_COORD_DELTA
+        return combine(
+            storeDao.observeStoresAtSameLocation(
+                minLat = latitude - delta,
+                maxLat = latitude + delta,
+                minLng = longitude - delta,
+                maxLng = longitude + delta,
+            ),
+            observeBookmarkedIds(),
+        ) { entities, bookmarkedIds ->
+            entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
+        }
+    }
+
     override fun observeBookmarkedIds(): Flow<Set<String>> {
         return userActivityDao.observeBookmarkedIds().map { it.toSet() }
     }
 
     override suspend fun toggleBookmark(storeId: String) {
         userActivityDao.toggleBookmark(storeId)
+    }
+
+    override fun observeStoreNote(storeId: String): Flow<String> {
+        return userActivityDao.observeStoreNote(storeId).map { it.orEmpty() }
+    }
+
+    override suspend fun saveStoreNote(storeId: String, note: String) {
+        val trimmed = note.trim()
+        if (trimmed.isEmpty()) {
+            userActivityDao.deleteStoreNote(storeId)
+        } else {
+            userActivityDao.upsertStoreNote(StoreNoteEntity(storeId = storeId, note = trimmed))
+        }
     }
 
     override fun observeRecentSearches(): Flow<List<String>> {

@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -83,7 +85,6 @@ data class OverlayUiState(
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
     val showBookmarksSheet: Boolean = false,
-    val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncStatusError: Boolean = false,
@@ -102,6 +103,7 @@ data class MainUiState(
     val storesInBounds: List<Store> = emptyList(),
     val coordinateGroups: List<SameLocationGroup> = emptyList(),
     val sigunguCounts: List<SigunguAggregate> = emptyList(),
+    val allSigunguCounts: Map<String, Int> = emptyMap(),
     val searchResults: List<Store> = emptyList(),
     val bookmarkedStores: List<Store> = emptyList(),
     val recentSearches: List<String> = emptyList(),
@@ -111,6 +113,8 @@ data class MainUiState(
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val isSearchActive: Boolean = false,
     val selectedStore: Store? = null,
+    val selectedStoreNote: String = "",
+    val selectedStoreSameBuildingStores: List<Store> = emptyList(),
     val selectedBuildingStores: List<Store> = emptyList(),
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
@@ -245,16 +249,52 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
+    private val selectedStoreNoteFlow = overlayState
+        .map { it.selectedStoreId }
+        .distinctUntilChanged()
+        .flatMapLatest { storeId ->
+            if (storeId == null) flowOf("") else repository.observeStoreNote(storeId)
+        }
+
+    private val selectedStoreSameBuildingFlow = overlayState
+        .map { snap ->
+            val store = snap.selectedStoreSnapshot
+            if (store != null && store.latitude != null && store.longitude != null) {
+                store.latitude to store.longitude
+            } else {
+                null
+            }
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { coords ->
+            if (coords == null) {
+                flowOf(emptyList())
+            } else {
+                repository.observeSameBuildingStores(coords.first, coords.second)
+            }
+        }
+
     private val preferencesFlow = combine(
         appPreferencesStore.externalMapPreferenceFlow,
         appPreferencesStore.appThemeModeFlow,
+        appPreferencesStore.mapVisualStyleFlow,
         rawBookmarkedStores,
-    ) { externalMapPreference, appThemeMode, bookmarkedStores ->
+        repository.observeAllSigunguCounts(),
+    ) { externalMapPreference, appThemeMode, mapVisualStyle, bookmarkedStores, allSigunguCounts ->
         PreferencesAndBookmarksBundle(
             externalMapPreference = externalMapPreference,
             appThemeMode = appThemeMode,
+            mapVisualStyle = mapVisualStyle,
             bookmarkedStores = bookmarkedStores,
+            allSigunguCounts = allSigunguCounts,
         )
+    }
+
+    private val selectedExtrasFlow = combine(
+        selectedStoreNoteFlow,
+        selectedStoreSameBuildingFlow,
+    ) { note, sameBuilding ->
+        note to sameBuilding
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -262,7 +302,8 @@ class MainMapViewModel @Inject constructor(
         auxDataFlow,
         overlayState,
         preferencesFlow,
-    ) { mapData, aux, overlay, prefBundle ->
+        selectedExtrasFlow,
+    ) { mapData, aux, overlay, prefBundle, (selectedNote, sameBuildingStores) ->
         val enrichedSearch = enrichAndSort(
             stores = aux.searchResults,
             userLocation = mapData.userLocation,
@@ -301,6 +342,17 @@ class MainMapViewModel @Inject constructor(
                 ),
             )
         }
+        val enrichedSameBuilding = sameBuildingStores.map { item ->
+            item.copy(
+                isBookmarked = item.id in aux.bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = mapData.userLocation?.latitude,
+                    fromLng = mapData.userLocation?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
 
         MainUiState(
             isSplashVisible = overlay.isSplashVisible,
@@ -312,6 +364,7 @@ class MainMapViewModel @Inject constructor(
             storesInBounds = mapData.storesInBounds,
             coordinateGroups = mapData.coordinateGroups,
             sigunguCounts = mapData.sigunguCounts,
+            allSigunguCounts = prefBundle.allSigunguCounts,
             searchResults = enrichedSearch,
             bookmarkedStores = enrichedBookmarks,
             recentSearches = aux.recentSearches,
@@ -321,13 +374,15 @@ class MainMapViewModel @Inject constructor(
             appThemeMode = prefBundle.appThemeMode,
             isSearchActive = overlay.isSearchActive,
             selectedStore = selectedStore,
+            selectedStoreNote = selectedNote,
+            selectedStoreSameBuildingStores = enrichedSameBuilding,
             selectedBuildingStores = buildingStores,
             showCategoryPicker = overlay.showCategoryPicker,
             showSigunguPicker = overlay.showSigunguPicker,
             showGuideSheet = overlay.showGuideSheet,
             showAppInfoSheet = overlay.showAppInfoSheet,
             showBookmarksSheet = overlay.showBookmarksSheet,
-            mapVisualStyle = overlay.mapVisualStyle,
+            mapVisualStyle = prefBundle.mapVisualStyle,
             isSyncing = overlay.isSyncing,
             syncStatusMessage = overlay.syncStatusMessage,
             isSyncStatusError = overlay.isSyncStatusError,
@@ -634,7 +689,26 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun setMapVisualStyle(style: MapVisualStyle) {
-        overlayState.update { it.copy(mapVisualStyle = style) }
+        viewModelScope.launch {
+            appPreferencesStore.setMapVisualStyle(style)
+        }
+    }
+
+    fun openSameBuildingStores(stores: List<Store>) {
+        if (stores.size <= 1) return
+        overlayState.update {
+            it.copy(
+                selectedStoreId = null,
+                selectedStoreSnapshot = null,
+                selectedBuildingStores = stores,
+            )
+        }
+    }
+
+    fun saveStoreNote(storeId: String, note: String) {
+        viewModelScope.launch {
+            repository.saveStoreNote(storeId, note)
+        }
     }
 
     fun setExternalMapPreference(preference: ExternalMapPreference) {
@@ -767,7 +841,9 @@ class MainMapViewModel @Inject constructor(
     private data class PreferencesAndBookmarksBundle(
         val externalMapPreference: ExternalMapPreference,
         val appThemeMode: AppThemeMode,
+        val mapVisualStyle: MapVisualStyle,
         val bookmarkedStores: List<Store>,
+        val allSigunguCounts: Map<String, Int>,
     )
 
     companion object {

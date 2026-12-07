@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.darkkaiser.jeonnamedumap.data.local.entity.BookmarkEntity
 import com.darkkaiser.jeonnamedumap.data.local.entity.RecentSearchEntity
+import com.darkkaiser.jeonnamedumap.data.local.entity.StoreNoteEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -62,4 +63,13 @@ interface UserActivityDao {
 
     @Query("DELETE FROM recent_searches")
     suspend fun clearRecentSearches()
+
+    @Query("SELECT note FROM store_notes WHERE storeId = :storeId LIMIT 1")
+    fun observeStoreNote(storeId: String): Flow<String?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStoreNote(entity: StoreNoteEntity)
+
+    @Query("DELETE FROM store_notes WHERE storeId = :storeId")
+    suspend fun deleteStoreNote(storeId: String)
 }

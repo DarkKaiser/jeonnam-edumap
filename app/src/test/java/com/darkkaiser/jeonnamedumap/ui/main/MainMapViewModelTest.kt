@@ -480,22 +480,63 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `선택 매장의 개인 메모 저장·삭제, 같은 건물 사용처 연동 및 시군별 건수가 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
+        advanceUntilIdle()
+
+        // 1. 시·군별 전체 등록 건수 검증
+        assertEquals(2, viewModel.uiState.value.allSigunguCounts["무안군"])
+        assertEquals(1, viewModel.uiState.value.allSigunguCounts["여수시"])
+        assertEquals(1, viewModel.uiState.value.allSigunguCounts[JeonnamSigungu.OUTSIDE_JEONNAM])
+
+        // 2. 동일 건물(무안군 남악3로 82) 매장 선택 시 같은 건물 2곳 자동 조회
+        val namakBookstore = viewModel.uiState.value.searchResults.first { it.id == "s1" }
+        viewModel.onStoreSelected(namakBookstore, moveCamera = false)
+        advanceUntilIdle()
+        assertEquals(setOf("s1", "s2"), viewModel.uiState.value.selectedStoreSameBuildingStores.map { it.id }.toSet())
+
+        // 3. 개인 메모 저장 및 공백 입력 시 삭제 검증
+        viewModel.saveStoreNote("s1", "둘째 문제집 구매처")
+        advanceUntilIdle()
+        assertEquals("둘째 문제집 구매처", viewModel.uiState.value.selectedStoreNote)
+
+        viewModel.saveStoreNote("s1", "   ")
+        advanceUntilIdle()
+        assertEquals("", viewModel.uiState.value.selectedStoreNote)
+
+        // 4. 상세 시트에서 같은 건물 사용처 시트로 전환
+        viewModel.openSameBuildingStores(viewModel.uiState.value.selectedStoreSameBuildingStores)
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.selectedStore)
+        assertEquals(2, viewModel.uiState.value.selectedBuildingStores.size)
+
+        collector.cancel()
+    }
+
     private class InMemoryAppPreferencesStore : AppPreferencesStore {
         private val mapFlow = MutableStateFlow(ExternalMapPreference.BOTH)
         private val themeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
+        private val mapStyleFlow = MutableStateFlow(MapVisualStyle.NORMAL)
         override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = mapFlow
         override val appThemeModeFlow: Flow<AppThemeMode> = themeFlow
+        override val mapVisualStyleFlow: Flow<MapVisualStyle> = mapStyleFlow
         override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
             mapFlow.value = preference
         }
         override suspend fun setAppThemeMode(mode: AppThemeMode) {
             themeFlow.value = mode
         }
+        override suspend fun setMapVisualStyle(style: MapVisualStyle) {
+            mapStyleFlow.value = style
+        }
     }
 
     private class FakeStoreRepository(private val allStores: List<Store>) : StoreRepository {
         private val bookmarks = MutableStateFlow<Set<String>>(emptySet())
         private val recents = MutableStateFlow<List<String>>(emptyList())
+        private val notes = MutableStateFlow<Map<String, String>>(emptyMap())
 
         override fun observeStoresInBounds(
             bounds: GeoBounds,
@@ -586,6 +627,19 @@ class MainMapViewModelTest {
             ),
         )
 
+        override fun observeAllSigunguCounts(): Flow<Map<String, Int>> = MutableStateFlow(
+            allStores.groupingBy { it.sigungu }.eachCount(),
+        )
+
+        override fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>> =
+            bookmarks.map { bm ->
+                allStores.filter { s ->
+                    val lat = s.latitude ?: return@filter false
+                    val lng = s.longitude ?: return@filter false
+                    kotlin.math.abs(lat - latitude) <= 0.00001 && kotlin.math.abs(lng - longitude) <= 0.00001
+                }.map { it.copy(isBookmarked = it.id in bm) }
+            }
+
         override fun observeBookmarkedIds(): Flow<Set<String>> = bookmarks
 
         override suspend fun toggleBookmark(storeId: String) {
@@ -593,6 +647,17 @@ class MainMapViewModelTest {
                 bookmarks.value - storeId
             } else {
                 bookmarks.value + storeId
+            }
+        }
+
+        override fun observeStoreNote(storeId: String): Flow<String> = notes.map { it[storeId].orEmpty() }
+
+        override suspend fun saveStoreNote(storeId: String, note: String) {
+            val trimmed = note.trim()
+            notes.value = if (trimmed.isEmpty()) {
+                notes.value - storeId
+            } else {
+                notes.value + (storeId to trimmed)
             }
         }
 
