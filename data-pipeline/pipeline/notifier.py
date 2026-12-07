@@ -56,6 +56,15 @@ class BaseNotifier:
                 )
             return cls._executor
 
+    @classmethod
+    def shutdown_executor(cls, *, wait: bool = False) -> None:
+        """서버 종료 시 비동기 알림 워커 풀을 안전하게 종료한다."""
+        with cls._executor_lock:
+            executor = cls._executor
+            cls._executor = None
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=not wait)
+
     def _submit_async(self, fn, message: str) -> None:
         if not self._pending_semaphore.acquire(blocking=False):
             logger.warning("비동기 알림 대기 큐가 가득 차서 이번 알림 전송을 생략합니다.")

@@ -108,3 +108,16 @@ def test_notify_client_uses_thread_local_sessions():
     t2.join(timeout=5)
     assert len(sessions) == 2
     assert sessions[0] is not sessions[1]
+
+
+def test_base_notifier_shutdown_executor_reinitializes_safely():
+    """A-06: BaseNotifier.shutdown_executor()가 워커 풀을 안전하게 종료하고 이후 재사용 시 재생성한다."""
+    from pipeline.notifier import BaseNotifier
+
+    ex1 = BaseNotifier._get_executor()
+    assert ex1 is not None
+    BaseNotifier.shutdown_executor(wait=True)
+    assert BaseNotifier._executor is None
+    ex2 = BaseNotifier._get_executor()
+    assert ex2 is not None and ex2 is not ex1
+    BaseNotifier.shutdown_executor(wait=True)

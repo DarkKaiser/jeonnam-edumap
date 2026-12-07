@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import signal
+import stat
 import threading
 import time
 from http import HTTPStatus
@@ -30,7 +31,12 @@ from pipeline.history_store import HistoryStore
 from pipeline.jge_fetcher import JgeFetcher
 from pipeline.logging_config import configure_logging
 from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
-from pipeline.scheduler import BackgroundSyncScheduler, SyncState, execute_sync
+from pipeline.scheduler import (
+    BackgroundSyncScheduler,
+    SyncState,
+    execute_sync,
+    load_min_retention_ratio_from_env,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +90,29 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self.notifier.notify_error_async(message)
         return True
 
+    def get_file_etag_from_fp(
+        self,
+        file_path: Path,
+        fp,
+        st_mtime_ns: int,
+        st_size: int,
+    ) -> str:
+        """이미 열린 파일 디스크립터와 (mtime_ns, size) 기준으로 ETag를 캐싱·계산해 TOCTOU를 제거한다."""
+        key = str(file_path)
+        with self._etag_lock:
+            cached = self._etag_cache.get(key)
+            if cached is not None and cached[0] == st_mtime_ns and cached[1] == st_size:
+                return cached[2]
+        fp.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: fp.read(65536), b""):
+            digest.update(chunk)
+        fp.seek(0)
+        etag = f'"{digest.hexdigest()[:16]}"'
+        with self._etag_lock:
+            self._etag_cache[key] = (st_mtime_ns, st_size, etag)
+        return etag
+
     def get_file_etag(self, file_path: Path, st_mtime_ns: int, st_size: int) -> str:
         """파일의 (mtime_ns, size) 기준으로 ETag를 캐싱해 304 요청 시 불필요한 디스크 읽기/해싱을 제거한다."""
         key = str(file_path)
@@ -91,14 +120,8 @@ class EduMapHTTPServer(ThreadingHTTPServer):
             cached = self._etag_cache.get(key)
             if cached is not None and cached[0] == st_mtime_ns and cached[1] == st_size:
                 return cached[2]
-        digest = hashlib.sha256()
         with file_path.open("rb") as fp:
-            for chunk in iter(lambda: fp.read(65536), b""):
-                digest.update(chunk)
-        etag = f'"{digest.hexdigest()[:16]}"'
-        with self._etag_lock:
-            self._etag_cache[key] = (st_mtime_ns, st_size, etag)
-        return etag
+            return self.get_file_etag_from_fp(file_path, fp, st_mtime_ns, st_size)
 
 
 class EduMapRequestHandler(BaseHTTPRequestHandler):
@@ -124,6 +147,30 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self._handle(head_only=False)
+
+    def _send_method_not_allowed(self) -> None:
+        # POST 등 요청 바디를 소비하지 않고 조기 종료하므로 Keep-Alive 스트림 오염 방지
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            {"error": "method_not_allowed"},
+            extra_headers=[("Allow", "GET, HEAD")],
+        )
+
+    def do_POST(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_PUT(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_DELETE(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_PATCH(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._send_method_not_allowed()
 
     def _handle(self, head_only: bool) -> None:
         try:
@@ -213,47 +260,46 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
         head_only: bool,
     ) -> None:
         try:
-            st = file_path.stat()
-            if not file_path.is_file():
-                raise FileNotFoundError
-            etag = self.server.get_file_etag(file_path, st.st_mtime_ns, st.st_size)
-        except FileNotFoundError:
+            with file_path.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat.S_ISREG(st.st_mode):
+                    raise FileNotFoundError
+                etag = self.server.get_file_etag_from_fp(
+                    file_path, fp, st.st_mtime_ns, st.st_size
+                )
+
+                if self._etag_matches(self.headers.get("If-None-Match"), etag):
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_control)
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    return
+
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(st.st_size))
+                self.send_header("Cache-Control", cache_control)
+                self.send_header("ETag", etag)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                if not head_only:
+                    fp.seek(0)
+                    remaining = st.st_size
+                    while remaining > 0:
+                        chunk = fp.read(min(65536, remaining))
+                        if not chunk:
+                            self.close_connection = True
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+        except (FileNotFoundError, IsADirectoryError):
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"error": "dataset_not_ready"},
                 cache_control="no-cache",
                 head_only=head_only,
             )
-            return
-
-        if self._etag_matches(self.headers.get("If-None-Match"), etag):
-            self.send_response(HTTPStatus.NOT_MODIFIED)
-            self.send_header("ETag", etag)
-            self.send_header("Cache-Control", cache_control)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            return
-
-        try:
-            raw_bytes = file_path.read_bytes()
-        except FileNotFoundError:
-            self._send_json(
-                HTTPStatus.NOT_FOUND,
-                {"error": "dataset_not_ready"},
-                cache_control="no-cache",
-                head_only=head_only,
-            )
-            return
-
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(raw_bytes)))
-        self.send_header("Cache-Control", cache_control)
-        self.send_header("ETag", etag)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        if not head_only:
-            self.wfile.write(raw_bytes)
 
     def _send_json(
         self,
@@ -261,13 +307,19 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
         payload: dict,
         cache_control: str = "no-cache",
         head_only: bool = False,
+        extra_headers: Optional[list[tuple[str, str]]] = None,
     ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.end_headers()
         if not head_only:
             self.wfile.write(raw)
@@ -344,6 +396,7 @@ def main() -> None:
     failed_retry_days = max(0, _env_int("GEOCODE_FAILED_RETRY_DAYS", 14))
     notify_on_success = _env_bool("NOTIFY_ON_SUCCESS", True)
     fail_rate_threshold = _env_float("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", 0.10)
+    min_retention_ratio = load_min_retention_ratio_from_env()
     geocoder_provider = (os.getenv("GEOCODER_PROVIDER", "kakao") or "kakao").strip().lower()
 
     notifier = create_notifier_from_env(
@@ -390,6 +443,7 @@ def main() -> None:
                 notifier=notifier,
                 notify_on_success=notify_on_success,
                 geocode_fail_rate_threshold=fail_rate_threshold,
+                min_retention_ratio=min_retention_ratio,
                 history_store=history_store,
                 trigger_source=trigger_source,
             )
@@ -487,6 +541,7 @@ def main() -> None:
         if admin_thread is not None:
             admin_thread.join(timeout=5.0)
         scheduler.stop(timeout=5.0)
+        BaseNotifier.shutdown_executor(wait=False)
         httpd.server_close()
         logger.info("jeonnam-edumap-server 종료 완료.")
         logging.shutdown()

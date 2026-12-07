@@ -24,7 +24,7 @@ from pipeline.categories import (
 )
 from pipeline.geocoder import FAIL_REASON_LABELS
 from pipeline.history_store import HistoryStore
-from pipeline.scheduler import BackgroundSyncScheduler, SyncState
+from pipeline.scheduler import BackgroundSyncScheduler, SyncProcessLock, SyncState
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +39,20 @@ _LOG_TAIL_CHUNK_BYTES = 64 * 1024  # 대용량 로그 역방향 tail 읽기 청�
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/theme-init.js": ("theme-init.js", "application/javascript; charset=utf-8"),
+    "/static/login.js": ("login.js", "application/javascript; charset=utf-8"),
     "/static/logo.svg": ("logo.svg", "image/svg+xml; charset=utf-8"),
 }
+_ADMIN_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
 MAX_REQUEST_BODY_BYTES = 64 * 1024  # 64KB
 
 
@@ -62,6 +74,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         log_dir: Path,
         scheduler: Optional[BackgroundSyncScheduler] = None,
         ui_dir: Optional[Path] = None,
+        sync_lock_path: Optional[Path] = None,
     ) -> None:
         self.history_store = history_store
         self.sync_state = sync_state
@@ -70,6 +83,12 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.log_dir = log_dir
         self.scheduler = scheduler
         self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
+        if sync_lock_path is not None:
+            self.sync_lock_path: Optional[Path] = sync_lock_path
+        elif scheduler is not None:
+            self.sync_lock_path = scheduler.public_dir.parent / ".sync.lock"
+        else:
+            self.sync_lock_path = None
         super().__init__(server_address, AdminRequestHandler)
 
 
@@ -95,6 +114,26 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self._dispatch("POST")
+
+    def _send_method_not_allowed(self) -> None:
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            {"error": "method_not_allowed"},
+            extra_headers=[("Allow", "GET, POST")],
+        )
+
+    def do_PUT(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_DELETE(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_PATCH(self) -> None:
+        self._send_method_not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._send_method_not_allowed()
 
     # ------------------------------------------------------------------
     # 인증 / 쿠키 / 응답 헬퍼
@@ -134,6 +173,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", _ADMIN_CSP)
 
     def _send_bytes(
         self,
@@ -181,8 +221,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
+            self.close_connection = True
             return None
         if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+            # 바디를 소비하지 않고 조기 거절하므로 HTTP/1.1 Keep-Alive 스트림 오염 방지
+            self.close_connection = True
             return None
         if length == 0:
             return {}
@@ -513,7 +556,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         )
         sync_last_time = sync_snap.get("lastSyncAt") or ""
 
-        if sync_snap["syncInProgress"]:
+        sync_lock_held = (
+            self.server.sync_lock_path is not None
+            and SyncProcessLock.is_locked(self.server.sync_lock_path)
+        )
+        effective_in_progress = bool(
+            sync_snap["syncInProgress"]
+            or latest_run_status == "running"
+            or sync_lock_held
+        )
+        sync_snap["syncInProgress"] = effective_in_progress
+
+        if effective_in_progress:
             server_status = "running"
         elif sync_snap["lastSyncStatus"] == "failed" or (
             latest_run_status == "failed"
@@ -561,6 +615,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 {"error": "scheduler_unavailable", "message": "스케줄러가 활성화되어 있지 않습니다."},
+            )
+            return
+
+        if self.server.sync_lock_path is not None and SyncProcessLock.is_locked(
+            self.server.sync_lock_path
+        ):
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "sync_already_running",
+                    "message": "이미 다른 프로세스(CLI 등)에서 데이터 수집이 진행 중입니다.",
+                },
             )
             return
 

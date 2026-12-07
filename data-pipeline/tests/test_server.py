@@ -110,7 +110,16 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
         assert http.get(f"{base}/", timeout=5).status_code == 404
         assert http.get(f"{base}/../config.env", timeout=5).status_code == 404
 
-        # 5. 5xx 알림 쿨다운 검증 (60초 내 동일 경로/예외는 1회만 허용)
+        # 5. 비허용 HTTP 메서드는 405 Method Not Allowed JSON + Allow 헤더 반환 (A-02)
+        r_post = http.post(f"{base}/manifest.json", data="ignored", timeout=5)
+        assert r_post.status_code == 405
+        assert r_post.json()["error"] == "method_not_allowed"
+        assert r_post.headers["Allow"] == "GET, HEAD"
+
+        r_opt = http.options(f"{base}/health", timeout=5)
+        assert r_opt.status_code == 405
+
+        # 6. 5xx 알림 쿨다운 검증 (60초 내 동일 경로/예외는 1회만 허용)
         assert server.notify_error_with_cooldown(("/manifest.json", "OSError"), "err1", cooldown_seconds=60.0) is True
         assert server.notify_error_with_cooldown(("/manifest.json", "OSError"), "err2", cooldown_seconds=60.0) is False
         assert server.notify_error_with_cooldown(("/stores.json.gz", "OSError"), "err3", cooldown_seconds=60.0) is True

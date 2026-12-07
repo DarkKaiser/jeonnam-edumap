@@ -548,3 +548,103 @@ def test_scheduler_backoff_process_lock_and_notifier_error_isolation(tmp_path: P
     )
     assert sched_existing._compute_next_wait_seconds(None) == 3600.0
     assert sched_existing._compute_next_wait_seconds(None) == 7200.0
+
+
+def test_s01_s02_s04_busy_skip_external_recovery_manual_reschedule_and_lock_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """S-01(락 경합 busy 분리·외부 갱신 자동 복구), S-02(수동 수집 성공 시 백오프·타이머 리셋),
+    S-03(MIN_RETENTION_RATIO env), S-04(락 파일 크기 고정·is_locked) 검증."""
+    import threading
+    from pipeline.scheduler import (
+        SyncAlreadyRunningError,
+        SyncProcessLock,
+        SyncRunOutcome,
+        load_min_retention_ratio_from_env,
+    )
+
+    public_dir = tmp_path / "public"
+    lock_path = tmp_path / ".sync.lock"
+
+    # S-04: 반복 락 획득/해제 시 파일 크기가 무한 증가하지 않고 is_locked가 정확히 판별됨
+    lock = SyncProcessLock(lock_path)
+    for _ in range(5):
+        assert SyncProcessLock.is_locked(lock_path) is False
+        with lock:
+            assert SyncProcessLock.is_locked(lock_path) is True
+        assert SyncProcessLock.is_locked(lock_path) is False
+    assert lock_path.stat().st_size <= 1
+
+    # S-01(1): SyncAlreadyRunningError는 failed가 아닌 busy로 처리(lastError/백오프 오염 없음)
+    state = SyncState(public_dir)
+
+    def _raise_busy(trigger_source: str = "scheduler"):
+        raise SyncAlreadyRunningError("CLI 실행 중")
+
+    sched_busy = BackgroundSyncScheduler(
+        sync_fn=_raise_busy,
+        state=state,
+        public_dir=public_dir,
+        interval_hours=168.0,
+    )
+    res = sched_busy._dispatch_once("scheduler")
+    assert res.status == "busy"
+    assert sched_busy._consecutive_failures == 0
+    assert state.snapshot()["lastError"] is None
+    assert state.snapshot()["syncInProgress"] is False
+    assert sched_busy._compute_next_wait_for_result(res) == 300.0
+
+    # S-01(2): failed 상태에서 외부 CLI가 최신 manifest.json을 작성하면 자동 복구됨
+    state.mark_failed("RuntimeError: transient")
+    assert state.snapshot()["lastSyncStatus"] == "failed"
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore("s1", 1, "여수서점", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 중앙로 1", latitude=34.76, longitude=127.66)
+        ],
+        output_dir=public_dir,
+        now=datetime.now(KST) + timedelta(minutes=1),
+    )
+    snap_recovered = state.snapshot()
+    assert snap_recovered["lastSyncStatus"] == "ready"
+    assert snap_recovered["lastError"] is None
+
+    # S-02: 실패 백오프 상태에서 trigger_async() 성공 시 _consecutive_failures=0 리셋 및 nextSyncAt 갱신
+    done_evt = threading.Event()
+    ok_outcome = SyncRunOutcome(
+        mode="full",
+        changed=False,
+        added_count=0,
+        total_count=1,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        version="v-ok",
+        elapsed_seconds=0.1,
+        geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+    )
+
+    def _ok_sync(trigger_source: str = "admin") -> SyncRunOutcome:
+        done_evt.set()
+        return ok_outcome
+
+    sched_manual = BackgroundSyncScheduler(
+        sync_fn=_ok_sync,
+        state=state,
+        public_dir=public_dir,
+        interval_hours=24.0,
+        run_on_startup_if_empty=False,
+    )
+    sched_manual._consecutive_failures = 3
+    assert sched_manual.trigger_async(trigger_source="admin") is True
+    assert done_evt.wait(timeout=3.0)
+    if sched_manual._manual_thread is not None:
+        sched_manual._manual_thread.join(timeout=3.0)
+    assert sched_manual._consecutive_failures == 0
+    assert state.admin_snapshot()["nextSyncAt"] is not None
+
+    # S-03: MIN_RETENTION_RATIO 환경변수 파싱 및 범위 클램프 검증
+    monkeypatch.setenv("MIN_RETENTION_RATIO", "0.85")
+    assert load_min_retention_ratio_from_env() == pytest.approx(0.85)
+    monkeypatch.setenv("MIN_RETENTION_RATIO", "1.5")
+    assert load_min_retention_ratio_from_env() == pytest.approx(1.0)
+    monkeypatch.setenv("MIN_RETENTION_RATIO", "invalid")
+    assert load_min_retention_ratio_from_env() == pytest.approx(0.70)

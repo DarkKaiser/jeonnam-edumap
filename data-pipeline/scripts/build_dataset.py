@@ -23,7 +23,11 @@ from pipeline.jge_fetcher import JgeFetcher
 from pipeline.logging_config import configure_logging
 from pipeline.normalizer import load_records_from_file
 from pipeline.notifier import create_notifier_from_env
-from pipeline.scheduler import execute_sync
+from pipeline.scheduler import (
+    SyncAlreadyRunningError,
+    execute_sync,
+    load_min_retention_ratio_from_env,
+)
 
 
 class _FileRecordFetcher:
@@ -173,6 +177,16 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val.strip())
+    except ValueError:
+        return default
+
+
 def main(argv: list[str] | None = None) -> int:
     _load_env_file_if_present()
     data_dir = Path(os.getenv("DATA_DIR", "/data"))
@@ -215,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
             args.output_dir.parent / "history" / "edumap_history.db"
         )
         history_store = HistoryStore(history_db_path)
+        fail_rate_threshold = _env_float("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", 0.10)
+        min_retention_ratio = load_min_retention_ratio_from_env()
 
         if args.source == "file":
             if args.input_file is None:
@@ -227,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
                 public_dir=args.output_dir,
                 notifier=notifier,
                 notify_on_success=bool(args.notify),
+                geocode_fail_rate_threshold=fail_rate_threshold,
+                min_retention_ratio=min_retention_ratio,
                 history_store=history_store,
                 trigger_source="cli",
             )
@@ -241,7 +259,9 @@ def main(argv: list[str] | None = None) -> int:
                     public_dir=args.output_dir,
                     notifier=notifier,
                     notify_on_success=bool(args.notify),
+                    geocode_fail_rate_threshold=fail_rate_threshold,
                     max_pages=args.max_pages,
+                    min_retention_ratio=min_retention_ratio,
                     history_store=history_store,
                     trigger_source="cli",
                 )
@@ -266,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
             outcome.version,
         )
         return 0
+    except SyncAlreadyRunningError as exc:
+        logger.warning("수동 CLI 수집 건너뜀 (다른 프로세스에서 이미 실행 중): %s", exc)
+        return 2
     except Exception as exc:
         if not logged_in_execute_sync:
             logger.exception("수동 CLI 수집 실패: %s: %s", type(exc).__name__, exc)

@@ -42,6 +42,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_MIN_RETENTION_RATIO = 0.70
+
+
+def load_min_retention_ratio_from_env(default: float = DEFAULT_MIN_RETENTION_RATIO) -> float:
+    """MIN_RETENTION_RATIO 환경변수를 안전하게 로드한다(0.0 ~ 1.0 범위 클램프)."""
+    raw = os.getenv("MIN_RETENTION_RATIO")
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return default
+    return max(0.0, min(1.0, val))
+
+
 class SyncAlreadyRunningError(RuntimeError):
     """다른 프로세스(예: 서버 스케줄러 또는 수동 CLI)에서 이미 데이터 수집이 진행 중일 때 발생한다."""
 
@@ -53,6 +68,22 @@ class SyncProcessLock:
         self.lock_path = lock_path
         self._fp: Optional[IO[bytes]] = None
 
+    @classmethod
+    def is_locked(cls, lock_path: Path) -> bool:
+        """다른 프로세스가 현재 락을 점유 중인지 비블로킹으로 확인한다."""
+        if not lock_path.exists():
+            return False
+        probe = cls(lock_path)
+        try:
+            probe.acquire()
+        except SyncAlreadyRunningError:
+            return True
+        except OSError:
+            return False
+        else:
+            probe.release()
+            return False
+
     def acquire(self) -> None:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         fp = self.lock_path.open("a+b")
@@ -60,11 +91,11 @@ class SyncProcessLock:
             if fcntl is not None:
                 fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             elif msvcrt is not None:
-                fp.seek(0)
-                if fp.tell() == 0:
+                # 파일이 비어 있을 때만 1바이트를 1회 초기화해 무한 '0' 누적을 방지
+                if os.fstat(fp.fileno()).st_size == 0:
                     fp.write(b"0")
                     fp.flush()
-                    fp.seek(0)
+                fp.seek(0)
                 msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
             fp.close()
@@ -113,6 +144,14 @@ class SyncRunOutcome:
     geocode_stats: GeocodeStats
     removed_count: int = 0
     updated_count: int = 0
+
+
+@dataclass(frozen=True)
+class SyncDispatchResult:
+    """스케줄러 실행 결과 (락 경합 busy와 실제 수집 실패 failed를 명확히 구분)."""
+
+    status: str  # "ok" | "busy" | "failed"
+    outcome: Optional[SyncRunOutcome] = None
 
 
 class SyncState:
@@ -167,12 +206,21 @@ class SyncState:
         self._ungeocoded_count = int(
             existing.get("ungeocodedCount", max(0, self._total_count - self._geocoded_count))
         )
+        manifest_generated_at = existing.get("generatedAt")
         if initial:
-            self._last_sync_at = existing.get("generatedAt")
+            self._last_sync_at = manifest_generated_at
             self._last_sync_status = "ready"
         elif self._last_sync_status == "idle":
-            self._last_sync_at = existing.get("generatedAt")
+            self._last_sync_at = manifest_generated_at
             self._last_sync_status = "ready"
+        elif self._last_sync_status == "failed":
+            # 외부 CLI 등이 정상적으로 번들을 최신 갱신한 경우 failed 상태를 자동 복구
+            manifest_dt = BackgroundSyncScheduler._parse_kst_datetime(manifest_generated_at)
+            last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
+            if manifest_dt is not None and (last_dt is None or manifest_dt >= last_dt):
+                self._last_sync_at = manifest_generated_at
+                self._last_sync_status = "ready"
+                self._last_error = None
 
     def set_schedule_meta(
         self,
@@ -197,6 +245,11 @@ class SyncState:
     def mark_started(self) -> None:
         with self._lock:
             self._sync_in_progress = True
+
+    def clear_in_progress(self) -> None:
+        """락 경합(busy) 스킵 시 기존 상태·오류 플래그를 오염시키지 않고 진행 중 플래그만 해제한다."""
+        with self._lock:
+            self._sync_in_progress = False
 
     def mark_succeeded(
         self,
@@ -278,22 +331,24 @@ class SyncState:
             }
 
 
+def _store_fingerprint(s: NormalizedStore) -> tuple:
+    """단일 가맹점 내용 변동(추가·삭제·분류·주소·좌표) 비교용 튜플 지문."""
+    return (
+        s.id,
+        s.name,
+        s.category,
+        s.raw_category,
+        s.sigungu,
+        s.address,
+        s.phone,
+        s.latitude,
+        s.longitude,
+    )
+
+
 def _stores_fingerprint(stores: list[NormalizedStore]) -> set[tuple]:
     """실제 데이터 내용 변동(추가·삭제·분류·주소·좌표) 비교용 지문 집합."""
-    return {
-        (
-            s.id,
-            s.name,
-            s.category,
-            s.raw_category,
-            s.sigungu,
-            s.address,
-            s.phone,
-            s.latitude,
-            s.longitude,
-        )
-        for s in stores
-    }
+    return {_store_fingerprint(s) for s in stores}
 
 
 def execute_sync(
@@ -304,7 +359,7 @@ def execute_sync(
     notify_on_success: bool = True,
     geocode_fail_rate_threshold: float = 0.10,
     max_pages: Optional[int] = None,
-    min_retention_ratio: float = 0.50,
+    min_retention_ratio: float = DEFAULT_MIN_RETENTION_RATIO,
     history_store: Optional["HistoryStore"] = None,
     trigger_source: str = "scheduler",
     use_process_lock: bool = True,
@@ -473,7 +528,7 @@ def _execute_sync_locked(
             s.id
             for s in merged_stores
             if s.id in prev_by_id
-            and _stores_fingerprint([s]) != _stores_fingerprint([prev_by_id[s.id]])
+            and _store_fingerprint(s) != _store_fingerprint(prev_by_id[s.id])
         }
         updated_count = len(updated_ids)
 
@@ -643,6 +698,8 @@ class BackgroundSyncScheduler:
         self.run_on_startup_if_empty = run_on_startup_if_empty
         self.history_store = history_store
         self._stop_event = threading.Event()
+        self._wakeup_cond = threading.Condition()
+        self._reschedule_requested = False
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._manual_thread: Optional[threading.Thread] = None
@@ -665,13 +722,46 @@ class BackgroundSyncScheduler:
             backoff = 3600.0 * (2 ** min(self._consecutive_failures - 1, 2))
         return min(self.interval_seconds, backoff)
 
+    def _compute_next_wait_for_result(self, result: SyncDispatchResult) -> float:
+        """실행 결과 상태(ok / busy / failed)에 따라 다음 대기 시간(초)을 계산한다."""
+        if result.status == "ok":
+            return self._compute_next_wait_seconds(result.outcome)
+        if result.status == "busy":
+            # 다른 프로세스/수동 수집 진행 중 스킵은 실패로 간주하지 않고 짧은 유예 후 재확인
+            return min(self.interval_seconds, 300.0)
+        return self._compute_next_wait_seconds(None)
+
+    def _notify_manual_sync_succeeded(self) -> None:
+        """관리자 즉시 수집 성공 시 백오프 카운터를 초기화하고 정기 스케줄러 대기 타이머를 재설정한다."""
+        with self._wakeup_cond:
+            self._consecutive_failures = 0
+            self._reschedule_requested = True
+            self.state.set_next_sync_at(
+                datetime.now(KST) + timedelta(seconds=self.interval_seconds)
+            )
+            self._wakeup_cond.notify_all()
+
+    def _wait_interruptible(self, timeout_seconds: float) -> str:
+        """정지 시그널 또는 수동 수집 완료 재스케줄링 신호까지 대기한다. ('stopped'|'rescheduled'|'timeout')"""
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        with self._wakeup_cond:
+            while not self._stop_event.is_set() and not self._reschedule_requested:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return "timeout"
+                self._wakeup_cond.wait(timeout=remaining)
+            if self._stop_event.is_set():
+                return "stopped"
+            self._reschedule_requested = False
+            return "rescheduled"
+
     def _invoke_sync_fn(self, trigger_source: str) -> SyncRunOutcome:
         sig = inspect.signature(self.sync_fn)
         if "trigger_source" in sig.parameters:
             return self.sync_fn(trigger_source=trigger_source)  # type: ignore[call-arg]
         return self.sync_fn()
 
-    def _run_with_lock_held(self, trigger_source: str) -> Optional[SyncRunOutcome]:
+    def _run_with_lock_held(self, trigger_source: str) -> SyncDispatchResult:
         try:
             self.state.mark_started()
             outcome = self._invoke_sync_fn(trigger_source)
@@ -682,18 +772,25 @@ class BackgroundSyncScheduler:
                 "ungeocodedCount": outcome.ungeocoded_count,
             }
             self.state.mark_succeeded(manifest, outcome=outcome)
-            return outcome
+            return SyncDispatchResult(status="ok", outcome=outcome)
+        except SyncAlreadyRunningError as exc:
+            logger.info("외부 프로세스(CLI 등)에서 수집이 진행 중이어서 이번 실행을 건너뜁니다: %s", exc)
+            self.state.clear_in_progress()
+            return SyncDispatchResult(status="busy", outcome=None)
         except Exception as exc:
             self.state.mark_failed(f"{type(exc).__name__}: {exc}")
-            return None
+            return SyncDispatchResult(status="failed", outcome=None)
         finally:
             self._run_lock.release()
 
-    def trigger_once(self, trigger_source: str = "scheduler") -> Optional[SyncRunOutcome]:
+    def _dispatch_once(self, trigger_source: str = "scheduler") -> SyncDispatchResult:
         if not self._run_lock.acquire(blocking=False):
             logger.info("이미 동기화가 진행 중이어서 이번 실행을 건너뜁니다.")
-            return None
+            return SyncDispatchResult(status="busy", outcome=None)
         return self._run_with_lock_held(trigger_source)
+
+    def trigger_once(self, trigger_source: str = "scheduler") -> Optional[SyncRunOutcome]:
+        return self._dispatch_once(trigger_source).outcome
 
     def trigger_async(self, trigger_source: str = "admin") -> bool:
         """관리자 대시보드 등에서 백그라운드로 즉시 수집을 실행한다. 이미 실행 중이면 False."""
@@ -702,7 +799,9 @@ class BackgroundSyncScheduler:
             return False
 
         def _worker() -> None:
-            self._run_with_lock_held(trigger_source)
+            result = self._run_with_lock_held(trigger_source)
+            if result.status == "ok":
+                self._notify_manual_sync_succeeded()
 
         worker = threading.Thread(
             target=_worker,
@@ -720,7 +819,9 @@ class BackgroundSyncScheduler:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop_event.clear()
+        with self._wakeup_cond:
+            self._stop_event.clear()
+            self._reschedule_requested = False
         self._thread = threading.Thread(
             target=self._loop,
             name="edumap-sync-scheduler",
@@ -733,7 +834,9 @@ class BackgroundSyncScheduler:
         )
 
     def stop(self, timeout: float = 10.0) -> None:
-        self._stop_event.set()
+        with self._wakeup_cond:
+            self._stop_event.set()
+            self._wakeup_cond.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         if self._manual_thread is not None and self._manual_thread.is_alive():
@@ -789,12 +892,12 @@ class BackgroundSyncScheduler:
         if self.run_on_startup_if_empty and load_existing_manifest(self.public_dir) is None:
             logger.info("초기 manifest.json이 없어 최초 전체 수집을 시작합니다.")
             self.state.set_next_sync_at(None)
-            outcome = self.trigger_once(trigger_source="scheduler")
-            wait_seconds = self._compute_next_wait_seconds(outcome)
+            result = self._dispatch_once(trigger_source="scheduler")
+            wait_seconds = self._compute_next_wait_for_result(result)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
                 "다음 %s까지 대기: %.1f분 (%.2f시간)",
-                "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                "정기 전체 재동기화" if result.status == "ok" else ("상태 재확인" if result.status == "busy" else "재시도 수집"),
                 wait_seconds / 60.0,
                 wait_seconds / 3600.0,
             )
@@ -807,12 +910,12 @@ class BackgroundSyncScheduler:
                 )
                 self._run_count += 1
                 self.state.set_next_sync_at(None)
-                outcome = self.trigger_once(trigger_source="scheduler")
-                wait_seconds = self._compute_next_wait_seconds(outcome)
+                result = self._dispatch_once(trigger_source="scheduler")
+                wait_seconds = self._compute_next_wait_for_result(result)
                 self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
                     "다음 %s까지 대기: %.1f분 (%.2f시간)",
-                    "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                    "정기 전체 재동기화" if result.status == "ok" else ("상태 재확인" if result.status == "busy" else "재시도 수집"),
                     wait_seconds / 60.0,
                     wait_seconds / 3600.0,
                 )
@@ -823,16 +926,28 @@ class BackgroundSyncScheduler:
                     wait_seconds / 3600.0,
                 )
 
-        while not self._stop_event.wait(wait_seconds):
+        while True:
+            wake_reason = self._wait_interruptible(wait_seconds)
+            if wake_reason == "stopped":
+                break
+            if wake_reason == "rescheduled":
+                wait_seconds = self.interval_seconds
+                self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
+                logger.info(
+                    "수동 즉시 수집 완료로 다음 정기 전체 재동기화를 %.1f시간 후로 재설정했습니다.",
+                    wait_seconds / 3600.0,
+                )
+                continue
+
             self._run_count += 1
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
             self.state.set_next_sync_at(None)
-            outcome = self.trigger_once(trigger_source="scheduler")
-            wait_seconds = self._compute_next_wait_seconds(outcome)
+            result = self._dispatch_once(trigger_source="scheduler")
+            wait_seconds = self._compute_next_wait_for_result(result)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
                 "다음 %s까지 대기: %.1f분 (%.2f시간)",
-                "정기 전체 재동기화" if outcome is not None else "재시도 수집",
+                "정기 전체 재동기화" if result.status == "ok" else ("상태 재확인" if result.status == "busy" else "재시도 수집"),
                 wait_seconds / 60.0,
                 wait_seconds / 3600.0,
             )

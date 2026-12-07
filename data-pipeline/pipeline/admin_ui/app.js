@@ -229,7 +229,7 @@
       : `https://map.kakao.com/link/search/${encodeURIComponent(keyword)}`;
 
     return `
-      <div class="map-links" onclick="event.stopPropagation()">
+      <div class="map-links">
         <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
       </div>
     `;
@@ -681,7 +681,10 @@
         .join("");
 
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
-        tr.addEventListener("click", () => openStoreDrawer(tr.getAttribute("data-store-id")));
+        tr.addEventListener("click", (e) => {
+          if (e.target && e.target.closest(".map-links")) return;
+          openStoreDrawer(tr.getAttribute("data-store-id"));
+        });
       });
     }
 
@@ -769,7 +772,10 @@
         .join("");
 
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
-        tr.addEventListener("click", () => openStoreDrawer(tr.getAttribute("data-store-id")));
+        tr.addEventListener("click", (e) => {
+          if (e.target && e.target.closest(".map-links")) return;
+          openStoreDrawer(tr.getAttribute("data-store-id"));
+        });
       });
     }
 
@@ -896,7 +902,10 @@
         .join("");
 
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
-        tr.addEventListener("click", () => openStoreDrawer(tr.getAttribute("data-store-id")));
+        tr.addEventListener("click", (e) => {
+          if (e.target && e.target.closest(".map-links")) return;
+          openStoreDrawer(tr.getAttribute("data-store-id"));
+        });
       });
     }
 

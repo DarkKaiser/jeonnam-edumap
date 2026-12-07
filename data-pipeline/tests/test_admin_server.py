@@ -343,3 +343,73 @@ def test_admin_server_read_log_reverse_tail_for_large_and_small_files(tmp_path: 
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_a03_cli_lock_detection_and_a06_csp_static_js_and_405(tmp_path: Path):
+    """A-03(외부 CLI 락 점유 시 running 표시 및 trigger 409) 및 A-06(CSP 헤더·분리 JS·405) 검증."""
+    from pipeline.scheduler import SyncProcessLock
+
+    public_dir = tmp_path / "public"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = tmp_path / ".sync.lock"
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    sync_state = SyncState(public_dir)
+    scheduler = BackgroundSyncScheduler(
+        sync_fn=lambda: None,  # type: ignore[arg-type, return-value]
+        state=sync_state,
+        public_dir=public_dir,
+    )
+    authenticator = AdminAuthenticator(AdminAuthConfig(username="admin", password="pw"))
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=sync_state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=authenticator,
+        log_dir=log_dir,
+        scheduler=scheduler,
+        sync_lock_path=lock_path,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        # A-06: CSP 헤더 및 분리된 외부 JS 정적 서빙 검증
+        r_login_page = http.get(f"{base}/login", timeout=5)
+        assert r_login_page.status_code == 200
+        csp = r_login_page.headers.get("Content-Security-Policy", "")
+        assert "script-src 'self'" in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "<script>" not in r_login_page.text
+        assert http.get(f"{base}/static/theme-init.js", timeout=5).status_code == 200
+        assert http.get(f"{base}/static/login.js", timeout=5).status_code == 200
+
+        # A-06: 미허용 HTTP 메서드 405 JSON
+        r_put = http.put(f"{base}/api/overview", timeout=5)
+        assert r_put.status_code == 405
+        assert r_put.json()["error"] == "method_not_allowed"
+
+        r_ok = http.post(f"{base}/api/auth/login", json={"username": "admin", "password": "pw"}, timeout=5)
+        assert r_ok.status_code == 200
+        csrf = r_ok.json()["csrfToken"]
+
+        # A-03: 외부 CLI가 .sync.lock을 점유 중일 때 /api/overview -> running, /api/sync/trigger -> 409
+        with SyncProcessLock(lock_path):
+            ov = http.get(f"{base}/api/overview", timeout=5).json()
+            assert ov["serverStatus"] == "running"
+            assert ov["sync"]["syncInProgress"] is True
+
+            trig = http.post(f"{base}/api/sync/trigger", headers={"X-CSRF-Token": csrf}, timeout=5)
+            assert trig.status_code == 409
+            assert trig.json()["error"] == "sync_already_running"
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
