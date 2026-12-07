@@ -171,3 +171,46 @@ def test_e2_e4_dataset_not_ready_503_and_worker_limit_503(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_keepalive_connection_close_under_load_and_missing_kakao_key_error(
+    tmp_path: Path, monkeypatch
+):
+    """활성 워커 50% 이상 점유 시 Connection: close 전환 및 KAKAO_REST_API_KEY 누락 시 인증 오류 발생 검증."""
+    import pytest
+    from pipeline.geocoder import GeocoderAuthError, NoOpGeocoderClient
+    from pipeline.server import build_geocoder_client_from_env
+
+    # KAKAO_REST_API_KEY 누락 시 NoOp 폴백 대신 GeocoderAuthError 발생 (좌표 0건 번들 배포 방지)
+    monkeypatch.setenv("GEOCODER_PROVIDER", "kakao")
+    monkeypatch.setenv("KAKAO_REST_API_KEY", "")
+    with pytest.raises(GeocoderAuthError):
+        build_geocoder_client_from_env()
+
+    monkeypatch.setenv("GEOCODER_PROVIDER", "none")
+    assert isinstance(build_geocoder_client_from_env(), NoOpGeocoderClient)
+
+    # max_workers=2 환경에서 1개 연결(50% 점유) 처리 시 Connection: close를 응답해 Keep-Alive 고갈 방지
+    public_dir = tmp_path / "public_ka"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    server = EduMapHTTPServer(
+        server_address=("127.0.0.1", 0),
+        public_dir=public_dir,
+        sync_state=SyncState(public_dir),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        max_workers=2,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        resp = http.get(f"http://127.0.0.1:{port}/health", timeout=5)
+        assert resp.status_code == 200
+        assert resp.headers.get("Connection", "").lower() == "close"
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

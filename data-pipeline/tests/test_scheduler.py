@@ -705,3 +705,54 @@ def test_d2_build_dataset_empty_env_vars_and_d3_no_change_ungeocoded_fallback(
     assert outcome.total_count == 2
     assert outcome.geocoded_count == 1
     assert outcome.ungeocoded_count == 1
+
+
+def test_sync_state_recovers_on_cli_no_change_and_zero_geocoded_guard(tmp_path: Path):
+    """외부 CLI no_change 복구 시 SyncState failed->ready 자동 복구 및 대규모 좌표 0건 번들 배포 차단 검증."""
+    from pipeline.geocoder import GeocoderError
+
+    public_dir = tmp_path / "public"
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    state = SyncState(public_dir, history_store=history)
+
+    # 1. failed 상태에서 외부 CLI가 no_change 회차를 성공적으로 완료(manifest mtime 불변)
+    state.mark_failed("RuntimeError: transient")
+    assert state.snapshot()["lastSyncStatus"] == "failed"
+
+    r_ok = history.start_run(mode="full", trigger_source="cli")
+    history.complete_run(
+        r_ok,
+        changed=False,
+        version="v1",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=0.5,
+        geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+        merged_stores=[],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=datetime.now(KST) + timedelta(seconds=5),
+    )
+    recovered = state.snapshot()
+    assert recovered["lastSyncStatus"] == "ready"
+    assert recovered["lastError"] is None
+
+    # 2. 실지오코더로 100건 이상 수집했는데 좌표 성공이 0건이면 배포 차단
+    bulk_records = [
+        RawStoreRecord(i, "여수", f"테스트매장{i}", "서점", f"전남광주통합특별시 여수시 중앙로 {i}", "교육활동")
+        for i in range(1, 105)
+    ]
+    bulk_fetcher = FakeFetcher([bulk_records])
+    bulk_geocoder = StoreGeocoder(
+        client=FakeGeoClient(fail_all=True),
+        cache=GeocodeCache(tmp_path / "cache" / "bulk.json"),
+        request_delay_seconds=0.0,
+    )
+    with pytest.raises(GeocoderError, match="좌표 변환 성공이 0건"):
+        execute_sync(bulk_fetcher, bulk_geocoder, public_dir)
+    assert not (public_dir / "manifest.json").exists()

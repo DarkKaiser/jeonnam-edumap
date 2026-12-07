@@ -222,3 +222,39 @@ def test_c02_sigungu_syncs_with_detected_address_and_c05_avoids_mid_address_fals
         normalize_address("전남대로 100", "여수시")
         == "전남광주통합특별시 여수시 전남대로 100"
     )
+
+
+def test_outside_metro_and_ambiguous_region_correction_cp949_csv_and_category_priority(
+    tmp_path: Path,
+):
+    import pytest
+    from pipeline.categories import resolve_category_code
+    from pipeline.normalizer import normalize_address_with_sigungu
+
+    # 원본 지역이 전남 시·군('화순')으로 오기입돼도 타 광역시 주소면 '전남 외'로 보호
+    assert normalize_sigungu("화순", "광주광역시 북구 첨단과기로 235") == "전남 외"
+    addr_out, sg_out = normalize_address_with_sigungu("광주광역시 북구 첨단과기로 235", "화순군")
+    assert sg_out == "전남 외"
+    assert addr_out == "광주광역시 북구 첨단과기로 235"
+
+    # 원본 지역이 '전남 외'/'기타'라도 주소 선두가 명확한 전남 시·군이면 자동 교정
+    assert normalize_sigungu("전남 외", "전남광주통합특별시 여수시 망마로 61") == "여수시"
+    assert normalize_sigungu("기타", "순천시 연향번영길 10") == "순천시"
+
+    # official_label 키워드 폴백에도 '도서대여' 복합 예외 및 공통 우선순위 일관 적용
+    assert resolve_category_code(official_label="도서대여점") == "ARTS_EXPERIENCE"
+    assert resolve_category_code(official_label="피아노판매 전문") == "MUSICAL_INSTRUMENT"
+
+    # CP949 인코딩 CSV 폴백 로드 및 잘못된 JSON 루트 검증
+    cp949_csv = tmp_path / "cp949.csv"
+    cp949_csv.write_bytes(
+        "번호,지역,상호명,업종,주소\n10,여수,바다서점,서점,전남광주통합특별시 여수시 중앙로 10\n".encode("cp949")
+    )
+    loaded_cp949 = load_records_from_file(cp949_csv)
+    assert len(loaded_cp949) == 1
+    assert loaded_cp949[0].name == "바다서점"
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text('{"invalid": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="stores"):
+        load_records_from_file(bad_json)

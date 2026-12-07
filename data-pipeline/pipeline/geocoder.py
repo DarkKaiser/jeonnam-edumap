@@ -47,11 +47,11 @@ _FLOOR_UNIT_RE = re.compile(
     r"|외\s*\d+필지|외\s*\d+-\d+).*$"
 )
 _ROAD_CORE_RE = re.compile(
-    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?\s+[가-힣0-9\s]+?(?:(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)"
+    r"([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:구|읍|면))?\s+[가-힣A-Za-z0-9·\s]+?(?:(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)"
 )
-# 도로명 앞에 법정동이 혼재된 경우(예: '여수시 학동 시청로 10') 동명을 제거한 보조 도로명 추출
+# 도로명 앞에 법정동/리가 혼재된 경우(예: '여수시 학동 시청로 10', '순천시 해룡면 신대리 매안로 10') 동·리명을 제거한 보조 도로명 추출
 _ROAD_PREFIX_DONG_RE = re.compile(
-    r"^([가-힣0-9]+(?:시|군))\s+[가-힣0-9]+동\s+([가-힣0-9]+(?:\s*\d+번?길|(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)$"
+    r"^([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면))?)\s+[가-힣0-9]+(?:동|리)\s+([가-힣A-Za-z0-9·]+(?:\s*\d+번?길|(?:대로|로)\s*\d+번?길|(?:대로|로|길))\s*\d+(?:-\d+)?)$"
 )
 # 주소에서 읍·면·동·리 토큰 추출 (키워드 폴백 정밀도 향상 및 오매핑 방지)
 _EUPMYEONDONG_TOKEN_RE = re.compile(r"(?:^|[\s(])([가-힣0-9]{1,8}(?:읍|면|동|리))(?=$|[\s),])")
@@ -107,9 +107,10 @@ _LOT_CORE_RE = re.compile(
 _EMBEDDED_LOT_RE = re.compile(
     r"([가-힣0-9]+(?:동|리|가))\s*((?:산\s*)?\d+(?:-\d+)?)"
 )
-# 도로명/지번 누락 아파트·상가 건물명 키워드 추출용 정규식 (도로명 뒤 건물명 포함)
+# 도로명/지번 누락 아파트·상가 건물명 키워드 추출용 정규식 (도로명 뒤 건물명 및 주요 단지·상가 포함)
 _BUILDING_NAME_RE = re.compile(
-    r"([가-힣A-Za-z0-9]+(?:\s*\d+차)?(?:아파트|타운|빌라|프라자|빌딩|플레이스|카운티))"
+    r"((?:[가-힣A-Za-z0-9]+(?:\s*\d+차)?(?:아파트|타운|빌라|프라자|빌딩|플레이스|카운티|상가|센터|타워|스퀘어|파크|팰리스))"
+    r"|(?:(?:[가-힣A-Za-z0-9]+)?(?:힐스테이트|푸르지오|더샵|아이파크|롯데캐슬|호반베르디움|중흥S클래스|e편한세상)(?:\s*\d+차)?))"
 )
 _SIGUNGU_EUPMYEONDONG_RE = re.compile(
     r"^([가-힣0-9]+(?:시|군)(?:\s+[가-힣0-9]+(?:읍|면|동|리)){0,2})"
@@ -477,6 +478,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         size: int = 1,
         expected_sigungu: Optional[str] = None,
         preferred_eupmyeondong: Optional[str] = None,
+        strict_eupmyeondong: bool = False,
     ) -> Optional[tuple[float, float]]:
         resp = None
         last_transient: Optional[str] = None
@@ -556,7 +558,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
                 )
                 if preferred_eupmyeondong in addr_text:
                     return lat, lng
-                if fallback_coords is None:
+                if not strict_eupmyeondong and fallback_coords is None:
                     fallback_coords = (lat, lng)
                 continue
             return lat, lng
@@ -580,6 +582,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
         keyword: str,
         expected_sigungu: Optional[str] = None,
         preferred_eupmyeondong: Optional[str] = None,
+        strict_eupmyeondong: bool = False,
     ) -> Optional[tuple[float, float]]:
         size = 5 if (expected_sigungu and expected_sigungu != "전남 외") or preferred_eupmyeondong else 1
         return self._request(
@@ -588,6 +591,7 @@ class KakaoGeocoderClient(BaseGeocoderClient):
             size=size,
             expected_sigungu=expected_sigungu,
             preferred_eupmyeondong=preferred_eupmyeondong,
+            strict_eupmyeondong=strict_eupmyeondong,
         )
 
 
@@ -886,9 +890,11 @@ class StoreGeocoder:
             sig = inspect.signature(client.geocode_keyword)
             self._keyword_accepts_sigungu = "expected_sigungu" in sig.parameters
             self._keyword_accepts_emd = "preferred_eupmyeondong" in sig.parameters
+            self._keyword_accepts_strict_emd = "strict_eupmyeondong" in sig.parameters
         except (TypeError, ValueError):
             self._keyword_accepts_sigungu = False
             self._keyword_accepts_emd = False
+            self._keyword_accepts_strict_emd = False
         self._supports_keyword = bool(
             getattr(client, "supports_keyword_search", False)
         ) or (type(client).geocode_keyword is not BaseGeocoderClient.geocode_keyword)
@@ -1038,8 +1044,24 @@ class StoreGeocoder:
             for kw_stage, kw in keyword_candidates:
                 attempted_queries.append(f"{kw_stage}:{kw}")
                 api_calls += 1
+                strict_emd = bool(
+                    generic_name
+                    and expected_emd
+                    and kw_stage in ("stage3_emd_keyword", "stage3_emd_clean_keyword")
+                )
                 try:
-                    if self._keyword_accepts_sigungu and self._keyword_accepts_emd:
+                    if (
+                        self._keyword_accepts_sigungu
+                        and self._keyword_accepts_emd
+                        and self._keyword_accepts_strict_emd
+                    ):
+                        coords = self.client.geocode_keyword(
+                            kw,
+                            expected_sigungu=store.sigungu,
+                            preferred_eupmyeondong=expected_emd,
+                            strict_eupmyeondong=strict_emd,
+                        )
+                    elif self._keyword_accepts_sigungu and self._keyword_accepts_emd:
                         coords = self.client.geocode_keyword(
                             kw,
                             expected_sigungu=store.sigungu,

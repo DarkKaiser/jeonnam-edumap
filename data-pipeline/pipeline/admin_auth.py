@@ -272,12 +272,19 @@ class LoginRateLimiter:
             if locked_until > 0 or (now - last_failed_at) > self.window_seconds:
                 count = 0
             count += 1
+            # LRU 순서 유지를 위해 기존 키를 제거 후 재삽입 (활발히 공격 중인 IP가 먼저 축출되지 않도록 방어)
+            self._state.pop(client_key, None)
             if count >= self.max_attempts:
                 new_until = now + self.lockout_seconds
                 self._state[client_key] = (count, new_until, now)
-                return True, self.lockout_seconds
-            self._state[client_key] = (count, 0.0, now)
-            return False, 0
+                result = (True, self.lockout_seconds)
+            else:
+                self._state[client_key] = (count, 0.0, now)
+                result = (False, 0)
+            while len(self._state) > self.max_entries:
+                oldest = next(iter(self._state))
+                del self._state[oldest]
+            return result
 
     def reset(self, client_key: str) -> None:
         with self._lock:

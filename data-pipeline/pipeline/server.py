@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import stat
 import threading
 import time
@@ -76,6 +77,8 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self.notifier = notifier or NoOpNotifier()
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
+        self._active_workers_lock = threading.Lock()
+        self._active_workers = 0
         self._etag_lock = threading.Lock()
         # key(path str) -> (st_mtime_ns, st_size, etag)
         self._etag_cache: dict[str, tuple[int, int, str]] = {}
@@ -84,20 +87,47 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         self._error_notify_last: dict[tuple[str, str], float] = {}
         super().__init__(server_address, EduMapRequestHandler)
 
+    def should_close_keepalive(self) -> bool:
+        """활성 워커가 절반 이상 점유 중이면 유휴 Keep-Alive 고갈을 막기 위해 연결을 즉시 닫도록 지시한다."""
+        if self.max_workers <= 1:
+            return False
+        with self._active_workers_lock:
+            return self._active_workers * 2 >= self.max_workers
+
+    def _send_busy_503_and_close(self, request) -> None:
+        """요청 버퍼를 짧게 비운 뒤 503 응답과 SHUT_WR을 전송해 조기 close로 인한 TCP RST를 방지한다."""
+        try:
+            request.settimeout(0.2)
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
+            request.sendall(_BUSY_503_RESPONSE)
+            try:
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
+
     def process_request(self, request, client_address) -> None:
         """동시 처리 스레드 상한을 제한해 연결 폭주·Slowloris 시 OOM을 방지한다."""
         if not self._worker_semaphore.acquire(blocking=False):
-            try:
-                request.settimeout(2.0)
-                request.sendall(_BUSY_503_RESPONSE)
-            except OSError:
-                pass
-            finally:
-                self.shutdown_request(request)
+            self._send_busy_503_and_close(request)
             return
+        with self._active_workers_lock:
+            self._active_workers += 1
         try:
             super().process_request(request, client_address)
         except Exception:
+            with self._active_workers_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._worker_semaphore.release()
             raise
 
@@ -105,6 +135,8 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_workers_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._worker_semaphore.release()
 
     def notify_error_with_cooldown(
@@ -213,6 +245,8 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
 
     def _handle(self, head_only: bool) -> None:
         try:
+            if self.server.should_close_keepalive():
+                self.close_connection = True
             path = urlsplit(self.path).path
             if path == "/health":
                 self._serve_health(head_only=head_only)
@@ -309,6 +343,8 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
 
                 if self._etag_matches(self.headers.get("If-None-Match"), etag):
                     self.send_response(HTTPStatus.NOT_MODIFIED)
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
                     self.send_header("ETag", etag)
                     self.send_header("Cache-Control", cache_control)
                     self.send_header("X-Content-Type-Options", "nosniff")
@@ -318,6 +354,8 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(st.st_size))
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.send_header("Cache-Control", cache_control)
                 self.send_header("ETag", etag)
                 self.send_header("X-Content-Type-Options", "nosniff")
@@ -401,13 +439,8 @@ def build_geocoder_client_from_env() -> BaseGeocoderClient:
             client_id=os.getenv("NAVER_NCP_CLIENT_ID", ""),
             client_secret=os.getenv("NAVER_NCP_CLIENT_SECRET", ""),
         )
-    kakao_key = os.getenv("KAKAO_REST_API_KEY", "").strip()
-    if not kakao_key:
-        logger.warning(
-            "KAKAO_REST_API_KEY가 비어 있어 NoOpGeocoderClient로 동작합니다 (좌표 미확인 상태)."
-        )
-        return NoOpGeocoderClient()
-    return KakaoGeocoderClient(rest_api_key=kakao_key)
+    # KAKAO_REST_API_KEY가 비어 있을 때 NoOp 폴백으로 좌표 0건 번들이 정상 배포되는 사고를 방지
+    return KakaoGeocoderClient(rest_api_key=os.getenv("KAKAO_REST_API_KEY", ""))
 
 
 def main() -> None:
@@ -458,7 +491,7 @@ def main() -> None:
         if interrupted > 0:
             logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
 
-    sync_state = SyncState(public_dir)
+    sync_state = SyncState(public_dir, history_store=history_store)
     sync_state.set_schedule_meta(
         interval_hours=interval_hours,
         geocoder_provider=geocoder_provider,

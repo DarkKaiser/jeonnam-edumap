@@ -336,6 +336,36 @@ JEONNAM_22_SIGUNGU: tuple[str, ...] = (
 )
 
 
+# 체육용품/악기/안경 등 구체적 키워드를 우선 검사하기 위한 공통 우선순위
+_CATEGORY_PRIORITY_ORDER: tuple[str, ...] = (
+    "OPTICAL",
+    "MUSICAL_INSTRUMENT",
+    "SPORTS_GOODS",
+    "IT_DEVICES",
+    "KIDS_APPAREL",
+    "ACCOMMODATION",
+    "TRANSPORTATION",
+    "EDUCATION",
+    "SPORTS_ACTIVITY",
+    "OUTDOOR_EXPERIENCE",
+    "ARTS_EXPERIENCE",
+    "CAREER_APTITUDE",
+)
+
+
+def _match_category_keywords(text: str) -> Optional[str]:
+    """복합 예외('도서대여') 및 공통 우선순위로 텍스트에서 공식 카테고리 코드를 판별한다."""
+    compact = text.replace(" ", "")
+    # 짧은 상위 키워드('도서' 등)에 가려지지 않도록 복합 예외 키워드를 선행 검사
+    if "도서대여" in compact:
+        return "ARTS_EXPERIENCE"
+    for code in _CATEGORY_PRIORITY_ORDER:
+        category = CATEGORY_BY_CODE[code]
+        if any(_keyword_matches(kw, text) for kw in category.keywords):
+            return category.code
+    return None
+
+
 def resolve_category_code(
     official_label: Optional[str] = None,
     raw_category: Optional[str] = None,
@@ -348,36 +378,17 @@ def resolve_category_code(
         compact = cleaned.replace(" ", "")
         if compact in CATEGORY_BY_DISPLAY_NAME:
             return CATEGORY_BY_DISPLAY_NAME[compact].code
-        for category in OFFICIAL_CATEGORIES:
-            if any(_keyword_matches(kw, cleaned) for kw in category.keywords):
-                return category.code
+        matched = _match_category_keywords(cleaned)
+        if matched is not None:
+            return matched
 
     if raw_category:
         cleaned_raw = raw_category.strip()
         compact_raw = cleaned_raw.replace(" ", "")
         if compact_raw in CATEGORY_BY_DISPLAY_NAME:
             return CATEGORY_BY_DISPLAY_NAME[compact_raw].code
-        # 짧은 상위 키워드('도서' 등)에 가려지지 않도록 복합 예외 키워드를 선행 검사
-        if "도서대여" in compact_raw:
-            return "ARTS_EXPERIENCE"
-        # 체육용품/악기/안경 등 구체적 키워드를 우선 검사
-        priority_order = (
-            "OPTICAL",
-            "MUSICAL_INSTRUMENT",
-            "SPORTS_GOODS",
-            "IT_DEVICES",
-            "KIDS_APPAREL",
-            "ACCOMMODATION",
-            "TRANSPORTATION",
-            "EDUCATION",
-            "SPORTS_ACTIVITY",
-            "OUTDOOR_EXPERIENCE",
-            "ARTS_EXPERIENCE",
-            "CAREER_APTITUDE",
-        )
-        for code in priority_order:
-            category = CATEGORY_BY_CODE[code]
-            if any(_keyword_matches(kw, cleaned_raw) for kw in category.keywords):
-                return category.code
+        matched = _match_category_keywords(cleaned_raw)
+        if matched is not None:
+            return matched
 
     return OTHER_CATEGORY.code

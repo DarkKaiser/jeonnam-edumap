@@ -44,6 +44,25 @@ _SIGUNGU_SHORT_TO_FULL = {s[:-1]: s for s in JEONNAM_22_SIGUNGU}
 _SIGUNGU_DOT_EUP_RE = re.compile(r"^([가-힣]{2,3})(?:군|시)\s*[.,]\s*읍(?=\s|$)")
 # 구 지번 '1050의 1번지', '1372의16' -> '1050-1번지', '1372-16'
 _OLD_LOT_UI_RE = re.compile(r"(\d+)\s*의\s*(\d+)")
+# 타 광역시·도 접두사 감지 (원본 지역 컬럼에 전남 시·군이 오기입된 관외 주소 보호)
+_OUTSIDE_METRO_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"서울특별시|서울시|서울(?=\s+[가-힣]+구)|"
+    r"부산광역시|부산시|"
+    r"대구광역시|대구시|"
+    r"인천광역시|인천시|"
+    r"광주광역시|"
+    r"대전광역시|대전시|"
+    r"울산광역시|울산시|"
+    r"세종특별자치시|세종시|"
+    r"경기도|"
+    r"강원특별자치도|강원도|"
+    r"충청북도|충청남도|"
+    r"전북특별자치도|전라북도|"
+    r"경상북도|경상남도|"
+    r"제주특별자치도|제주도"
+    r")(?:\s+|(?=[가-힣]))"
+)
 
 
 @dataclass
@@ -136,16 +155,24 @@ def _detect_leading_sigungu(body: str) -> tuple[Optional[str], str]:
 
 def normalize_sigungu(region: Optional[str], address: str = "") -> str:
     """원본 지역 컬럼과 주소 앞부분에서 표준 시·군명(22개 시·군 또는 '전남 외')을 추출한다."""
+    addr = _WHITESPACE_RE.sub(" ", (address or "").strip())
+    if addr and _OUTSIDE_METRO_PREFIX_RE.match(addr):
+        return "전남 외"
+
+    mapped_region: Optional[str] = None
     if region:
         cleaned = _WHITESPACE_RE.sub(" ", region.strip())
         if cleaned in JEONNAM_SIGUNGU_ALIAS:
-            return JEONNAM_SIGUNGU_ALIAS[cleaned]
-        compact = cleaned.replace(" ", "")
-        if compact in JEONNAM_SIGUNGU_ALIAS:
-            return JEONNAM_SIGUNGU_ALIAS[compact]
+            mapped_region = JEONNAM_SIGUNGU_ALIAS[cleaned]
+        else:
+            compact = cleaned.replace(" ", "")
+            if compact in JEONNAM_SIGUNGU_ALIAS:
+                mapped_region = JEONNAM_SIGUNGU_ALIAS[compact]
 
-    # 지역 컬럼이 모호하면 주소 앞부분(광역 접두사 제거 후 선두 토큰)에서만 전남 22개 시·군 검색
-    addr = _WHITESPACE_RE.sub(" ", (address or "").strip())
+    if mapped_region and mapped_region != "전남 외":
+        return mapped_region
+
+    # 지역 컬럼이 비어 있거나 '전남 외'/'기타'로 모호해도 주소 앞부분에서 전남 22개 시·군이 명확히 감지되면 교정
     if addr:
         body = _strip_metro_prefixes(addr)
         detected, _ = _detect_leading_sigungu(body)
@@ -161,7 +188,9 @@ def normalize_address_with_sigungu(raw_address: str, sigungu: str) -> tuple[str,
     if not addr:
         return "", sigungu
 
-    # '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
+    # 명확한 타 광역시·도 주소이거나 '전남 외' 지역은 원문 주소를 보존하되 구 지번 '111의1' 표기만 정리
+    if _OUTSIDE_METRO_PREFIX_RE.match(addr):
+        return _OLD_LOT_UI_RE.sub(r"\1-\2", addr), "전남 외"
     if sigungu == "전남 외":
         return _OLD_LOT_UI_RE.sub(r"\1-\2", addr), sigungu
 
@@ -250,18 +279,60 @@ def normalize_records(records: Iterable[RawStoreRecord]) -> list[NormalizedStore
     )
 
 
+def _parse_seq_no(raw_value: object, fallback: int) -> int:
+    if raw_value is None:
+        return fallback
+    text = str(raw_value).strip().replace(",", "")
+    return int(text) if text.isdigit() else fallback
+
+
+def _read_csv_records(file_path: Path, encoding: str) -> list[RawStoreRecord]:
+    records: list[RawStoreRecord] = []
+    with file_path.open("r", encoding=encoding, newline="") as fp:
+        reader = csv.DictReader(fp)
+        for idx, row in enumerate(reader, start=1):
+            seq_no = _parse_seq_no(row.get("번호") or row.get("sourceSeqNo"), idx)
+            records.append(
+                RawStoreRecord(
+                    source_seq_no=seq_no,
+                    region=(row.get("지역") or row.get("시군") or row.get("sigungu") or "").strip(),
+                    name=(row.get("상호명") or row.get("가맹점명") or row.get("name") or "").strip(),
+                    raw_category=(row.get("업종") or row.get("rawCategory") or "").strip(),
+                    address=(
+                        row.get("주소")
+                        or row.get("도로명주소")
+                        or row.get("소재지")
+                        or row.get("address")
+                        or ""
+                    ).strip(),
+                    official_category_label=(row.get("분류") or row.get("category") or "").strip() or None,
+                    phone=(row.get("전화번호") or row.get("phone") or "").strip() or None,
+                )
+            )
+    return records
+
+
 def load_records_from_file(file_path: Path) -> list[RawStoreRecord]:
     """CSV 또는 JSON 보조 입력 파일에서 RawStoreRecord 목록을 로드한다."""
     suffix = file_path.suffix.lower()
     if suffix == ".json":
         data = json.loads(file_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and "stores" in data:
+        if isinstance(data, dict):
+            if "stores" not in data:
+                raise ValueError("JSON 입력 파일 객체에 'stores' 키가 없습니다.")
             data = data["stores"]
+        if not isinstance(data, list):
+            raise ValueError("JSON 입력 파일은 레코드 배열(list) 형식이어야 합니다.")
         records: list[RawStoreRecord] = []
         for idx, item in enumerate(data, start=1):
+            if not isinstance(item, dict):
+                raise ValueError(f"JSON 입력 파일의 {idx}번째 항목이 객체(dict)가 아닙니다.")
             records.append(
                 RawStoreRecord(
-                    source_seq_no=int(item.get("sourceSeqNo") or item.get("번호") or idx),
+                    source_seq_no=_parse_seq_no(
+                        item.get("sourceSeqNo") if item.get("sourceSeqNo") is not None else item.get("번호"),
+                        idx,
+                    ),
                     region=str(item.get("sigungu") or item.get("지역") or ""),
                     name=str(item.get("name") or item.get("상호명") or item.get("가맹점명") or ""),
                     raw_category=str(item.get("rawCategory") or item.get("업종") or ""),
@@ -273,29 +344,9 @@ def load_records_from_file(file_path: Path) -> list[RawStoreRecord]:
         return records
 
     if suffix == ".csv":
-        records = []
-        with file_path.open("r", encoding="utf-8-sig", newline="") as fp:
-            reader = csv.DictReader(fp)
-            for idx, row in enumerate(reader, start=1):
-                seq_raw = (row.get("번호") or row.get("sourceSeqNo") or "").strip()
-                seq_no = int(seq_raw) if seq_raw.isdigit() else idx
-                records.append(
-                    RawStoreRecord(
-                        source_seq_no=seq_no,
-                        region=(row.get("지역") or row.get("시군") or row.get("sigungu") or "").strip(),
-                        name=(row.get("상호명") or row.get("가맹점명") or row.get("name") or "").strip(),
-                        raw_category=(row.get("업종") or row.get("rawCategory") or "").strip(),
-                        address=(
-                            row.get("주소")
-                            or row.get("도로명주소")
-                            or row.get("소재지")
-                            or row.get("address")
-                            or ""
-                        ).strip(),
-                        official_category_label=(row.get("분류") or row.get("category") or "").strip() or None,
-                        phone=(row.get("전화번호") or row.get("phone") or "").strip() or None,
-                    )
-                )
-        return records
+        try:
+            return _read_csv_records(file_path, encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return _read_csv_records(file_path, encoding="cp949")
 
     raise ValueError(f"지원하지 않는 입력 파일 형식입니다: {file_path.suffix}")

@@ -31,7 +31,7 @@ from pipeline.builder import (
     load_existing_manifest,
     load_existing_stores,
 )
-from pipeline.geocoder import GeocodeStats, StoreGeocoder
+from pipeline.geocoder import GeocoderError, GeocodeStats, NoOpGeocoderClient, StoreGeocoder
 from pipeline.jge_fetcher import JgeFetcher, JgeFetchError
 from pipeline.normalizer import NormalizedStore, normalize_records
 from pipeline.notifier import BaseNotifier, NoOpNotifier
@@ -75,7 +75,7 @@ class SyncProcessLock:
             return False
         probe = cls(lock_path)
         try:
-            probe.acquire()
+            probe.acquire(retry_attempts=1)
         except SyncAlreadyRunningError:
             return True
         except OSError:
@@ -84,25 +84,33 @@ class SyncProcessLock:
             probe.release()
             return False
 
-    def acquire(self) -> None:
+    def acquire(self, *, retry_attempts: int = 3, retry_delay: float = 0.05) -> None:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fp = self.lock_path.open("a+b")
-        try:
-            if fcntl is not None:
-                fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            elif msvcrt is not None:
-                # 파일이 비어 있을 때만 1바이트를 1회 초기화해 무한 '0' 누적을 방지
-                if os.fstat(fp.fileno()).st_size == 0:
-                    fp.write(b"0")
-                    fp.flush()
-                fp.seek(0)
-                msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            fp.close()
-            raise SyncAlreadyRunningError(
-                f"다른 프로세스에서 이미 데이터 수집이 진행 중입니다 (lock={self.lock_path})."
-            ) from exc
-        self._fp = fp
+        attempts = max(1, int(retry_attempts))
+        delay = max(0.0, float(retry_delay))
+        last_exc: Optional[OSError] = None
+        for attempt in range(attempts):
+            fp = self.lock_path.open("a+b")
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                elif msvcrt is not None:
+                    # 파일이 비어 있을 때만 1바이트를 1회 초기화해 무한 '0' 누적을 방지
+                    if os.fstat(fp.fileno()).st_size == 0:
+                        fp.write(b"0")
+                        fp.flush()
+                    fp.seek(0)
+                    msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+                self._fp = fp
+                return
+            except OSError as exc:
+                fp.close()
+                last_exc = exc
+                if attempt + 1 < attempts and delay > 0:
+                    time.sleep(delay)
+        raise SyncAlreadyRunningError(
+            f"다른 프로세스에서 이미 데이터 수집이 진행 중입니다 (lock={self.lock_path})."
+        ) from last_exc
 
     def release(self) -> None:
         if self._fp is None:
@@ -157,9 +165,14 @@ class SyncDispatchResult:
 class SyncState:
     """/health 엔드포인트 및 스케줄러가 공유하는 스레드 안전 동기화 상태."""
 
-    def __init__(self, public_dir: Path) -> None:
+    def __init__(
+        self,
+        public_dir: Path,
+        history_store: Optional["HistoryStore"] = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._public_dir = public_dir
+        self._history_store = history_store
         self._manifest_mtime_ns: Optional[int] = None
         self._sync_in_progress = False
         self._last_sync_at: Optional[str] = None
@@ -192,35 +205,46 @@ class SyncState:
 
     def _refresh_from_disk_locked(self, initial: bool = False) -> None:
         mtime_ns = self._current_manifest_mtime_ns()
-        if mtime_ns is None:
-            return
-        if not initial and mtime_ns == self._manifest_mtime_ns:
-            return
-        existing = load_existing_manifest(self._public_dir)
-        if not existing:
-            return
-        self._manifest_mtime_ns = mtime_ns
-        self._dataset_version = existing.get("version")
-        self._total_count = int(existing.get("totalCount", 0))
-        self._geocoded_count = int(existing.get("geocodedCount", 0))
-        self._ungeocoded_count = int(
-            existing.get("ungeocodedCount", max(0, self._total_count - self._geocoded_count))
-        )
-        manifest_generated_at = existing.get("generatedAt")
-        if initial:
-            self._last_sync_at = manifest_generated_at
-            self._last_sync_status = "ready"
-        elif self._last_sync_status == "idle":
-            self._last_sync_at = manifest_generated_at
-            self._last_sync_status = "ready"
-        elif self._last_sync_status == "failed":
-            # 외부 CLI 등이 정상적으로 번들을 최신 갱신한 경우 failed 상태를 자동 복구
-            manifest_dt = BackgroundSyncScheduler._parse_kst_datetime(manifest_generated_at)
-            last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
-            if manifest_dt is not None and (last_dt is None or manifest_dt >= last_dt):
-                self._last_sync_at = manifest_generated_at
-                self._last_sync_status = "ready"
-                self._last_error = None
+        if mtime_ns is not None and (initial or mtime_ns != self._manifest_mtime_ns):
+            existing = load_existing_manifest(self._public_dir)
+            if existing:
+                self._manifest_mtime_ns = mtime_ns
+                self._dataset_version = existing.get("version")
+                self._total_count = int(existing.get("totalCount", 0))
+                self._geocoded_count = int(existing.get("geocodedCount", 0))
+                self._ungeocoded_count = int(
+                    existing.get("ungeocodedCount", max(0, self._total_count - self._geocoded_count))
+                )
+                manifest_generated_at = existing.get("generatedAt")
+                if initial:
+                    self._last_sync_at = manifest_generated_at
+                    self._last_sync_status = "ready"
+                elif self._last_sync_status == "idle":
+                    self._last_sync_at = manifest_generated_at
+                    self._last_sync_status = "ready"
+                elif self._last_sync_status == "failed":
+                    # 외부 CLI 등이 정상적으로 번들을 최신 갱신한 경우 failed 상태를 자동 복구
+                    manifest_dt = BackgroundSyncScheduler._parse_kst_datetime(manifest_generated_at)
+                    last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
+                    if manifest_dt is not None and (last_dt is None or manifest_dt >= last_dt):
+                        self._last_sync_at = manifest_generated_at
+                        self._last_sync_status = "ready"
+                        self._last_error = None
+
+        # 외부 CLI가 no_change로 정상 완료해 manifest.json mtime이 안 바뀐 경우에도 failed 상태를 자동 복구
+        if not initial and self._last_sync_status == "failed" and self._history_store is not None:
+            try:
+                latest_completed = self._history_store.get_overview_stats().get("latestCompletedRun")
+            except Exception:
+                latest_completed = None
+            if latest_completed:
+                completed_at = latest_completed.get("finishedAt") or latest_completed.get("startedAt")
+                completed_dt = BackgroundSyncScheduler._parse_kst_datetime(completed_at)
+                last_dt = BackgroundSyncScheduler._parse_kst_datetime(self._last_sync_at)
+                if completed_dt is not None and (last_dt is None or completed_dt >= last_dt):
+                    self._last_sync_at = completed_at
+                    self._last_sync_status = "ready"
+                    self._last_error = None
 
     def set_schedule_meta(
         self,
@@ -468,6 +492,17 @@ def _execute_sync_locked(
 
         # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상)
         geocode_stats = geocoder.geocode_all(merged_stores)
+
+        # 실제 지오코더 활성 상태에서 대규모 수집 전건(100건 이상)의 좌표 변환이 0건이면 잘못된 번들 배포 차단
+        if (
+            not isinstance(geocoder.client, NoOpGeocoderClient)
+            and len(merged_stores) >= 100
+            and geocode_stats.succeeded == 0
+        ):
+            raise GeocoderError(
+                f"전체 {len(merged_stores):,}건 중 좌표 변환 성공이 0건이어서 "
+                f"좌표 미확인 번들 배포를 차단합니다."
+            )
 
         # 정기 전체 재동기화 후에도 매장·카테고리·주소·좌표 변화가 전혀 없으면 번들 재빌드 생략
         if (
@@ -804,6 +839,9 @@ class BackgroundSyncScheduler:
             logger.info("이미 동기화가 진행 중이어서 수동 즉시 수집 요청을 건너뜁니다.")
             return False
 
+        # 스레드 스케줄링 직전 /api/overview 폴링이 inProgress=false로 오판하지 않도록 선행 표시
+        self.state.mark_started()
+
         def _worker() -> None:
             result = self._run_with_lock_held(trigger_source)
             if result.status == "ok":
@@ -817,6 +855,7 @@ class BackgroundSyncScheduler:
         try:
             worker.start()
         except Exception:
+            self.state.clear_in_progress()
             self._run_lock.release()
             raise
         self._manual_thread = worker

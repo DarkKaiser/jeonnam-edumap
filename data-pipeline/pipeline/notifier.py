@@ -58,15 +58,17 @@ class BaseNotifier:
 
     @classmethod
     def shutdown_executor(cls, *, wait: bool = False) -> None:
-        """서버 종료 시 비동기 알림 워커 풀을 안전하게 종료한다."""
+        """서버 종료 시 비동기 알림 워커 풀을 안전하게 종료하고 대기 세마포어를 초기화한다."""
         with cls._executor_lock:
             executor = cls._executor
             cls._executor = None
+            cls._pending_semaphore = threading.BoundedSemaphore(_MAX_PENDING_ASYNC_TASKS)
         if executor is not None:
             executor.shutdown(wait=wait, cancel_futures=not wait)
 
     def _submit_async(self, fn, message: str) -> None:
-        if not self._pending_semaphore.acquire(blocking=False):
+        sem = self._pending_semaphore
+        if not sem.acquire(blocking=False):
             logger.warning("비동기 알림 대기 큐가 가득 차서 이번 알림 전송을 생략합니다.")
             return
 
@@ -76,12 +78,12 @@ class BaseNotifier:
             except Exception:
                 logger.exception("비동기 알림 작업 중 예기치 않은 오류가 발생했습니다.")
             finally:
-                self._pending_semaphore.release()
+                sem.release()
 
         try:
             self._get_executor().submit(_task)
         except Exception:
-            self._pending_semaphore.release()
+            sem.release()
             logger.exception("비동기 알림 작업 등록에 실패했습니다.")
 
     def notify(self, message: str) -> bool:

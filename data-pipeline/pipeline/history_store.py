@@ -7,9 +7,10 @@ import io
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from pipeline.builder import KST
 from pipeline.categories import CATEGORY_BY_CODE
@@ -185,16 +186,31 @@ class HistoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, autocommit: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(
             str(self.db_path),
             timeout=10.0,
+            isolation_level=None if autocommit else "",
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
         return conn
+
+    @contextmanager
+    def _write_transaction(self, conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+        """멀티프로세스(서버/CLI) 동시 접근 시 read->write 업그레이드 SQLITE_BUSY를 막기 위해 BEGIN IMMEDIATE를 명시한다."""
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        else:
+            if conn.in_transaction:
+                conn.execute("COMMIT")
 
     def _init_schema(self) -> None:
         with self._write_lock:
@@ -316,7 +332,7 @@ class HistoryStore:
                             ORDER BY id DESC
                             LIMIT ?
                        )
-                     ORDER BY id DESC
+                     ORDER BY id ASC
                     """,
                     (dying_id, self.max_history_runs),
                 ).fetchall()
@@ -388,9 +404,9 @@ class HistoryStore:
         """비정상 종료로 running 상태에 남은 이전 회차를 failed로 정리한다."""
         ts = _now_kst_iso(now)
         with self._write_lock:
-            conn = self._connect()
+            conn = self._connect(autocommit=True)
             try:
-                with conn:
+                with self._write_transaction(conn):
                     cur = conn.execute(
                         """
                         UPDATE sync_runs
@@ -415,9 +431,9 @@ class HistoryStore:
     ) -> int:
         ts = _now_kst_iso(started_at)
         with self._write_lock:
-            conn = self._connect()
+            conn = self._connect(autocommit=True)
             try:
-                with conn:
+                with self._write_transaction(conn):
                     cur = conn.execute(
                         """
                         INSERT INTO sync_runs (started_at, mode, trigger_source, status)
@@ -454,9 +470,9 @@ class HistoryStore:
         store_results = geocode_stats.store_results or {}
 
         with self._write_lock:
-            conn = self._connect()
+            conn = self._connect(autocommit=True)
             try:
-                with conn:
+                with self._write_transaction(conn):
                     conn.execute(
                         """
                         UPDATE sync_runs
@@ -497,12 +513,14 @@ class HistoryStore:
                         ),
                     )
 
-                    # 기존 마스터 상태 조회 (재등장 복구, 최초 추가일, 지오코딩 메타 보존)
+                    # 기존 마스터 상태 조회 (재등장 복구, 최초 추가일, 내용 변동, 지오코딩 메타 보존)
                     existing_rows = {
                         row["id"]: dict(row)
                         for row in conn.execute(
                             """
                             SELECT id, status,
+                                   name, category, raw_category, sigungu, address, phone,
+                                   latitude, longitude,
                                    geocode_status, geocode_stage, geocode_matched_query,
                                    geocode_fail_reason_code, geocode_fail_reason_detail,
                                    first_seen_at, first_seen_run_id,
@@ -587,8 +605,23 @@ class HistoryStore:
                             ) = self._resolve_effective_geo_meta(store, geo, prev)
                             is_new_in_master = prev is None
                             is_revived = prev is not None and prev["status"] == "deleted"
-                            is_added = store.id in added_ids or is_new_in_master or is_revived
-                            is_updated = (not is_added) and (store.id in updated_ids)
+                            is_already_active = prev is not None and prev["status"] == "active"
+                            # 번들 유실 등으로 is_initial 재수집이 발생해도 이미 active인 매장은 중복 added로 기록하지 않음
+                            is_added = is_new_in_master or is_revived
+                            is_content_changed = is_already_active and (
+                                prev["name"] != store.name
+                                or prev["category"] != store.category
+                                or prev["raw_category"] != store.raw_category
+                                or prev["sigungu"] != store.sigungu
+                                or prev["address"] != store.address
+                                or prev["phone"] != store.phone
+                                or prev["latitude"] != store.latitude
+                                or prev["longitude"] != store.longitude
+                            )
+                            is_updated = (not is_added) and (
+                                store.id in updated_ids
+                                or (store.id in added_ids and is_content_changed)
+                            )
                             is_geo_meta_changed = prev is not None and (
                                 prev["geocode_status"] != geo_status
                                 or prev["geocode_stage"] != geo_stage
@@ -999,9 +1032,9 @@ class HistoryStore:
     ) -> None:
         ts = _now_kst_iso(finished_at)
         with self._write_lock:
-            conn = self._connect()
+            conn = self._connect(autocommit=True)
             try:
-                with conn:
+                with self._write_transaction(conn):
                     conn.execute(
                         """
                         UPDATE sync_runs

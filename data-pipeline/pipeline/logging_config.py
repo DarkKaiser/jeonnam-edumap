@@ -98,8 +98,12 @@ class DailySizeRotatingFileHandler(logging.handlers.BaseRotatingHandler):
                 self.stream = self._open()
             msg = f"{formatted_msg}{self.terminator}"
             msg_bytes = len(msg.encode(self.encoding or "utf-8", errors="replace"))
-            self.stream.seek(0, os.SEEK_END)
-            current_size = self.stream.tell()
+            self.stream.flush()
+            try:
+                current_size = os.fstat(self.stream.fileno()).st_size
+            except (OSError, AttributeError, ValueError):
+                self.stream.seek(0, os.SEEK_END)
+                current_size = self.stream.tell()
             if current_size > 0 and current_size + msg_bytes > self.max_bytes:
                 return 1
 

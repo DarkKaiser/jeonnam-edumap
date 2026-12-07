@@ -825,3 +825,78 @@ def test_c1_c2_b2_no_full_table_update_and_preserve_reused_meta_and_drop_dead_in
     completed = store.list_runs(completed_only=True)
     assert completed["total"] == 2
     assert all(item["status"] in ("success", "no_change") for item in completed["items"])
+
+
+def test_history_store_failure_ref_transfer_direction_and_bundle_loss_no_dup_added(tmp_path: Path):
+    """소유권 이전 시 최선 생존 회차(id ASC) 인계 및 번들 유실 재수집 시 기존 active 중복 added 방지 검증."""
+    import sqlite3
+
+    db_path = tmp_path / "history" / "ref_transfer.db"
+    store = HistoryStore(db_path, max_history_runs=3, max_failure_runs=3)
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    s_fail = _store("s_fail", "미확인서점", address="전남광주통합특별시 여수시 없는길 1", lat=None, lng=None)
+    fail_rec = GeocodeFailureRecord(
+        store_id="s_fail",
+        source_seq_no=1,
+        sigungu="여수시",
+        name="미확인서점",
+        category="EDUCATION",
+        address=s_fail.address,
+        reason_code=FAIL_REASON_NO_RESULT,
+        reason_detail="결과 없음",
+        attempted_queries=("stage1_official:여수시 없는길 1",),
+    )
+    geo = GeocodeStats(
+        total=1,
+        cache_hits=0,
+        api_calls=1,
+        succeeded=0,
+        failed=1,
+        failures=(fail_rec,),
+        store_results={
+            "s_fail": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT, fail_reason_detail="결과 없음")
+        },
+    )
+
+    # r1(원본 실패 보유), r2/r3(no_change -> r1 참조), r4(no_change -> r1 삭제되며 r2로 소유권 이전)
+    r1 = store.start_run(mode="initial", started_at=t0)
+    store.complete_run(
+        r1, changed=True, version="v1", total_count=1, added_count=1, updated_count=0, removed_count=0,
+        geocoded_count=0, ungeocoded_count=1, elapsed_seconds=1.0, geocode_stats=geo,
+        merged_stores=[s_fail], added_ids={"s_fail"}, updated_ids=set(), removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+    run_ids = [r1]
+    for i in range(1, 4):
+        rid = store.start_run(mode="full", started_at=t0 + timedelta(days=i))
+        store.complete_run(
+            rid, changed=False, version="v1", total_count=1, added_count=0, updated_count=0, removed_count=0,
+            geocoded_count=0, ungeocoded_count=1, elapsed_seconds=0.5, geocode_stats=geo,
+            merged_stores=[s_fail], added_ids=set(), updated_ids=set(), removed_stores=[],
+            finished_at=t0 + timedelta(days=i, seconds=1),
+        )
+        run_ids.append(rid)
+
+    r2, r3, r4 = run_ids[1], run_ids[2], run_ids[3]
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = dict(conn.execute("SELECT id, failure_ref_run_id FROM sync_runs").fetchall())
+        # 가장 오래된 생존 회차 r2가 소유자(NULL)가 되고, r3/r4는 과거 회차 r2를 참조(미래 역전 없음)
+        assert rows[r2] is None
+        assert rows[r3] == r2
+        assert rows[r4] == r2
+    finally:
+        conn.close()
+
+    # 번들 유실로 is_initial 재수집이 일어나 added_ids에 기존 active 매장이 모두 넘어와도 중복 added를 기록하지 않음
+    r5 = store.start_run(mode="initial", started_at=t0 + timedelta(days=5))
+    store.complete_run(
+        r5, changed=True, version="v2", total_count=1, added_count=1, updated_count=0, removed_count=0,
+        geocoded_count=0, ungeocoded_count=1, elapsed_seconds=1.0, geocode_stats=geo,
+        merged_stores=[s_fail], added_ids={"s_fail"}, updated_ids=set(), removed_stores=[],
+        finished_at=t0 + timedelta(days=5, seconds=1),
+    )
+    r5_changes = store.list_run_changes(r5)
+    assert r5_changes is not None
+    assert r5_changes["changeCounts"] == {"added": 0, "updated": 0, "removed": 0}
+    assert r5_changes["run"]["addedCount"] == 0

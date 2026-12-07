@@ -120,4 +120,8 @@ def test_base_notifier_shutdown_executor_reinitializes_safely():
     assert BaseNotifier._executor is None
     ex2 = BaseNotifier._get_executor()
     assert ex2 is not None and ex2 is not ex1
+    BaseNotifier.shutdown_executor(wait=False)
+    # shutdown_executor(wait=False) 후에도 세마포어가 정상 초기화되어 추가 비동기 호출이 가능해야 함
+    assert BaseNotifier._pending_semaphore.acquire(blocking=False) is True
+    BaseNotifier._pending_semaphore.release()
     BaseNotifier.shutdown_executor(wait=True)

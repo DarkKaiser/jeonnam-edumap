@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 from collections import deque
 from datetime import datetime
@@ -35,8 +36,10 @@ _STORE_DETAIL_PATH_RE = re.compile(r"^/api/stores/([A-Za-z0-9_-]{1,64})$")
 _SAFE_LOG_FILENAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.log(?:\.\d{4}-\d{2}-\d{2}(?:\.\d{1,4})?|\.\d{1,4})?$"
 )
+_ERROR_LOG_FILENAME_RE = re.compile(r"(?:^|[.-])error\.log(?:\.|$)", re.IGNORECASE)
 _MAX_SQLITE_INT = (1 << 63) - 1
 _LOG_TAIL_CHUNK_BYTES = 64 * 1024  # 대용량 로그 역방향 tail 읽기 청크 크기(64KB)
+_MAX_LOG_SEARCH_BYTES = 20 * 1024 * 1024  # 키워드 검색 최대 스캔 바이트 상한(20MB)
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -98,6 +101,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
+        self._active_workers_lock = threading.Lock()
+        self._active_workers = 0
         if sync_lock_path is not None:
             self.sync_lock_path: Optional[Path] = sync_lock_path
         elif scheduler is not None:
@@ -106,20 +111,47 @@ class AdminHTTPServer(ThreadingHTTPServer):
             self.sync_lock_path = None
         super().__init__(server_address, AdminRequestHandler)
 
+    def should_close_keepalive(self) -> bool:
+        """활성 워커가 절반 이상 점유 중이면 브라우저 유휴 Keep-Alive로 인한 503 고갈을 방지한다."""
+        if self.max_workers <= 1:
+            return False
+        with self._active_workers_lock:
+            return self._active_workers * 2 >= self.max_workers
+
+    def _send_busy_503_and_close(self, request) -> None:
+        """요청 버퍼를 짧게 비운 뒤 503 응답과 SHUT_WR을 전송해 TCP RST를 방지한다."""
+        try:
+            request.settimeout(0.2)
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
+            request.sendall(_ADMIN_BUSY_503_RESPONSE)
+            try:
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
+
     def process_request(self, request, client_address) -> None:
         """동시 처리 스레드 상한을 제한해 관리자 포트 연결 폭주 시 리소스 고갈을 방지한다."""
         if not self._worker_semaphore.acquire(blocking=False):
-            try:
-                request.settimeout(2.0)
-                request.sendall(_ADMIN_BUSY_503_RESPONSE)
-            except OSError:
-                pass
-            finally:
-                self.shutdown_request(request)
+            self._send_busy_503_and_close(request)
             return
+        with self._active_workers_lock:
+            self._active_workers += 1
         try:
             super().process_request(request, client_address)
         except Exception:
+            with self._active_workers_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._worker_semaphore.release()
             raise
 
@@ -127,6 +159,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_workers_lock:
+                self._active_workers = max(0, self._active_workers - 1)
             self._worker_semaphore.release()
 
 
@@ -255,6 +289,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.FOUND)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self._send_common_security_headers()
         self.end_headers()
 
@@ -335,6 +371,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method: str) -> None:
         try:
+            if self.server.should_close_keepalive():
+                self.close_connection = True
             parsed = urlsplit(self.path)
             path = parsed.path
             params = parse_qs(parsed.query, keep_blank_values=False)
@@ -606,16 +644,26 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         )
         sync_last_time = sync_snap.get("lastSyncAt") or ""
 
-        sync_lock_held = (
-            self.server.sync_lock_path is not None
-            and SyncProcessLock.is_locked(self.server.sync_lock_path)
-        )
-        effective_in_progress = bool(
+        local_running = bool(
             sync_snap["syncInProgress"]
             or latest_run_status == "running"
-            or sync_lock_held
+            or (self.server.scheduler is not None and self.server.scheduler.is_running_locally())
         )
+        sync_lock_held = (
+            not local_running
+            and self.server.sync_lock_path is not None
+            and SyncProcessLock.is_locked(self.server.sync_lock_path)
+        )
+        effective_in_progress = local_running or sync_lock_held
         sync_snap["syncInProgress"] = effective_in_progress
+
+        latest_run_dt = BackgroundSyncScheduler._parse_kst_datetime(latest_run_time)
+        sync_last_dt = BackgroundSyncScheduler._parse_kst_datetime(sync_last_time)
+        latest_is_newer_or_equal = (
+            (latest_run_dt >= sync_last_dt)
+            if (latest_run_dt is not None and sync_last_dt is not None)
+            else (latest_run_time >= sync_last_time)
+        )
 
         if effective_in_progress:
             server_status = "running"
@@ -623,7 +671,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             latest_run_status == "failed"
             and (
                 sync_snap["lastSyncStatus"] in ("ready", "idle")
-                or latest_run_time >= sync_last_time
+                or latest_is_newer_or_equal
             )
         ):
             server_status = "error"
@@ -729,7 +777,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 except OSError:
                     continue
                 is_active = entry.name.endswith(".log")
-                is_error = "error" in entry.name.lower()
+                is_error = bool(_ERROR_LOG_FILENAME_RE.search(entry.name))
                 files.append(
                     {
                         "name": entry.name,
@@ -843,18 +891,23 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 matched: deque[str] = deque(maxlen=max_lines)
                 scanned_total = 0
                 scanned_matched = 0
-                with target.open("r", encoding="utf-8", errors="replace") as fp:
+                with target.open("rb") as fp:
                     st = os.fstat(fp.fileno())
-                    for raw_line in fp:
+                    if st.st_size > _MAX_LOG_SEARCH_BYTES:
+                        tail_scanned_only = True
+                        fp.seek(st.st_size - _MAX_LOG_SEARCH_BYTES)
+                        # 바이트 경계 중간 행을 건너뛰어 UTF-8 디코딩 깨짐 방지
+                        fp.readline()
+                    for raw_bytes in fp:
                         scanned_total += 1
-                        line = raw_line.rstrip("\r\n")
+                        line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
                         if keyword not in line.lower():
                             continue
                         scanned_matched += 1
                         matched.append(line)
                 lines = list(matched)
-                total_lines = scanned_total
-                matched_total = scanned_matched
+                total_lines = None if tail_scanned_only else scanned_total
+                matched_total = None if tail_scanned_only else scanned_matched
         except OSError as exc:
             logger.warning("[admin] 로그 파일 읽기 실패 (%s): %s", target.name, exc)
             self._send_json(

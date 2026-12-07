@@ -121,3 +121,27 @@ def test_e3_invalid_hash_warning_and_log_injection_sanitization(caplog):
         warn_msgs = [rec.getMessage() for rec in caplog.records]
         assert warn_msgs
         assert all("\n" not in msg and "\r" not in msg for msg in warn_msgs)
+
+
+def test_rate_limiter_lru_eviction_preserves_active_attacker():
+    """max_entries 초과 시 활발히 실패 중인 IP가 아닌 가장 오래된 비활성 IP가 먼저 축출되어야 한다."""
+    from pipeline.admin_auth import LoginRateLimiter
+
+    now = [1000.0]
+    limiter = LoginRateLimiter(
+        max_attempts=5,
+        lockout_seconds=300,
+        time_provider=lambda: now[0],
+        max_entries=100,
+    )
+    # attacker IP 먼저 1회 실패 후 99개 타 IP 채움 -> 총 100개
+    limiter.record_failure("10.0.0.1")
+    for i in range(2, 101):
+        limiter.record_failure(f"10.0.0.{i}")
+    # attacker IP가 다시 실패하면 LRU 맨 뒤로 이동해야 함
+    limiter.record_failure("10.0.0.1")
+    # 신규 IP 1개 추가 시 10.0.0.1이 아닌 가장 오래된 10.0.0.2가 축출되어야 함
+    limiter.record_failure("10.0.0.101")
+    assert "10.0.0.1" in limiter._state
+    assert limiter._state["10.0.0.1"][0] == 2
+    assert "10.0.0.2" not in limiter._state

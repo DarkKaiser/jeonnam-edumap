@@ -822,3 +822,69 @@ def test_b1_b3_b4_b5_road_ho_preservation_emd_keyword_naver_sigungu_and_session_
     assert b_stats.succeeded == 3
     assert b_stats.cache_hits == 2
     assert all(s.latitude == pytest.approx(34.8165) for s in same_bldg_stores)
+
+
+def test_strict_eupmyeondong_blocks_generic_name_wrong_dong_and_extended_road_building_regex(
+    tmp_path: Path,
+):
+    """일반명사 상호 타 동네 오매핑 차단(strict_eupmyeondong) 및 확장 도로명·건물명 정규식 검증."""
+
+    class WrongDongKakaoSession:
+        def get(self, url, headers=None, params=None, timeout=None):
+            class R:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    if "address.json" in url:
+                        return {"documents": []}
+                    # 요청은 '여수시 학동 피아노'이지만 카카오는 다른 동('웅천동') 결과만 반환
+                    return {
+                        "documents": [
+                            {
+                                "x": "127.6700",
+                                "y": "34.7450",
+                                "address_name": "전남 여수시 웅천동 100",
+                                "road_address_name": "전남 여수시 웅천중앙로 10",
+                            }
+                        ]
+                    }
+
+            return R()
+
+    kakao = KakaoGeocoderClient("key", session=WrongDongKakaoSession(), max_retries=0)  # type: ignore[arg-type]
+    generic_store = NormalizedStore(
+        "gen_piano",
+        1,
+        "피아노",
+        "CAREER_APTITUDE",
+        "학원",
+        "여수시",
+        "전남광주통합특별시 여수시 학동 없는길 1",
+    )
+    res, _ = StoreGeocoder(
+        client=kakao,
+        cache=GeocodeCache(tmp_path / "strict_emd_cache.json"),
+        request_delay_seconds=0.0,
+    ).geocode_store(generic_store)
+    # 읍·면·동('학동')과 일치하지 않는 타 동('웅천동') 좌표를 채택하지 않아야 함
+    assert res.latitude is None
+    assert res.fail_reason_code == FAIL_REASON_NO_RESULT
+
+    # 확장 도로명 정규식: 영문 도로명, 가운데점 도로명, 읍면+리 혼재, 광역시 구 단위
+    q_eng = dict(build_fallback_address_queries("전남광주통합특별시 나주시 KTX로 15 1층", "나주시"))
+    assert q_eng["stage3_core_road"] == "나주시 KTX로 15"
+
+    q_dot = dict(build_fallback_address_queries("전남광주통합특별시 순천시 3·1로 22", "순천시"))
+    assert q_dot["stage3_core_road"] == "순천시 3·1로 22"
+
+    q_ri = dict(build_fallback_address_queries("전남광주통합특별시 순천시 해룡면 신대리 매안로 10 2층", "순천시"))
+    assert q_ri["stage3_core_road_clean"] == "순천시 해룡면 매안로 10"
+
+    q_gu = dict(build_fallback_address_queries("광주광역시 북구 첨단과기로 235 1층", "전남 외"))
+    assert q_gu["stage3_core_road"] == "광주광역시 북구 첨단과기로 235"
+
+    # 확장 건물명 키워드 추출: 브랜드 단지·타워·상가·센터
+    assert extract_building_keyword("전남광주통합특별시 무안군 삼향읍 남악중흥S클래스 101호", "무안군") == "무안군 삼향읍 남악중흥S클래스"
+    assert extract_building_keyword("전남광주통합특별시 순천시 연향동 푸르지오 2차 상가", "순천시") == "순천시 연향동 푸르지오 2차"
+    assert extract_building_keyword("전남광주통합특별시 여수시 학동 드림타워 3층", "여수시") == "여수시 학동 드림타워"

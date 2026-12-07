@@ -444,6 +444,15 @@ def test_a03_cli_lock_detection_and_a06_csp_static_js_and_405(tmp_path: Path):
             assert r_dl_err.json()["error"] == "log_file_not_found"
         finally:
             Path.open = orig_open  # type: ignore[method-assign]
+
+        # 에러 로그 판별 통일(_ERROR_LOG_FILENAME_RE): 이름에 'error'가 포함돼도 '.error.log' 패턴이 아니면 일반 로그
+        (log_dir / "error_tracker.log").write_text("info line\n", encoding="utf-8")
+        (log_dir / "jeonnam-edumap-server.error.log").write_text("err line\n", encoding="utf-8")
+        r_logs_after = http.get(f"{base}/api/logs", timeout=5)
+        assert r_logs_after.status_code == 200
+        by_name = {f["name"]: f for f in r_logs_after.json()["files"]}
+        assert by_name["error_tracker.log"]["isError"] is False
+        assert by_name["jeonnam-edumap-server.error.log"]["isError"] is True
     finally:
         http.close()
         server.shutdown()
