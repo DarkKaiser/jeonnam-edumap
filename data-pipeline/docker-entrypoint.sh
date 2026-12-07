@@ -27,6 +27,7 @@ if [ -f "${LATEST_CONFIG_FILE}" ]; then
         log_error "설정 파일 배치 실패: ${LATEST_CONFIG_FILE} -> ${CONFIG_FILE}"
         exit 1
     }
+    chmod 600 "${CONFIG_FILE}" || log_warn "설정 파일 권한(600) 적용 실패: ${CONFIG_FILE}"
     log_info "설정 파일 배치 완료"
 else
     log_warn "배포 설정 파일이 없습니다: ${LATEST_CONFIG_FILE} (기존 ${CONFIG_FILE} 또는 환경변수 사용)"
