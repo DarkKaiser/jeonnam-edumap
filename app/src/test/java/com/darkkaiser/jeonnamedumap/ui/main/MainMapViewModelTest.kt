@@ -12,6 +12,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.SortOption
@@ -403,6 +404,37 @@ class MainMapViewModelTest {
         val secondEventId = viewModel.uiState.value.syncFeedbackEventId
         assertTrue(secondEventId > firstEventId)
         assertNotNull(viewModel.uiState.value.syncStatusMessage)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `지도 유형 전환 및 로드뷰 모드 토글 상태가 정상 반영된다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+
+        assertEquals(MapVisualStyle.NORMAL, viewModel.uiState.value.mapVisualStyle)
+        assertFalse(viewModel.uiState.value.isRoadviewMode)
+
+        viewModel.setShowMapLayerSheet(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.showMapLayerSheet)
+
+        // 스카이뷰 선택 시 시트가 닫히고 스카이뷰 상태 반영
+        viewModel.setMapVisualStyle(MapVisualStyle.SKYVIEW)
+        advanceUntilIdle()
+        assertEquals(MapVisualStyle.SKYVIEW, viewModel.uiState.value.mapVisualStyle)
+        assertFalse(viewModel.uiState.value.showMapLayerSheet)
+
+        // 하이브리드 전환 및 로드뷰 모드 토글
+        viewModel.setMapVisualStyle(MapVisualStyle.HYBRID)
+        viewModel.toggleRoadviewMode()
+        advanceUntilIdle()
+        assertEquals(MapVisualStyle.HYBRID, viewModel.uiState.value.mapVisualStyle)
+        assertTrue(viewModel.uiState.value.isRoadviewMode)
+
+        viewModel.setRoadviewMode(false)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isRoadviewMode)
 
         collector.cancel()
     }

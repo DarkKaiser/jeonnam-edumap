@@ -33,8 +33,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationCity
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.SatelliteAlt
+import androidx.compose.material.icons.outlined.Streetview
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Terrain
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -48,10 +53,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
@@ -64,17 +72,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.ui.detail.BuildingStoresSheet
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
+import com.darkkaiser.jeonnamedumap.ui.detail.ExternalMapIntents
 import com.darkkaiser.jeonnamedumap.ui.detail.StoreDetailSheet
 import com.darkkaiser.jeonnamedumap.ui.detail.icon
 import com.darkkaiser.jeonnamedumap.ui.guide.AllowanceGuideSheet
@@ -99,6 +111,7 @@ fun MainScreen(
         return
     }
 
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -179,6 +192,8 @@ fun MainScreen(
                 ) {
                     KakaoMapContainer(
                         displayMode = uiState.displayMode,
+                        mapVisualStyle = uiState.mapVisualStyle,
+                        isRoadviewMode = uiState.isRoadviewMode,
                         sigunguCounts = uiState.sigunguCounts,
                         storesInBounds = uiState.storesInBounds,
                         coordinateGroups = uiState.coordinateGroups,
@@ -189,6 +204,9 @@ fun MainScreen(
                         onSigunguBadgeClick = viewModel::onSigunguBadgeClicked,
                         onStorePinClick = { viewModel.onStoreSelected(it, moveCamera = false) },
                         onBuildingGroupClick = viewModel::onBuildingGroupSelected,
+                        onRoadviewMapClick = { lat, lng ->
+                            ExternalMapIntents.openKakaoRoadview(context, lat, lng)
+                        },
                     )
 
                     // 상단 검색바 + 12개 업종/지역/즐겨찾기 필터 + 상태 요약 필
@@ -225,43 +243,115 @@ fun MainScreen(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                                ),
-                                shadowElevation = 4.dp,
-                            ) {
-                                Text(
-                                    text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                )
+                            if (uiState.isRoadviewMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.clickable { viewModel.setRoadviewMode(false) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Streetview,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "로드뷰 모드 · 파란 도로를 탭하세요",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "로드뷰 모드 종료",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                    ),
+                                    shadowElevation = 4.dp,
+                                ) {
+                                    Text(
+                                        text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // 우측 하단 '내 위치' 이동 버튼
-                    FloatingActionButton(
-                        onClick = {
-                            val loc = uiState.userLocation
-                            if (hasLocationPermission && loc != null) {
-                                viewModel.requestCameraMove(loc.latitude, loc.longitude, 15.0)
-                            } else {
-                                onRequestLocationPermission()
-                            }
-                        },
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.primary,
+                    // 우측 하단 지도 컨트롤 버튼 (지도 유형 / 로드뷰 / 내 위치)
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Filled.MyLocation, contentDescription = "내 위치로 이동")
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.setShowMapLayerSheet(true) },
+                            containerColor = if (uiState.mapVisualStyle != MapVisualStyle.NORMAL) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            contentColor = if (uiState.mapVisualStyle != MapVisualStyle.NORMAL) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Layers, contentDescription = "지도 유형 변경")
+                        }
+
+                        SmallFloatingActionButton(
+                            onClick = viewModel::toggleRoadviewMode,
+                            containerColor = if (uiState.isRoadviewMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            contentColor = if (uiState.isRoadviewMode) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Streetview, contentDescription = "로드뷰 도로 표시")
+                        }
+
+                        FloatingActionButton(
+                            onClick = {
+                                val loc = uiState.userLocation
+                                if (hasLocationPermission && loc != null) {
+                                    viewModel.requestCameraMove(loc.latitude, loc.longitude, 15.0)
+                                } else {
+                                    onRequestLocationPermission()
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Icon(Icons.Filled.MyLocation, contentDescription = "내 위치로 이동")
+                        }
                     }
                 }
             }
@@ -365,6 +455,17 @@ fun MainScreen(
                     syncMetadata = uiState.syncMetadata,
                     externalMapPreference = uiState.externalMapPreference,
                     onDismiss = { viewModel.setShowAppInfoSheet(false) },
+                )
+            }
+
+            // 지도 보기(일반/스카이뷰/하이브리드/로드뷰) 설정 시트
+            if (uiState.showMapLayerSheet) {
+                MapLayerPickerSheet(
+                    selectedStyle = uiState.mapVisualStyle,
+                    isRoadviewMode = uiState.isRoadviewMode,
+                    onSelectStyle = viewModel::setMapVisualStyle,
+                    onToggleRoadviewMode = viewModel::setRoadviewMode,
+                    onDismiss = { viewModel.setShowMapLayerSheet(false) },
                 )
             }
         }
@@ -832,6 +933,137 @@ private fun CategoryPickerSheet(
                     } else {
                         "선택 완료 (${selectedCategories.size}개)"
                     },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MapLayerPickerSheet(
+    selectedStyle: MapVisualStyle,
+    isRoadviewMode: Boolean,
+    onSelectStyle: (MapVisualStyle) -> Unit,
+    onToggleRoadviewMode: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text(
+                text = "지도 보기 설정",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MapVisualStyle.entries.forEach { style ->
+                    val isSelected = style == selectedStyle
+                    val icon = when (style) {
+                        MapVisualStyle.NORMAL -> Icons.Outlined.Map
+                        MapVisualStyle.SKYVIEW -> Icons.Outlined.SatelliteAlt
+                        MapVisualStyle.HYBRID -> Icons.Outlined.Terrain
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectStyle(style) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = style.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onToggleRoadviewMode(!isRoadviewMode) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Streetview,
+                    contentDescription = null,
+                    tint = if (isRoadviewMode) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "로드뷰 도로 표시",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = "지도 위 파란 도로를 탭하면 카카오 로드뷰가 열립니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = isRoadviewMode,
+                    onCheckedChange = onToggleRoadviewMode,
                 )
             }
         }

@@ -164,6 +164,15 @@ enum class MapDisplayMode(val badgeLabel: String) {
     INDIVIDUAL_PIN("상세 핀 보기"),
 }
 
+enum class MapVisualStyle(
+    val label: String,
+    val description: String,
+) {
+    NORMAL("일반 지도", "도로·건물 중심의 기본 지도"),
+    SKYVIEW("스카이뷰", "위성 항공 사진 지도"),
+    HYBRID("스카이뷰+지명", "위성 사진 위에 도로명·지명 함께 표시"),
+}
+
 data class SameLocationGroup(
     val key: String,
     val latitude: Double,

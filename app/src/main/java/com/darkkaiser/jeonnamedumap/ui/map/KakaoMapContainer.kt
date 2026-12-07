@@ -39,6 +39,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
@@ -47,7 +48,10 @@ import com.kakao.vectormap.KakaoMap
 import com.kakao.vectormap.KakaoMapReadyCallback
 import com.kakao.vectormap.LatLng
 import com.kakao.vectormap.MapLifeCycleCallback
+import com.kakao.vectormap.MapOverlay
+import com.kakao.vectormap.MapType
 import com.kakao.vectormap.MapView
+import com.kakao.vectormap.MapViewInfo
 import com.kakao.vectormap.camera.CameraAnimation
 import com.kakao.vectormap.camera.CameraUpdateFactory
 import kotlin.math.max
@@ -57,6 +61,8 @@ import kotlin.math.pow
 @Composable
 fun KakaoMapContainer(
     displayMode: MapDisplayMode,
+    mapVisualStyle: MapVisualStyle,
+    isRoadviewMode: Boolean,
     sigunguCounts: List<SigunguAggregate>,
     storesInBounds: List<Store>,
     coordinateGroups: List<SameLocationGroup>,
@@ -67,6 +73,7 @@ fun KakaoMapContainer(
     onSigunguBadgeClick: (SigunguAggregate) -> Unit,
     onStorePinClick: (Store) -> Unit,
     onBuildingGroupClick: (SameLocationGroup) -> Unit,
+    onRoadviewMapClick: (Double, Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (BuildConfig.KAKAO_NATIVE_APP_KEY.isBlank()) {
@@ -82,6 +89,9 @@ fun KakaoMapContainer(
     val currentOnStoreClick by rememberUpdatedState(onStorePinClick)
     val currentOnBuildingClick by rememberUpdatedState(onBuildingGroupClick)
     val currentUserLocation by rememberUpdatedState(userLocation)
+    val currentMapVisualStyle by rememberUpdatedState(mapVisualStyle)
+    val currentIsRoadviewMode by rememberUpdatedState(isRoadviewMode)
+    val currentOnRoadviewMapClick by rememberUpdatedState(onRoadviewMapClick)
 
     var kakaoMapRef by remember { mutableStateOf<KakaoMap?>(null) }
     var currentZoom by remember { mutableDoubleStateOf(JeonnamSigungu.DEFAULT_ZOOM) }
@@ -129,6 +139,11 @@ fun KakaoMapContainer(
     LaunchedEffect(kakaoMapRef, userLocation) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         overlayController.renderUserLocation(map, userLocation)
+    }
+
+    LaunchedEffect(kakaoMapRef, mapVisualStyle, isRoadviewMode) {
+        val map = kakaoMapRef ?: return@LaunchedEffect
+        applyMapVisualStyleAndOverlays(map, mapVisualStyle, isRoadviewMode)
     }
 
     LaunchedEffect(kakaoMapRef, pendingCameraCommand) {
@@ -186,6 +201,31 @@ fun KakaoMapContainer(
                                 mapErrorMessage = null
                                 kakaoMapRef = kakaoMap
                                 overlayController.attachClickListener(kakaoMap)
+                                applyMapVisualStyleAndOverlays(
+                                    kakaoMap = kakaoMap,
+                                    style = currentMapVisualStyle,
+                                    isRoadviewMode = currentIsRoadviewMode,
+                                )
+
+                                kakaoMap.setOnMapViewInfoChangeListener(
+                                    object : KakaoMap.OnMapViewInfoChangeListener {
+                                        override fun onMapViewInfoChanged(mapViewInfo: MapViewInfo?) {
+                                            applyMapOverlays(
+                                                kakaoMap = kakaoMap,
+                                                style = currentMapVisualStyle,
+                                                isRoadviewMode = currentIsRoadviewMode,
+                                            )
+                                        }
+
+                                        override fun onMapViewInfoChangeFailed() = Unit
+                                    },
+                                )
+
+                                kakaoMap.setOnMapClickListener { _, latLng, _, _ ->
+                                    if (currentIsRoadviewMode) {
+                                        currentOnRoadviewMapClick(latLng.latitude, latLng.longitude)
+                                    }
+                                }
 
                                 kakaoMap.setOnCameraMoveEndListener { map, cameraPosition, _ ->
                                     val zoom = cameraPosition.zoomLevel.toDouble()
@@ -222,6 +262,41 @@ fun KakaoMapContainer(
         mapErrorMessage?.let { errMsg ->
             MapErrorOverlay(message = errMsg)
         }
+    }
+}
+
+private fun applyMapVisualStyleAndOverlays(
+    kakaoMap: KakaoMap,
+    style: MapVisualStyle,
+    isRoadviewMode: Boolean,
+) {
+    val targetMapType = when (style) {
+        MapVisualStyle.NORMAL -> MapType.NORMAL
+        MapVisualStyle.SKYVIEW,
+        MapVisualStyle.HYBRID,
+        -> MapType.SKYVIEW
+    }
+    val currentType = kakaoMap.mapViewInfo?.mapType
+    if (currentType != targetMapType.value) {
+        kakaoMap.changeMapViewInfo(MapViewInfo.from("openmap", targetMapType))
+    }
+    applyMapOverlays(kakaoMap, style, isRoadviewMode)
+}
+
+private fun applyMapOverlays(
+    kakaoMap: KakaoMap,
+    style: MapVisualStyle,
+    isRoadviewMode: Boolean,
+) {
+    if (style == MapVisualStyle.HYBRID) {
+        kakaoMap.showOverlay(MapOverlay.SKYVIEW_HYBRID)
+    } else {
+        kakaoMap.hideOverlay(MapOverlay.SKYVIEW_HYBRID)
+    }
+    if (isRoadviewMode) {
+        kakaoMap.showOverlay(MapOverlay.ROADVIEW_LINE)
+    } else {
+        kakaoMap.hideOverlay(MapOverlay.ROADVIEW_LINE)
     }
 }
 

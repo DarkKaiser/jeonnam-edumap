@@ -14,6 +14,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.SortOption
@@ -69,6 +70,9 @@ data class OverlayUiState(
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
+    val showMapLayerSheet: Boolean = false,
+    val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
+    val isRoadviewMode: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncStatusError: Boolean = false,
@@ -98,6 +102,9 @@ data class MainUiState(
     val showSigunguPicker: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
+    val showMapLayerSheet: Boolean = false,
+    val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
+    val isRoadviewMode: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncStatusError: Boolean = false,
@@ -276,6 +283,9 @@ class MainMapViewModel @Inject constructor(
             showSigunguPicker = overlay.showSigunguPicker,
             showGuideSheet = overlay.showGuideSheet,
             showAppInfoSheet = overlay.showAppInfoSheet,
+            showMapLayerSheet = overlay.showMapLayerSheet,
+            mapVisualStyle = overlay.mapVisualStyle,
+            isRoadviewMode = overlay.isRoadviewMode,
             isSyncing = overlay.isSyncing,
             syncStatusMessage = overlay.syncStatusMessage,
             isSyncStatusError = overlay.isSyncStatusError,
@@ -563,6 +573,22 @@ class MainMapViewModel @Inject constructor(
 
     fun setShowAppInfoSheet(show: Boolean) {
         overlayState.update { it.copy(showAppInfoSheet = show) }
+    }
+
+    fun setShowMapLayerSheet(show: Boolean) {
+        overlayState.update { it.copy(showMapLayerSheet = show) }
+    }
+
+    fun setMapVisualStyle(style: MapVisualStyle) {
+        overlayState.update { it.copy(mapVisualStyle = style, showMapLayerSheet = false) }
+    }
+
+    fun toggleRoadviewMode() {
+        overlayState.update { it.copy(isRoadviewMode = !it.isRoadviewMode) }
+    }
+
+    fun setRoadviewMode(enabled: Boolean) {
+        overlayState.update { it.copy(isRoadviewMode = enabled) }
     }
 
     fun setExternalMapPreference(preference: ExternalMapPreference) {
