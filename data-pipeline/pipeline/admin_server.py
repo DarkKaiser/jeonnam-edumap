@@ -350,8 +350,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self._send_common_security_headers()
         self.end_headers()
 
+    def _has_transfer_encoding(self) -> bool:
+        return bool((self.headers.get("Transfer-Encoding") or "").strip())
+
     def _drain_optional_post_body(self) -> None:
         """S-3: 바디를 사용하지 않는 POST 엔드포인트에서 선택 바디를 소비해 HTTP/1.1 Keep-Alive 오염을 방지한다."""
+        if self._has_transfer_encoding():
+            self.close_connection = True
+            return
         raw_len = self.headers.get("Content-Length")
         if not raw_len:
             return
@@ -368,6 +374,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.rfile.read(length)
 
     def _read_json_body(self) -> Optional[dict]:
+        if self._has_transfer_encoding():
+            self.close_connection = True
+            return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -697,6 +706,17 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self._has_transfer_encoding():
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.LENGTH_REQUIRED,
+                {
+                    "error": "length_required",
+                    "message": "Transfer-Encoding 요청은 지원하지 않습니다. Content-Length 헤더를 사용해 주세요.",
+                },
+            )
+            return
+
         body = self._read_json_body()
         if body is None:
             self._send_json(
@@ -746,6 +766,13 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_overview(self, session: AdminSession) -> None:
+        if self.server.scheduler is not None and hasattr(
+            self.server.scheduler, "refresh_schedule_if_external_completed"
+        ):
+            try:
+                self.server.scheduler.refresh_schedule_if_external_completed()
+            except Exception:
+                logger.debug("[admin] 외부 수집 완료 스케줄 동기화 확인 중 예외를 무시했습니다.", exc_info=True)
         sync_snap = self.server.sync_state.admin_snapshot()
         hist_stats = self.server.history_store.get_overview_stats()
 
@@ -917,9 +944,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 else "geocode_failures.csv"
             )
             try:
+                req_ver = str(getattr(self, "request_version", "HTTP/1.1") or "HTTP/1.1")
+                use_chunked = req_ver >= "HTTP/1.1"
+                if not use_chunked:
+                    self.close_connection = True
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/csv; charset=utf-8")
-                self.send_header("Transfer-Encoding", "chunked")
+                if use_chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
                 if self.close_connection:
                     self.send_header("Connection", "close")
                 self._send_common_security_headers()
@@ -930,10 +962,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 for chunk in chunks:
                     if not chunk:
                         continue
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
-                    self.wfile.write(chunk)
-                    self.wfile.write(b"\r\n")
-                self.wfile.write(b"0\r\n\r\n")
+                    if use_chunked:
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                        self.wfile.write(chunk)
+                        self.wfile.write(b"\r\n")
+                    else:
+                        self.wfile.write(chunk)
+                if use_chunked:
+                    self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except Exception:
                 if headers_sent:

@@ -321,7 +321,7 @@ class HistoryStore:
     def _connect(self, *, autocommit: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(
             str(self.db_path),
-            timeout=10.0,
+            timeout=30.0,
             isolation_level=None if autocommit else "",
         )
         conn.row_factory = sqlite3.Row
@@ -724,16 +724,33 @@ class HistoryStore:
                         sid for sid, prev in existing_rows.items() if prev["status"] == "active"
                     }
 
-                    # 완전 무변동(no_change)이면서 마스터 active 집합이 일치하면 전건 업서트/UPDATE 없이 경량 갱신
-                    # (active 매장의 last_seen 시각/회차는 조회 시 최신 완료 회차로 동적 매핑해 SD카드 쓰기 증폭 제거)
-                    if (
+                    # 완전 무변동(no_change)이면서 마스터 active 집합과 핵심 매장 내용(좌표·업종·주소 등)이 모두 일치할 때만 경량 갱신
+                    # (직전 회차 DB 실패 등으로 번들과 마스터 내용이 어긋난 경우에는 일반 UPSERT 경로로 자동 복구)
+                    can_use_no_change_fast_path = (
                         not changed
                         and not added_ids
                         and not updated_ids
                         and not removed_stores
-                        and existing_active_ids
+                        and bool(existing_active_ids)
                         and active_ids == existing_active_ids
-                    ):
+                    )
+                    if can_use_no_change_fast_path:
+                        for store in merged_stores:
+                            prev = existing_rows[store.id]
+                            if (
+                                prev["name"] != store.name
+                                or prev["category"] != store.category
+                                or prev["raw_category"] != store.raw_category
+                                or prev["sigungu"] != store.sigungu
+                                or prev["address"] != store.address
+                                or prev["phone"] != store.phone
+                                or prev["latitude"] != store.latitude
+                                or prev["longitude"] != store.longitude
+                            ):
+                                can_use_no_change_fast_path = False
+                                break
+
+                    if can_use_no_change_fast_path:
                         geo_meta_updates: list[tuple] = []
                         for store in merged_stores:
                             prev = existing_rows[store.id]
@@ -1289,6 +1306,9 @@ class HistoryStore:
             "elapsedSeconds": row["elapsed_seconds"],
             "errorType": row["error_type"],
             "errorMessage": row["error_message"],
+            "failuresPruned": bool(row["failures_pruned"])
+            if "failures_pruned" in row.keys()
+            else False,
         }
 
     @staticmethod
@@ -1830,6 +1850,7 @@ class HistoryStore:
                     return {
                         "runId": None,
                         "run": None,
+                        "failuresPruned": False,
                         "summaryByReason": [],
                         "items": [],
                         "total": 0,
@@ -1846,6 +1867,7 @@ class HistoryStore:
                     return {
                         "runId": target_run_id,
                         "run": self._serialize_run(run_row),
+                        "failuresPruned": True,
                         "summaryByReason": [],
                         "items": [],
                         "total": 0,
@@ -1943,6 +1965,7 @@ class HistoryStore:
                 return {
                     "runId": target_run_id,
                     "run": self._serialize_run(run_row) if run_row else None,
+                    "failuresPruned": False,
                     "summaryByReason": summary,
                     "items": items,
                     "total": total,

@@ -482,6 +482,43 @@ class JgeFetcher:
             f"jge.go.kr 페이지 수집 실패 (page={curr_page}, cate={search_cate1 or 'ALL'}): {last_exc}"
         ) from last_exc
 
+    def _fetch_page_checked(
+        self,
+        *,
+        curr_page: int,
+        total_pages: Optional[int],
+        search_cate1: str = "",
+        official_category_label: Optional[str] = None,
+    ) -> ParsedPage:
+        """페이지를 수집하되, 알려진 중간 페이지(curr_page < total_pages)의 빈 응답은 재시도 후 오류로 차단한다."""
+        is_known_middle_page = total_pages is not None and curr_page < total_pages
+        for attempt in range(1, self.max_retries + 1):
+            parsed = self.fetch_page(
+                curr_page=curr_page,
+                search_cate1=search_cate1,
+                official_category_label=official_category_label,
+                allow_empty=(curr_page > 1),
+            )
+            if parsed.records or not is_known_middle_page:
+                return parsed
+            if attempt < self.max_retries:
+                backoff = min(10.0, 1.0 * (2 ** (attempt - 1)))
+                logger.warning(
+                    "jge.go.kr 중간 페이지 빈 응답 감지 (시도 %d/%d, page=%d/%d, cate=%s) — %.1f초 후 재시도",
+                    attempt,
+                    self.max_retries,
+                    curr_page,
+                    total_pages,
+                    search_cate1 or "ALL",
+                    backoff,
+                )
+                self._sleep_interruptible(backoff)
+        raise JgeFetchError(
+            f"jge.go.kr 중간 페이지에서 비정상 빈 응답이 반복되었습니다 "
+            f"(page={curr_page}/{total_pages}, cate={search_cate1 or 'ALL'}). "
+            f"불완전 수집을 방지하기 위해 중단합니다."
+        )
+
     def fetch_all_pages(
         self,
         max_pages: Optional[int] = None,
@@ -497,9 +534,9 @@ class JgeFetcher:
             if max_pages is not None and curr_page > max_pages:
                 break
 
-            parsed = self.fetch_page(
+            parsed = self._fetch_page_checked(
                 curr_page=curr_page,
-                allow_empty=(curr_page > 1),
+                total_pages=total_pages,
             )
             if curr_page == 1 and parsed.total_count is not None:
                 self.last_source_total_count = parsed.total_count
@@ -557,11 +594,11 @@ class JgeFetcher:
                 self._check_cancelled()
                 if max_pages_per_category is not None and curr_page > max_pages_per_category:
                     break
-                parsed = self.fetch_page(
+                parsed = self._fetch_page_checked(
                     curr_page=curr_page,
+                    total_pages=total_pages,
                     search_cate1=opt.value,
                     official_category_label=opt.label,
-                    allow_empty=(curr_page > 1),
                 )
                 if total_pages is None and parsed.total_pages:
                     total_pages = parsed.total_pages

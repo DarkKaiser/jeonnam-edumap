@@ -134,7 +134,7 @@ class SessionManager:
     ) -> None:
         self.ttl_seconds = max(60, int(ttl_seconds))
         self.max_sessions = max(1, int(max_sessions))
-        self._now = time_provider or time.time
+        self._now = time_provider or time.monotonic
         self._lock = threading.Lock()
         self._sessions: dict[str, AdminSession] = {}
 
@@ -204,7 +204,7 @@ class LoginRateLimiter:
         self.lockout_seconds = max(10, int(lockout_seconds))
         self.window_seconds = max(self.lockout_seconds, int(window_seconds))
         self.max_entries = max(100, int(max_entries))
-        self._now = time_provider or time.time
+        self._now = time_provider or time.monotonic
         self._lock = threading.Lock()
         # key -> (fail_count, locked_until, last_failed_at)
         self._state: dict[str, tuple[int, float, float]] = {}

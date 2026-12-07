@@ -390,3 +390,10 @@ def test_short_sigungu_building_prefix_protection_and_metro_outside_combo():
         == "전남광주통합특별시 순천시 3·1길 10"
     )
     assert normalize_sigungu("전남 외", "목포 5·18로 22") == "목포시"
+
+    # 4. '광주시 + 광주 5개 구'는 관외('전남 외')로 보호하되 경기도 광주시('광주시 경충대로')와는 충돌하지 않음
+    assert normalize_sigungu("담양", "광주시 북구 용봉로 10") == "전남 외"
+    out_gj_addr, out_gj_sg = normalize_address_with_sigungu("광주시 북구 용봉로 10", "담양군")
+    assert out_gj_sg == "전남 외"
+    assert out_gj_addr == "광주시 북구 용봉로 10"
+    assert normalize_sigungu("전남 외", "광주시 경충대로 10") == "전남 외"

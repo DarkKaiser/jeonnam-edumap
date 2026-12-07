@@ -1601,3 +1601,153 @@ def test_mixed_metro_outside_address_fallback_and_building_cache_beats_failed_co
         and r.latitude is not None
     )
     assert saved_ok == 2
+
+
+def test_audit_fixes_building_keyword_gwangju_gu_road_center_strict_emd_typos_mtime_and_prune_flag(
+    tmp_path: Path,
+):
+    """감사 반영 항목 검증:
+    - 광역시 '구' 보존 건물명 키워드 추출 및 '광주시 ~구' 관외 추출
+    - 카카오 address_type='ROAD' 중심점 명시적 차단
+    - stage3_building_keyword 동명 건물 타 읍면동 오매핑 차단(strict_eupmyeondong)
+    - 외부 address_typos.json 갱신 시 실패 캐시 쿨다운 자동 우회
+    - geocode_all(prune_stale=False) 부분 수집 시 기존 오래된 캐시 보존
+    """
+    import os
+    from datetime import datetime, timedelta
+    from pipeline.geocoder import GeocodeResult, _KST, extract_outside_region
+
+    # 1. 광역시 '구' 정보 보존 및 '광주시 북구' 관외 인식
+    assert extract_outside_region("광주시 북구 용봉로 10") == ("광주", "북구")
+    assert extract_outside_region("광주시 경충대로 10") is None
+    assert (
+        extract_building_keyword("광주광역시 북구 용봉로 10 (용봉동, 현대아파트)", "광주 북구")
+        == "광주 북구 현대아파트"
+    )
+    assert (
+        extract_building_keyword("광주광역시 북구 용봉동 현대아파트 101동", "광주 북구")
+        == "광주 북구 용봉동 현대아파트"
+    )
+
+    # 2. KakaoGeocoderClient._is_imprecise_address_doc이 ROAD 중심점을 명시적으로 차단
+    assert (
+        KakaoGeocoderClient._is_imprecise_address_doc(
+            {"address_type": "ROAD", "address_name": "전남 여수시 망마로", "road_address": None}
+        )
+        is True
+    )
+
+    # 3. stage3_building_keyword에서 같은 시·군 타 읍·면·동 동명 상가 오매핑 차단
+    class WrongDongBuildingSession:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            if "keyword.json" in url:
+                self.queries.append((params or {}).get("query", ""))
+
+            class R:
+                status_code = 200
+                headers: dict[str, str] = {}
+
+                def json(self):
+                    if "address.json" in url:
+                        return {"documents": []}
+                    return {
+                        "documents": [
+                            {
+                                "place_name": "중앙상가",
+                                "x": "127.6700",
+                                "y": "34.7450",
+                                "address_name": "전남 여수시 웅천동 55",
+                                "road_address_name": "전남 여수시 웅천로 55",
+                            }
+                        ]
+                    }
+
+            return R()
+
+    bldg_sess = WrongDongBuildingSession()
+    kakao = KakaoGeocoderClient("key", session=bldg_sess, max_retries=0)  # type: ignore[arg-type]
+    store_bldg = NormalizedStore(
+        "b_wrong_dong",
+        1,
+        "바다음악교습소",
+        "CAREER_APTITUDE",
+        "학원",
+        "여수시",
+        "전남광주통합특별시 여수시 시청로 10 (학동, 중앙상가)",
+    )
+    res_bldg, _ = StoreGeocoder(
+        client=kakao,
+        cache=GeocodeCache(tmp_path / "bldg_emd.db"),
+        request_delay_seconds=0.0,
+    ).geocode_store(store_bldg)
+    assert res_bldg.latitude is None
+    assert "여수시 학동 중앙상가" in bldg_sess.queries
+
+    # 4. 외부 address_typos.json mtime이 실패 캐시 updated_at보다 최신이면 14일 쿨다운을 자동 우회
+    cache_dir = tmp_path / "typo_cooldown"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_db = cache_dir / "geocode_cache.db"
+    typos_path = cache_dir / "address_typos.json"
+
+    t_cache = GeocodeCache(cache_db)
+    s_typo = NormalizedStore(
+        "tp1",
+        1,
+        "오타서점",
+        "EDUCATION",
+        "서점",
+        "여수시",
+        "전남광주통합특별시 여수시 망마오 61",
+    )
+    t_cache.put(
+        f"{s_typo.sigungu}|{s_typo.address}|{s_typo.name}",
+        GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+    )
+    t_cache.save()
+
+    typos_path.write_text(json.dumps({"여수시 망마오": "여수시 망마로"}, ensure_ascii=False), encoding="utf-8")
+    future_ts = (datetime.now(_KST) + timedelta(minutes=5)).timestamp()
+    os.utime(typos_path, (future_ts, future_ts))
+
+    class FixedTypoClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def geocode_address(self, query: str, expected_sigungu=None):
+            self.calls += 1
+            if query == "여수시 망마로 61":
+                return (34.7568, 127.6612)
+            return None
+
+    typo_client = FixedTypoClient()
+    stats_typo = StoreGeocoder(
+        client=typo_client,
+        cache=GeocodeCache(cache_db),
+        request_delay_seconds=0.0,
+        retry_failed_cache=True,
+        failed_cache_retry_days=14,
+    ).geocode_all([s_typo])
+    assert typo_client.calls >= 1
+    assert stats_typo.succeeded == 1
+    assert s_typo.latitude == pytest.approx(34.7568)
+
+    # 5. prune_stale=False 지정 시(부분 수집) 180일 경과 비활성 캐시 키가 삭제되지 않고 보존됨
+    p_cache_path = tmp_path / "partial_prune.db"
+    p_cache = GeocodeCache(p_cache_path, gc_max_age_days=180)
+    old_iso = (datetime.now(_KST) - timedelta(days=200)).isoformat(timespec="seconds")
+    old_key = "여수시|전남광주통합특별시 여수시 옛길 9|보존매장"
+    p_cache._data[old_key] = {"lat": 34.75, "lng": 127.65, "stage": "stage1_official", "updated_at": old_iso}
+    p_cache._pending_upserts[old_key] = p_cache._data[old_key]
+    p_cache._dirty = True
+    p_cache.save()
+
+    other_store = NormalizedStore("p1", 1, "일부매장", "EDUCATION", "서점", "여수시", "전남광주통합특별시 여수시 망마로 61", latitude=34.7568, longitude=127.6612)
+    StoreGeocoder(
+        client=NoOpGeocoderClient(),
+        cache=GeocodeCache(p_cache_path, gc_max_age_days=180),
+        request_delay_seconds=0.0,
+    ).geocode_all([other_store], prune_stale=False)
+    assert GeocodeCache(p_cache_path).get(old_key) is not None

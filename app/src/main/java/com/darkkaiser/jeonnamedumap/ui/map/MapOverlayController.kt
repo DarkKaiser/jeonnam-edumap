@@ -418,24 +418,42 @@ class MapOverlayController(
             ?.also { userLocationStyle = it }
     }
 
-    private fun buildSignature(
-        mode: MapDisplayMode,
-        zoomBucket: Int,
-        sigungus: List<SigunguAggregate>,
-        stores: List<Store>,
-        groups: List<SameLocationGroup>,
-    ): String {
-        return when (mode) {
-            MapDisplayMode.SIGUNGU_BADGE ->
-                "S:${sigungus.joinToString("|") { "${it.sigungu}:${it.count}" }}"
-            MapDisplayMode.CLUSTER ->
-                "C:$zoomBucket:${stores.size}:${stores.take(20).joinToString(",") { it.id }}"
-            MapDisplayMode.INDIVIDUAL_PIN ->
-                "I:${groups.size}:${groups.take(30).joinToString(",") { "${it.key}:${it.stores.size}" }}"
-        }
-    }
-
     companion object {
         private const val USER_LOCATION_LAYER_ID = "user_location_layer"
+
+        internal fun buildSignature(
+            mode: MapDisplayMode,
+            zoomBucket: Int,
+            sigungus: List<SigunguAggregate>,
+            stores: List<Store>,
+            groups: List<SameLocationGroup>,
+        ): String {
+            return when (mode) {
+                MapDisplayMode.SIGUNGU_BADGE ->
+                    "S:${sigungus.joinToString("|") { "${it.sigungu}:${it.count}" }}"
+                MapDisplayMode.CLUSTER -> {
+                    var h1 = 17L
+                    var h2 = 31L
+                    for (store in stores) {
+                        val itemHash = 31L * store.id.hashCode() + store.category.ordinal
+                        h1 = h1 * 131L + itemHash
+                        h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
+                    }
+                    "C:$zoomBucket:${stores.size}:$h1:$h2"
+                }
+                MapDisplayMode.INDIVIDUAL_PIN -> {
+                    var h1 = 17L
+                    var h2 = 31L
+                    for (group in groups) {
+                        val itemHash =
+                            31L * (31L * group.key.hashCode() + group.stores.size) +
+                                group.primaryStore.id.hashCode()
+                        h1 = h1 * 131L + itemHash
+                        h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
+                    }
+                    "I:${groups.size}:$h1:$h2"
+                }
+            }
+        }
     }
 }

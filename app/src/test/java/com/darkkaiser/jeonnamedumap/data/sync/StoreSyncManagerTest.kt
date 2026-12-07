@@ -306,9 +306,42 @@ class StoreSyncManagerTest {
         assertEquals(3, server.requestCount)
     }
 
+    @Test
+    fun `허용 상한을 초과하는 대용량 번들 응답은 다운로드를 중단하고 기존 데이터를 보존한다`() = runTest {
+        val tinyLimitManager = createManager(
+            url = server.url("/manifest.json").toString(),
+            maxBundleBytes = 32L,
+        )
+        tinyLimitManager.ensureSeedLoaded()
+        val originalId = writer.stores.first().id
+
+        val bigJson = """[{"id":"big","name":"${"가".repeat(200)}","sigungu":"여수시","address":"전남 여수시 중앙로 1"}]"""
+        val gzipBytes = gzip(bigJson.toByteArray(Charsets.UTF_8))
+        val sha256 = StoreSyncManager.sha256Hex(gzipBytes)
+        val manifestJson = """
+            {
+              "schemaVersion": 1,
+              "version": "v-oversize",
+              "dataFile": "stores.json.gz",
+              "sha256": "$sha256"
+            }
+        """.trimIndent()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(manifestJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(gzipBytes)))
+
+        val res = tinyLimitManager.syncFromRemote(force = true)
+        assertTrue(res is SyncResult.Failed)
+        assertTrue((res as SyncResult.Failed).message.contains("허용 상한"))
+        assertEquals(listOf(originalId), writer.stores.map { it.id })
+    }
+
     private var currentTimeMillis: Long = 1700000000000L
 
-    private fun createManager(url: String): StoreSyncManager = StoreSyncManager(
+    private fun createManager(
+        url: String,
+        maxBundleBytes: Long = StoreSyncManager.DEFAULT_MAX_BUNDLE_BYTES,
+    ): StoreSyncManager = StoreSyncManager(
         localWriter = writer,
         metadataStore = metaStore,
         seedProvider = object : SeedJsonProvider {
@@ -333,6 +366,7 @@ class StoreSyncManagerTest {
         manifestUrl = url,
         ioDispatcher = UnconfinedTestDispatcher(),
         clock = { currentTimeMillis },
+        maxBundleBytes = maxBundleBytes,
     )
 
     private fun gzip(bytes: ByteArray): ByteArray {

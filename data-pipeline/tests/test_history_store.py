@@ -1269,3 +1269,100 @@ def test_csv_stream_unstarted_close_snapshot_and_history_dedup_improvements(tmp_
         full_csv = (first_chunk + b"".join(rest_chunks)).decode("utf-8-sig")
         assert "실패서점" in full_csv
     assert stream._conn is None
+
+
+def test_no_change_drift_recovers_coordinates_and_failures_pruned_flag_exposed(tmp_path: Path):
+    """P0 #3(no_change 빠른 경로의 좌표/내용 드리프트 자동 복구) 및 P1 #12(failuresPruned 플래그 노출) 검증."""
+    db_path = tmp_path / "history" / "drift_pruned.db"
+    store = HistoryStore(db_path, max_history_runs=200, max_failure_runs=1)
+    t0 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+
+    # 1. r1: 좌표 미확인 상태로 초기 저장
+    s_null = _store("d1", "드리프트서점", lat=None, lng=None)
+    fail_rec = GeocodeFailureRecord(
+        store_id="d1",
+        source_seq_no=1,
+        sigungu="여수시",
+        name="드리프트서점",
+        category="EDUCATION",
+        address=s_null.address,
+        reason_code=FAIL_REASON_NO_RESULT,
+        reason_detail="결과 없음",
+        attempted_queries=("stage1_official:여수시",),
+    )
+    r1 = store.start_run(mode="initial", trigger_source="scheduler", started_at=t0)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=1,
+        added_count=1,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=0,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=0,
+            api_calls=1,
+            succeeded=0,
+            failed=1,
+            failures=(fail_rec,),
+            store_results={"d1": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT)},
+        ),
+        merged_stores=[s_null],
+        added_ids={"d1"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+
+    # 2. r2: 번들에는 좌표가 이미 반영되어 changed=False(no_change)로 들어왔지만 DB에는 lat/lng=NULL인 드리프트 상태
+    s_fixed = _store("d1", "드리프트서점", lat=34.7604, lng=127.6622)
+    r2 = store.start_run(mode="full", trigger_source="scheduler", started_at=t0 + timedelta(days=7))
+    store.complete_run(
+        r2,
+        changed=False,
+        version="v2",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=0.5,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=1,
+            api_calls=0,
+            succeeded=1,
+            failed=0,
+            store_results={"d1": GeocodeResult(34.7604, 127.6622, stage="stage1_official")},
+        ),
+        merged_stores=[s_fixed],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(days=7, seconds=1),
+    )
+
+    # geocode_status='geocoded'와 함께 실제 latitude/longitude가 NULL 없이 완전 복구되어야 함
+    import pytest
+
+    detail = store.get_store_detail("d1")
+    assert detail is not None
+    assert detail["store"]["geocodeStatus"] == "geocoded"
+    assert detail["store"]["latitude"] == pytest.approx(34.7604)
+    assert detail["store"]["longitude"] == pytest.approx(127.6622)
+
+    # 3. max_failure_runs=1 정책으로 r1의 실패 상세가 정리되면 failuresPruned=True를 노출
+    r1_info = store.get_run(r1)
+    assert r1_info is not None
+    assert r1_info["failuresPruned"] is True
+    r1_failures = store.list_geocode_failures(run_id=r1)
+    assert r1_failures["failuresPruned"] is True
+    assert r1_failures["items"] == []
+
+    r2_failures = store.list_geocode_failures(run_id=r2)
+    assert r2_failures["failuresPruned"] is False

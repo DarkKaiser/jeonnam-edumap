@@ -664,13 +664,17 @@
 
     const actionsEl = document.getElementById("selected-run-actions");
     if (run.geocodeFailedCount > 0 && run.status !== "failed") {
-      actionsEl.innerHTML = `<button type="button" class="btn btn-secondary btn-sm" id="btn-jump-run-failures">이 회차 지오코딩 실패 ${fmtNum(run.geocodeFailedCount)}건 보기 →</button>`;
-      document.getElementById("btn-jump-run-failures").addEventListener("click", () => {
-        state.failuresRunId = String(run.id);
-        state.failuresPage = 1;
-        ensureFailureRunOption(run);
-        switchTab("failures");
-      });
+      if (run.failuresPruned) {
+        actionsEl.innerHTML = `<span class="muted-count" title="최근 30회차 보존 정책에 따라 이 회차의 실패 상세 목록은 자동 정리되었습니다.">지오코딩 실패 ${fmtNum(run.geocodeFailedCount)}건 (상세 보존 기간 경과)</span>`;
+      } else {
+        actionsEl.innerHTML = `<button type="button" class="btn btn-secondary btn-sm" id="btn-jump-run-failures">이 회차 지오코딩 실패 ${fmtNum(run.geocodeFailedCount)}건 보기 →</button>`;
+        document.getElementById("btn-jump-run-failures").addEventListener("click", () => {
+          state.failuresRunId = String(run.id);
+          state.failuresPage = 1;
+          ensureFailureRunOption(run);
+          switchTab("failures");
+        });
+      }
     } else {
       actionsEl.innerHTML = "";
     }
@@ -876,9 +880,12 @@
     }
 
     // 사유별 요약 카드
+    const isPruned = Boolean(data.failuresPruned);
     const cardsEl = document.getElementById("failures-summary-cards");
     const summary = data.summaryByReason || [];
-    if (!summary.length) {
+    if (isPruned) {
+      cardsEl.innerHTML = `<span class="muted-count">보존 기간(최근 30회차) 경과로 이 회차의 실패 상세 내역은 자동 정리되었습니다.</span>`;
+    } else if (!summary.length) {
       cardsEl.innerHTML = `<span class="muted-count">지오코딩 실패 건이 없습니다.</span>`;
     } else {
       cardsEl.innerHTML = summary
@@ -905,7 +912,9 @@
     }
 
     const tbody = document.getElementById("failures-tbody");
-    if (!data.items.length) {
+    if (isPruned) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">보존 기간(최근 30회차) 경과로 이 회차의 지오코딩 실패 상세 내역이 자동 정리되었습니다. 최신 회차를 확인해 주세요.</td></tr>`;
+    } else if (!data.items.length) {
       tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">조건에 해당하는 지오코딩 실패 내역이 없습니다.</td></tr>`;
     } else {
       tbody.innerHTML = data.items

@@ -103,6 +103,7 @@ class MainMapViewModel @Inject constructor(
     private val cameraState = MutableStateFlow(CameraState())
     private val userLocation = MutableStateFlow<LatLngPoint?>(null)
     private val overlayState = MutableStateFlow(OverlayUiState())
+    private var showFeedbackOnSyncFinish: Boolean = false
 
     private val debouncedCamera = cameraState.debounce(CAMERA_DEBOUNCE_MS)
 
@@ -274,21 +275,26 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun triggerRemoteSync(force: Boolean = true) {
+        if (force) {
+            showFeedbackOnSyncFinish = true
+        }
         if (overlayState.value.isSyncing) return
+        overlayState.update { it.copy(isSyncing = true, syncStatusMessage = null) }
         viewModelScope.launch {
-            overlayState.update { it.copy(isSyncing = true, syncStatusMessage = null) }
             val result = syncManager.syncFromRemote(force = force)
+            val shouldNotify = force || showFeedbackOnSyncFinish
+            showFeedbackOnSyncFinish = false
             val message = when (result) {
                 is SyncResult.Updated ->
                     "최신 사용처 ${result.totalCount}곳 동기화 완료"
                 is SyncResult.UpToDate ->
-                    if (force) "이미 최신 데이터입니다 (${result.version})" else null
+                    if (shouldNotify) "이미 최신 데이터입니다 (${result.version})" else null
                 is SyncResult.SkippedNotConfigured ->
-                    if (force) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
+                    if (shouldNotify) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
                 is SyncResult.SeedLoaded ->
                     "초기 데이터 ${result.count}곳 로드 완료"
                 is SyncResult.Failed ->
-                    if (force) result.message else null
+                    if (shouldNotify) result.message else null
             }
             overlayState.update { it.copy(isSyncing = false, syncStatusMessage = message) }
         }

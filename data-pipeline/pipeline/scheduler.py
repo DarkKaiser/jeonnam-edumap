@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import sqlite3
 import threading
 import time
 from contextlib import nullcontext
@@ -477,6 +478,72 @@ def execute_sync(
         )
 
 
+def _complete_history_run_safely(
+    history_store: "HistoryStore",
+    run_id: int,
+    *,
+    notifier: BaseNotifier,
+    mode: str,
+    version: str,
+    max_attempts: int = 3,
+    retry_delay_seconds: float = 0.5,
+    **kwargs,
+) -> bool:
+    """이력 DB 완료 기록을 SQLite 일시 잠금 재시도와 함께 수행하고, 이미 배포된 번들을 실패로 덮어쓰지 않도록 격리한다."""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            history_store.complete_run(run_id, version=version, **kwargs)
+            return True
+        except sqlite3.OperationalError as exc:
+            if attempt < attempts:
+                delay = retry_delay_seconds * (2 ** (attempt - 1))
+                logger.warning(
+                    "이력 DB 완료 기록 일시 오류 (시도 %d/%d, run_id=%d): %s — %.1f초 후 재시도",
+                    attempt,
+                    attempts,
+                    run_id,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            logger.exception(
+                "번들 반영은 완료되었으나 이력 DB 완료 기록에 최종 실패했습니다 (run_id=%d, version=%s): %s",
+                run_id,
+                version,
+                exc,
+            )
+            try:
+                notifier.notify_error(
+                    f"[전남학생교육수당 이력 DB 기록 경고]\n"
+                    f"모드: {_mode_label(mode)}\n"
+                    f"번들 버전: {version}\n"
+                    f"오류: {type(exc).__name__}: {exc}"
+                )
+            except Exception:
+                logger.exception("이력 DB 기록 경고 알림 발송 중 추가 오류가 발생했습니다.")
+            return False
+        except Exception as exc:
+            logger.exception(
+                "번들 반영은 완료되었으나 이력 DB 완료 기록 중 예외가 발생했습니다 (run_id=%d, version=%s): %s",
+                run_id,
+                version,
+                exc,
+            )
+            try:
+                notifier.notify_error(
+                    f"[전남학생교육수당 이력 DB 기록 경고]\n"
+                    f"모드: {_mode_label(mode)}\n"
+                    f"번들 버전: {version}\n"
+                    f"오류: {type(exc).__name__}: {exc}"
+                )
+            except Exception:
+                logger.exception("이력 DB 기록 경고 알림 발송 중 추가 오류가 발생했습니다.")
+            return False
+    return False
+
+
 def _execute_sync_locked(
     *,
     fetcher: JgeFetcher,
@@ -588,15 +655,14 @@ def _execute_sync_locked(
         # 지오코딩 실행 (신규/미좌표/실패 캐시 재시도 대상)
         _report_progress("geocoding", 0, len(merged_stores), "좌표 변환(지오코딩) 중")
         geo_sig = inspect.signature(geocoder.geocode_all)
+        geo_kwargs: dict[str, object] = {}
         if "progress_callback" in geo_sig.parameters:
-            geocode_stats = geocoder.geocode_all(
-                merged_stores,
-                progress_callback=lambda done, total: _report_progress(
-                    "geocoding", done, total, "좌표 변환(지오코딩) 중"
-                ),
+            geo_kwargs["progress_callback"] = lambda done, total: _report_progress(
+                "geocoding", done, total, "좌표 변환(지오코딩) 중"
             )
-        else:
-            geocode_stats = geocoder.geocode_all(merged_stores)
+        if "prune_stale" in geo_sig.parameters:
+            geo_kwargs["prune_stale"] = max_pages is None
+        geocode_stats = geocoder.geocode_all(merged_stores, **geo_kwargs)  # type: ignore[arg-type]
 
         # 실제 지오코더 활성 상태에서 대규모 수집 전건(100건 이상)의 좌표 변환이 0건이면 잘못된 번들 배포 차단
         if (
@@ -623,10 +689,13 @@ def _execute_sync_locked(
                 existing_manifest.get("ungeocodedCount", max(0, kept_total - prev_geocoded))
             )
             if history_store is not None and run_id is not None:
-                history_store.complete_run(
+                _complete_history_run_safely(
+                    history_store,
                     run_id,
-                    changed=False,
+                    notifier=active_notifier,
+                    mode=mode,
                     version=kept_version,
+                    changed=False,
                     total_count=kept_total,
                     added_count=0,
                     updated_count=0,
@@ -697,10 +766,13 @@ def _execute_sync_locked(
             updated_count=updated_count,
         )
         if history_store is not None and run_id is not None:
-            history_store.complete_run(
+            _complete_history_run_safely(
+                history_store,
                 run_id,
-                changed=True,
+                notifier=active_notifier,
+                mode=mode,
                 version=outcome.version,
+                changed=True,
                 total_count=outcome.total_count,
                 added_count=outcome.added_count,
                 updated_count=outcome.updated_count,
@@ -862,6 +934,8 @@ class BackgroundSyncScheduler:
         self._stop_event = threading.Event()
         self._wakeup_cond = threading.Condition()
         self._reschedule_requested = False
+        self._reschedule_wait_seconds: Optional[float] = None
+        self._last_observed_completed_at: Optional[datetime] = self._get_latest_completed_at()
         self._run_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._manual_thread: Optional[threading.Thread] = None
@@ -920,13 +994,47 @@ class BackgroundSyncScheduler:
 
     def _notify_manual_sync_succeeded(self) -> None:
         """관리자 즉시 수집 성공 시 백오프 카운터를 초기화하고 정기 스케줄러 대기 타이머를 재설정한다."""
+        latest_at = self._get_latest_completed_at() or datetime.now(KST)
         with self._wakeup_cond:
             self._consecutive_failures = 0
+            self._last_observed_completed_at = latest_at
+            self._reschedule_wait_seconds = self.interval_seconds
             self._reschedule_requested = True
             self.state.set_next_sync_at(
                 datetime.now(KST) + timedelta(seconds=self.interval_seconds)
             )
             self._wakeup_cond.notify_all()
+
+    def refresh_schedule_if_external_completed(
+        self,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """외부 CLI 수집 등으로 최근 완료 시각이 갱신되었으면 스케줄러 대기 타이머와 nextSyncAt을 재동기화한다."""
+        if self.is_running_locally():
+            return False
+        latest_at = self._get_latest_completed_at()
+        if latest_at is None:
+            return False
+        current = (now or datetime.now(KST)).astimezone(KST)
+        with self._wakeup_cond:
+            if (
+                self._last_observed_completed_at is not None
+                and latest_at <= self._last_observed_completed_at
+            ):
+                return False
+            self._last_observed_completed_at = latest_at
+            self._consecutive_failures = 0
+            elapsed = (current - latest_at).total_seconds()
+            remaining = (
+                self.interval_seconds
+                if elapsed < 0
+                else max(0.0, self.interval_seconds - elapsed)
+            )
+            self._reschedule_wait_seconds = remaining
+            self._reschedule_requested = True
+            self.state.set_next_sync_at(current + timedelta(seconds=remaining))
+            self._wakeup_cond.notify_all()
+            return True
 
     def _wait_interruptible(self, timeout_seconds: float) -> str:
         """정지 시그널 또는 수동 수집 완료 재스케줄링 신호까지 대기한다. ('stopped'|'rescheduled'|'timeout')"""
@@ -1063,8 +1171,8 @@ class BackgroundSyncScheduler:
             dt = dt.replace(tzinfo=KST)
         return dt.astimezone(KST)
 
-    def _compute_initial_wait_seconds(self, now: Optional[datetime] = None) -> float:
-        """manifest.json 생성 시각과 최근 완료 회차(no_change 포함) 중 최신 시각 기준으로 남은 대기 시간(초)을 계산한다."""
+    def _get_latest_completed_at(self) -> Optional[datetime]:
+        """manifest.json 생성 시각과 최근 완료 회차(no_change 포함) 중 최신 완료 시각을 반환한다."""
         candidates: list[datetime] = []
 
         manifest = load_existing_manifest(self.public_dir)
@@ -1090,10 +1198,13 @@ class BackgroundSyncScheduler:
                 if parsed_run is not None:
                     candidates.append(parsed_run)
 
-        if not candidates:
-            return self.interval_seconds
+        return max(candidates) if candidates else None
 
-        last_completed_at = max(candidates)
+    def _compute_initial_wait_seconds(self, now: Optional[datetime] = None) -> float:
+        """manifest.json 생성 시각과 최근 완료 회차(no_change 포함) 중 최신 시각 기준으로 남은 대기 시간(초)을 계산한다."""
+        last_completed_at = self._get_latest_completed_at()
+        if last_completed_at is None:
+            return self.interval_seconds
         current = (now or datetime.now(KST)).astimezone(KST)
         elapsed = (current - last_completed_at).total_seconds()
         if elapsed < 0:
@@ -1105,6 +1216,9 @@ class BackgroundSyncScheduler:
             logger.info("초기 정상 번들(manifest.json/stores.json.gz)이 없어 최초 전체 수집을 시작합니다.")
             self.state.set_next_sync_at(None)
             result = self._dispatch_once(trigger_source="scheduler")
+            if result.status == "ok":
+                with self._wakeup_cond:
+                    self._last_observed_completed_at = self._get_latest_completed_at() or datetime.now(KST)
             wait_seconds = self._compute_next_wait_for_result(result)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(
@@ -1123,6 +1237,9 @@ class BackgroundSyncScheduler:
                 self._run_count += 1
                 self.state.set_next_sync_at(None)
                 result = self._dispatch_once(trigger_source="scheduler")
+                if result.status == "ok":
+                    with self._wakeup_cond:
+                        self._last_observed_completed_at = self._get_latest_completed_at() or datetime.now(KST)
                 wait_seconds = self._compute_next_wait_for_result(result)
                 self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
@@ -1132,6 +1249,8 @@ class BackgroundSyncScheduler:
                     wait_seconds / 3600.0,
                 )
             else:
+                with self._wakeup_cond:
+                    self._last_observed_completed_at = self._get_latest_completed_at()
                 self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
                     "다음 정기 전체 재동기화까지 남은 대기 시간: %.1f시간",
@@ -1143,18 +1262,45 @@ class BackgroundSyncScheduler:
             if wake_reason == "stopped":
                 break
             if wake_reason == "rescheduled":
-                wait_seconds = self.interval_seconds
+                with self._wakeup_cond:
+                    wait_seconds = (
+                        self._reschedule_wait_seconds
+                        if self._reschedule_wait_seconds is not None
+                        else self.interval_seconds
+                    )
+                    self._reschedule_wait_seconds = None
                 self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
                 logger.info(
-                    "수동 즉시 수집 완료로 다음 정기 전체 재동기화를 %.1f시간 후로 재설정했습니다.",
+                    "수동/외부 수집 완료로 다음 정기 전체 재동기화를 %.1f시간 후로 재설정했습니다.",
                     wait_seconds / 3600.0,
                 )
                 continue
+
+            # 대기 중 외부 CLI 수집이 완료되었으면 중복 실행 대신 남은 주기로 재설정
+            if self.refresh_schedule_if_external_completed():
+                with self._wakeup_cond:
+                    self._reschedule_requested = False
+                    rem = (
+                        self._reschedule_wait_seconds
+                        if self._reschedule_wait_seconds is not None
+                        else self.interval_seconds
+                    )
+                    self._reschedule_wait_seconds = None
+                if rem > 0.0:
+                    wait_seconds = rem
+                    logger.info(
+                        "대기 중 외부 CLI 수집 완료가 감지되어 다음 정기 전체 재동기화를 %.1f시간 후로 재설정했습니다.",
+                        wait_seconds / 3600.0,
+                    )
+                    continue
 
             self._run_count += 1
             logger.info("정기 전체 재동기화 실행 #%d", self._run_count)
             self.state.set_next_sync_at(None)
             result = self._dispatch_once(trigger_source="scheduler")
+            if result.status == "ok":
+                with self._wakeup_cond:
+                    self._last_observed_completed_at = self._get_latest_completed_at() or datetime.now(KST)
             wait_seconds = self._compute_next_wait_for_result(result)
             self.state.set_next_sync_at(datetime.now(KST) + timedelta(seconds=wait_seconds))
             logger.info(

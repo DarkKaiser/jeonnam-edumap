@@ -10,11 +10,13 @@ import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.GeoBounds
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
+import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.SortOption
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import com.darkkaiser.jeonnamedumap.ui.map.MapOverlayController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +34,8 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -213,6 +217,78 @@ class MainMapViewModelTest {
         advanceUntilIdle()
         assertEquals("가나다서점001", localVm.uiState.value.searchResults.first().name)
         assertTrue(localVm.uiState.value.searchResults.none { it.id == "near_yeosu" })
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `MapOverlayController 시그니처는 20번째와 30번째 이후 매장 변경도 누락 없이 감지한다`() {
+        val baseStores = (1..35).map { idx ->
+            Store(
+                id = "st_$idx",
+                sourceSeqNo = idx,
+                name = "매장$idx",
+                category = StoreCategory.EDUCATION,
+                rawCategory = "서점",
+                sigungu = "여수시",
+                address = "전남광주통합특별시 여수시 중앙로 $idx",
+                phone = null,
+                latitude = 34.75 + idx * 0.001,
+                longitude = 127.65 + idx * 0.001,
+            )
+        }
+        val modifiedTailStores = baseStores.dropLast(1) + baseStores.last().copy(id = "st_999")
+
+        val sigCluster1 = MapOverlayController.buildSignature(
+            MapDisplayMode.CLUSTER,
+            13,
+            emptyList(),
+            baseStores,
+            emptyList(),
+        )
+        val sigCluster2 = MapOverlayController.buildSignature(
+            MapDisplayMode.CLUSTER,
+            13,
+            emptyList(),
+            modifiedTailStores,
+            emptyList(),
+        )
+        assertNotEquals(sigCluster1, sigCluster2)
+
+        val baseGroups = baseStores.map { s ->
+            SameLocationGroup("${s.latitude},${s.longitude}", s.latitude!!, s.longitude!!, listOf(s))
+        }
+        val modifiedTailGroups = modifiedTailStores.map { s ->
+            SameLocationGroup("${s.latitude},${s.longitude}", s.latitude!!, s.longitude!!, listOf(s))
+        }
+        val sigPin1 = MapOverlayController.buildSignature(
+            MapDisplayMode.INDIVIDUAL_PIN,
+            15,
+            emptyList(),
+            baseStores,
+            baseGroups,
+        )
+        val sigPin2 = MapOverlayController.buildSignature(
+            MapDisplayMode.INDIVIDUAL_PIN,
+            15,
+            emptyList(),
+            modifiedTailStores,
+            modifiedTailGroups,
+        )
+        assertNotEquals(sigPin1, sigPin2)
+    }
+
+    @Test
+    fun `자동 동기화 진행 중 수동 새로고침 요청 시 완료 결과 피드백 메시지를 표시한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+
+        // init()의 자동 동기화(force=false)가 진행 중일 때 사용자가 수동 새로고침(force=true) 호출
+        viewModel.triggerRemoteSync(force = false)
+        viewModel.triggerRemoteSync(force = true)
+        advanceUntilIdle()
+
+        assertNotNull(viewModel.uiState.value.syncStatusMessage)
+        assertTrue(viewModel.uiState.value.syncStatusMessage!!.contains("원격 동기화 URL"))
 
         collector.cancel()
     }

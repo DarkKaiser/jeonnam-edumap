@@ -157,7 +157,7 @@ _OUTSIDE_SIDO_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^(?:부산광역시|부산시|부산)(?:\s+|$)"), "부산"),
     (re.compile(r"^(?:대구광역시|대구시|대구)(?:\s+|$)"), "대구"),
     (re.compile(r"^(?:인천광역시|인천시|인천)(?:\s+|$)"), "인천"),
-    (re.compile(r"^(?:광주광역시|광주)(?:\s+|$)"), "광주"),
+    (re.compile(r"^(?:광주광역시|광주시(?=\s+(?:동|서|남|북|광산)구)|광주)(?:\s+|$)"), "광주"),
     (re.compile(r"^(?:대전광역시|대전시|대전)(?:\s+|$)"), "대전"),
     (re.compile(r"^(?:울산광역시|울산시|울산)(?:\s+|$)"), "울산"),
     (re.compile(r"^(?:세종특별자치시|세종시|세종)(?:\s+|$)"), "세종"),
@@ -491,25 +491,44 @@ def extract_building_keyword(
     cleaned = re.sub(r"\s+", " ", (address or "").strip())
     if not cleaned:
         return None
+    outside_region = extract_outside_region(cleaned)
+    outside_area = (
+        " ".join(filter(None, outside_region)) if outside_region is not None else ""
+    )
+
     stripped = _PAREN_RE.sub(" ", cleaned)
     if stripped.startswith(OFFICIAL_METRO_PREFIX):
         stripped = stripped[len(OFFICIAL_METRO_PREFIX) :].strip()
     stripped = _apply_known_address_typos(stripped, extra_typos=extra_typos)
+
+    def _resolve_area(prefix_text: Optional[str]) -> str:
+        # 관외 광역시·도 주소('광주광역시 북구 ...' 등)는 시·군 정규식이 광역시명만 잡는 현상을 막고 시·도+시·군·구를 보존
+        if outside_area:
+            if prefix_text:
+                emd = extract_eupmyeondong(prefix_text, sigungu="전남 외", extra_typos=extra_typos)
+                if emd and not _ROAD_START_SPLIT_RE.search(" " + prefix_text):
+                    return re.sub(r"\s+", " ", f"{outside_area} {emd}".strip())
+            return outside_area
+        if prefix_text is not None:
+            area_match = _SIGUNGU_EUPMYEONDONG_RE.match(prefix_text)
+            if area_match and area_match.end() == len(prefix_text):
+                return area_match.group(1)
+            if area_match:
+                return area_match.group(1).split(" ", 1)[0]
+        else:
+            area_match = _SIGUNGU_EUPMYEONDONG_RE.match(stripped)
+            if area_match:
+                return area_match.group(1).split(" ", 1)[0]
+        if sigungu and sigungu != "전남 외":
+            return sigungu
+        return ""
 
     bldg_match = _BUILDING_NAME_RE.search(stripped)
     if bldg_match:
         bldg_name = re.sub(r"\s+", " ", bldg_match.group(1).strip())
         # 건물명 앞부분이 '시군 읍면동' 바로 뒤면 읍면동까지 포함, 도로명이 끼어 있으면 '시군'만 접두
         prefix_text = stripped[: bldg_match.start()].strip()
-        area_match = _SIGUNGU_EUPMYEONDONG_RE.match(prefix_text)
-        if area_match and area_match.end() == len(prefix_text):
-            area = area_match.group(1)
-        elif area_match:
-            area = area_match.group(1).split(" ", 1)[0]
-        elif sigungu and sigungu != "전남 외":
-            area = sigungu
-        else:
-            area = ""
+        area = _resolve_area(prefix_text)
         return re.sub(r"\s+", " ", f"{area} {bldg_name}".strip())
 
     # G-1: 본문에서 건물명을 못 찾은 경우 괄호 내부(예: '(학동, 부영3차아파트상가)')에서 보조 추출
@@ -519,13 +538,7 @@ def extract_building_keyword(
         if not inner_match:
             continue
         bldg_name = re.sub(r"\s+", " ", inner_match.group(1).strip())
-        area_match = _SIGUNGU_EUPMYEONDONG_RE.match(stripped)
-        if area_match:
-            area = area_match.group(1).split(" ", 1)[0]
-        elif sigungu and sigungu != "전남 외":
-            area = sigungu
-        else:
-            area = ""
+        area = _resolve_area(None)
         return re.sub(r"\s+", " ", f"{area} {bldg_name}".strip())
 
     return None
@@ -902,9 +915,9 @@ class KakaoGeocoderClient(BaseGeocoderClient):
 
     @staticmethod
     def _is_imprecise_address_doc(doc: dict) -> bool:
-        """H-2: 카카오 address.json 응답이 건물/지번이 아닌 행정구역 중심점(REGION)인지 판별한다."""
+        """H-2: 카카오 address.json 응답이 건물/지번이 아닌 행정구역·도로명 중심점(REGION/ROAD)인지 판별한다."""
         addr_type = str(doc.get("address_type") or "").strip().upper()
-        if addr_type == "REGION":
+        if addr_type in ("REGION", "ROAD"):
             return True
         road_addr = doc.get("road_address")
         jibun_addr = doc.get("address")
@@ -1651,6 +1664,15 @@ class StoreGeocoder:
         self.extra_address_typos: tuple[tuple[str, str], ...] = load_extra_address_typos(
             resolved_typos_path
         )
+        self._address_typos_mtime: Optional[datetime] = None
+        if self.extra_address_typos and resolved_typos_path.is_file():
+            try:
+                self._address_typos_mtime = datetime.fromtimestamp(
+                    resolved_typos_path.stat().st_mtime,
+                    tz=_KST,
+                )
+            except OSError:
+                self._address_typos_mtime = None
         if self.extra_address_typos:
             logger.info(
                 "외부 주소 오타 사전 %d건을 로드했습니다 (%s).",
@@ -1692,7 +1714,14 @@ class StoreGeocoder:
         if self.failed_cache_retry_days > 0:
             updated_at = self.cache.get_updated_at(key)
             if updated_at is not None:
-                age = datetime.now(_KST) - updated_at.astimezone(_KST)
+                updated_kst = updated_at.astimezone(_KST)
+                # 외부 오타 사전(address_typos.json)이 실패 캐시 기록 이후 갱신되었으면 쿨다운을 자동 우회해 재시도
+                if (
+                    self._address_typos_mtime is not None
+                    and self._address_typos_mtime > updated_kst
+                ):
+                    return False
+                age = datetime.now(_KST) - updated_kst
                 if age < timedelta(days=self.failed_cache_retry_days):
                     return True
         return False
@@ -1860,16 +1889,33 @@ class StoreGeocoder:
                 store.sigungu if store.sigungu != "전남 외" else outside_prefix,
                 extra_typos=self.extra_address_typos,
             )
+            if bldg_kw and expected_emd and expected_emd not in bldg_kw:
+                region_prefix = store.sigungu if store.sigungu != "전남 외" else outside_prefix
+                if region_prefix and bldg_kw.startswith(f"{region_prefix} "):
+                    bldg_only = bldg_kw[len(region_prefix) :].strip()
+                    _add_kw(
+                        "stage3_building_emd_keyword",
+                        f"{region_prefix} {expected_emd} {bldg_only}",
+                    )
             _add_kw("stage3_building_keyword", bldg_kw)
 
             for kw_stage, kw in keyword_candidates:
                 self._check_cancelled()
                 attempted_queries.append(f"{kw_stage}:{kw}")
                 api_calls += 1
+                is_building_stage = kw_stage in (
+                    "stage3_building_keyword",
+                    "stage3_building_emd_keyword",
+                )
                 strict_emd = bool(
-                    generic_name
-                    and expected_emd
-                    and kw_stage in ("stage3_emd_keyword", "stage3_emd_clean_keyword")
+                    expected_emd
+                    and (
+                        (
+                            generic_name
+                            and kw_stage in ("stage3_emd_keyword", "stage3_emd_clean_keyword")
+                        )
+                        or is_building_stage
+                    )
                 )
                 try:
                     kw_kwargs: dict[str, object] = {}
@@ -1883,7 +1929,7 @@ class StoreGeocoder:
                         kw_kwargs["preferred_eupmyeondong"] = expected_emd
                     if self._keyword_accepts_strict_emd:
                         kw_kwargs["strict_eupmyeondong"] = strict_emd
-                    if self._keyword_accepts_place_name and kw_stage != "stage3_building_keyword":
+                    if self._keyword_accepts_place_name and not is_building_stage:
                         kw_kwargs["expected_place_name"] = store.name
                     coords = self.client.geocode_keyword(kw, **kw_kwargs)  # type: ignore[arg-type]
                 except GeocoderTransientError as exc:
@@ -1989,6 +2035,7 @@ class StoreGeocoder:
         stores: list[NormalizedStore],
         *,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        prune_stale: bool = True,
     ) -> GeocodeStats:
         """전체 가맹점 목록을 지오코딩하고 100건마다 캐시를 원자적으로 저장한다."""
         cache_hits = 0
@@ -2218,7 +2265,7 @@ class StoreGeocoder:
                     progress_callback(processed_count, total_stores)
             completed_all = True
         finally:
-            if completed_all:
+            if completed_all and prune_stale:
                 active_keys = {self._cache_key(s) for s in stores}
                 self.cache.prune_stale(active_keys)
             # 중간에 인증/할당량/회로차단기 예외가 발생하더라도 지금까지 성공한 캐시는 반드시 저장

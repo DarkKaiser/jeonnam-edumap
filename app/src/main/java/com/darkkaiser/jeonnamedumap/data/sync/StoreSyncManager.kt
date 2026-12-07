@@ -15,6 +15,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import javax.inject.Inject
@@ -53,6 +54,7 @@ class StoreSyncManager(
     private val manifestUrl: String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val maxBundleBytes: Long = DEFAULT_MAX_BUNDLE_BYTES,
 ) {
     val syncMetadata: Flow<SyncMetadata>
         get() = metadataStore.metadataFlow
@@ -272,15 +274,43 @@ class StoreSyncManager(
             if (!resp.isSuccessful) {
                 return@use Result.failure(IllegalStateException("데이터 번들 다운로드 실패 (HTTP ${resp.code})"))
             }
-            val bytes = resp.body?.bytes()
+            val body = resp.body
                 ?: return@use Result.failure(IllegalStateException("데이터 번들이 비어 있습니다."))
-            Result.success(bytes)
+            val declaredLength = body.contentLength()
+            if (declaredLength > maxBundleBytes) {
+                return@use Result.failure(
+                    IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다 (${declaredLength} bytes)."),
+                )
+            }
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var totalRead = 0L
+            var exceededLimit = false
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    totalRead += read
+                    if (totalRead > maxBundleBytes) {
+                        exceededLimit = true
+                        break
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            if (exceededLimit) {
+                return@use Result.failure(
+                    IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다."),
+                )
+            }
+            Result.success(out.toByteArray())
         }
     }
 
     companion object {
         const val SEED_VERSION = "seed-v1"
         const val SUPPORTED_SCHEMA_VERSION = 1
+        const val DEFAULT_MAX_BUNDLE_BYTES = 20L * 1024L * 1024L
         private const val HTTP_NOT_MODIFIED = 304
 
         fun sha256Hex(bytes: ByteArray): String {

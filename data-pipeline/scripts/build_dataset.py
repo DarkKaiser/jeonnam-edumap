@@ -221,14 +221,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_pages <= 0:
             raise SystemExit("--max-pages 값은 1 이상의 정수여야 합니다.")
         default_public_dir = (data_dir / "public").resolve()
-        if (
-            args.output_dir.resolve() == default_public_dir
-            and not args.allow_partial_overwrite
-        ):
-            raise SystemExit(
-                f"--max-pages 부분 수집으로 기본 운영 출력 디렉토리({args.output_dir})를 덮어쓸 수 없습니다. "
-                "별도의 --output-dir을 지정하거나 --allow-partial-overwrite 플래그를 사용하세요."
-            )
+        default_history_db = (data_dir / "history" / "edumap_history.db").resolve()
+        default_cache_db = (data_dir / "cache" / DEFAULT_GEOCODE_CACHE_DB_NAME).resolve()
+        resolved_history_db = (
+            args.history_db or (args.output_dir.parent / "history" / "edumap_history.db")
+        ).resolve()
+        if not args.allow_partial_overwrite:
+            if args.output_dir.resolve() == default_public_dir:
+                raise SystemExit(
+                    f"--max-pages 부분 수집으로 기본 운영 출력 디렉토리({args.output_dir})를 덮어쓸 수 없습니다. "
+                    "별도의 --output-dir을 지정하거나 --allow-partial-overwrite 플래그를 사용하세요."
+                )
+            if resolved_history_db == default_history_db:
+                raise SystemExit(
+                    f"--max-pages 부분 수집으로 기본 운영 이력 DB({resolved_history_db})를 갱신할 수 없습니다 "
+                    "(운영 마스터 대량 삭제 방지). 별도의 --history-db를 지정하거나 --allow-partial-overwrite 플래그를 사용하세요."
+                )
+            if args.cache.resolve() == default_cache_db:
+                raise SystemExit(
+                    f"--max-pages 부분 수집으로 기본 운영 지오코딩 캐시({args.cache})를 사용할 수 없습니다. "
+                    "별도의 --cache 경로를 지정하거나 --allow-partial-overwrite 플래그를 사용하세요."
+                )
     logged_in_execute_sync = False
     notifier = None
     geocoder_client: BaseGeocoderClient | None = None

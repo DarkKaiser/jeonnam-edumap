@@ -661,3 +661,81 @@ def test_csv_stream_error_after_headers_does_not_inject_500_json(tmp_path: Path)
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_admin_server_rejects_chunked_login_and_supports_http10_csv_export(tmp_path: Path):
+    """P2 #4: POST Transfer-Encoding: chunked 로그인 거절(411) 및 HTTP/1.0 CSV 비청크 스트리밍을 검증한다."""
+    import socket
+    from pipeline.admin_auth import SESSION_COOKIE_NAME
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="secret-password", cookie_secure=False)
+    )
+    session = auth.sessions.create_session("admin")
+
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. Transfer-Encoding: chunked 로그인 요청은 411 Length Required로 차단
+        sock1 = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        try:
+            req1 = (
+                f"POST /api/auth/login HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Transfer-Encoding: chunked\r\n"
+                f"Connection: close\r\n\r\n"
+                f"2\r\n{{}}\r\n0\r\n\r\n"
+            ).encode("ascii")
+            sock1.sendall(req1)
+            resp1 = b""
+            while True:
+                part = sock1.recv(4096)
+                if not part:
+                    break
+                resp1 += part
+        finally:
+            sock1.close()
+        assert b"411 Length Required" in resp1
+        assert b"length_required" in resp1
+
+        # 2. HTTP/1.0 CSV 내보내기 요청은 Transfer-Encoding: chunked 없이 원본 CSV 스트리밍 반환
+        sock2 = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        try:
+            req2 = (
+                f"GET /api/geocode-failures/export.csv HTTP/1.0\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Cookie: {SESSION_COOKIE_NAME}={session.token}\r\n\r\n"
+            ).encode("ascii")
+            sock2.sendall(req2)
+            resp2 = b""
+            while True:
+                part = sock2.recv(4096)
+                if not part:
+                    break
+                resp2 += part
+        finally:
+            sock2.close()
+        header_part, _, body_part = resp2.partition(b"\r\n\r\n")
+        assert b"200 OK" in header_part
+        assert b"Transfer-Encoding: chunked" not in header_part
+        assert body_part.startswith(b"\xef\xbb\xbf")
+        assert b"runId,storeId" in body_part
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

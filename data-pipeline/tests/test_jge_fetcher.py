@@ -507,3 +507,95 @@ def test_fetch_full_with_categories_applies_delay_between_categories(monkeypatch
     fetcher.fetch_full_with_categories(max_pages_per_category=1)
     # 3개 카테고리 진입 전마다 각 1회씩 총 3회 대기
     assert slept == [0.25, 0.25, 0.25]
+
+
+def test_middle_page_empty_response_retries_and_raises_jge_fetch_error():
+    """알려진 중간 페이지(curr_page < total_pages)에서 빈 응답이 반복되면 조용히 종료하지 않고 JgeFetchError로 차단한다."""
+    from pipeline.jge_fetcher import JgeFetchError
+
+    page1_html = """
+    <html><body>
+      <div class="board_info">총 150건 (1 / 3 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>여수</td><td>여수서점1</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    empty_html = """
+    <html><body>
+      <div class="board_info">총 150건 (2 / 3 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody><tr><td colspan="5">검색된 내용이 없습니다.</td></tr></tbody>
+      </table>
+    </body></html>
+    """
+    page2_ok_html = """
+    <html><body>
+      <div class="board_info">총 150건 (2 / 3 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>2</td><td>목포</td><td>목포서점2</td><td>서점</td><td>목포시 중앙로 2</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    last_page_empty_html = """
+    <html><body>
+      <div class="board_info">총 150건 (3 / 3 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody><tr><td colspan="5">검색된 내용이 없습니다.</td></tr></tbody>
+      </table>
+    </body></html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    # 1. 중간 페이지(2/3)가 계속 빈 응답을 반환하면 재시도 후 JgeFetchError 발생
+    class AlwaysEmptyMidSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.p2_calls = 0
+
+        def post(self, url, data=None, timeout=None):
+            if data["currPage"] == "1":
+                return FakeResp(page1_html)
+            self.p2_calls += 1
+            return FakeResp(empty_html)
+
+    sess_fail = AlwaysEmptyMidSession()
+    fetcher_fail = JgeFetcher(list_co=50, delay_seconds=0.0, max_retries=2, session=sess_fail)  # type: ignore[arg-type]
+    with pytest.raises(JgeFetchError, match="중간 페이지"):
+        fetcher_fail.fetch_all_pages()
+    assert sess_fail.p2_calls == 2
+
+    # 2. 중간 페이지(2/3) 1회 빈 응답 후 재시도에서 복구되고, 마지막 페이지(3/3) 빈 응답은 정상 종료 허용
+    class FlakyMidSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.p2_calls = 0
+
+        def post(self, url, data=None, timeout=None):
+            if data["currPage"] == "1":
+                return FakeResp(page1_html)
+            if data["currPage"] == "2":
+                self.p2_calls += 1
+                return FakeResp(empty_html if self.p2_calls == 1 else page2_ok_html)
+            return FakeResp(last_page_empty_html)
+
+    sess_ok = FlakyMidSession()
+    fetcher_ok = JgeFetcher(list_co=50, delay_seconds=0.0, max_retries=2, session=sess_ok)  # type: ignore[arg-type]
+    records = fetcher_ok.fetch_all_pages()
+    assert sess_ok.p2_calls == 2
+    assert [r.name for r in records] == ["여수서점1", "목포서점2"]

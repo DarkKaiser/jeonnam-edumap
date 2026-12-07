@@ -183,3 +183,14 @@ def test_rate_limiter_preserves_locked_ip_on_eviction_and_invalid_hash_skips_loc
         assert res.ok is False
         assert res.locked is False
         assert "ADMIN_PASSWORD_HASH" in res.error_message
+
+
+def test_session_and_rate_limiter_default_to_monotonic_clock():
+    """NTP 벽시계 점프 영향을 차단하기 위해 기본 시계로 time.monotonic을 사용한다."""
+    import time
+    from pipeline.admin_auth import LoginRateLimiter
+
+    sm = SessionManager()
+    rl = LoginRateLimiter()
+    assert sm._now is time.monotonic
+    assert rl._now is time.monotonic

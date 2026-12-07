@@ -1050,3 +1050,127 @@ def test_execute_sync_blocks_incomplete_initial_fetch_against_source_total_count
     # max_pages 명시 테스트 수집에서는 부분 수집 허용
     outcome = execute_sync(TruncatedInitialFetcher(), geocoder, public_dir, max_pages=1)
     assert outcome.total_count == 50
+
+
+def test_cli_partial_guards_history_and_cache_complete_run_retry_and_external_schedule_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P0 #2(부분 수집 운영 DB/캐시 차단·prune_stale=False), P1 #13(complete_run 재시도/격리),
+    P2 #5(외부 CLI 완료 시 스케줄러 타이머 재동기화) 검증."""
+    import sqlite3
+    from scripts.build_dataset import main as cli_main
+
+    # 1. --max-pages 시 --output-dir을 /data/test_public으로 주더라도 운영 history.db/cache 접근을 차단
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_ENABLED", "false")
+    with pytest.raises(SystemExit, match="운영 이력 DB"):
+        cli_main(
+            [
+                "--max-pages",
+                "1",
+                "--output-dir",
+                str(tmp_path / "test_public"),
+                "--cache",
+                str(tmp_path / "test_cache" / "c.db"),
+                "--geocoder",
+                "none",
+            ]
+        )
+    with pytest.raises(SystemExit, match="운영 지오코딩 캐시"):
+        cli_main(
+            [
+                "--max-pages",
+                "1",
+                "--output-dir",
+                str(tmp_path / "isolated" / "public"),
+                "--geocoder",
+                "none",
+            ]
+        )
+
+    # 2. build_atomic_bundle 성공 후 history_store.complete_run() 일시 잠금 재시도 및 최종 실패 격리
+    public_dir = tmp_path / "split_public"
+    history = HistoryStore(tmp_path / "split_history" / "edumap_history.db")
+    notifier = SpyNotifier()
+    orig_complete = history.complete_run
+    attempts = {"count": 0}
+
+    def flaky_complete(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return orig_complete(*args, **kwargs)
+
+    monkeypatch.setattr(history, "complete_run", flaky_complete)
+    monkeypatch.setattr("pipeline.scheduler.time.sleep", lambda _s: None)
+
+    batch = [RawStoreRecord(1, "여수", "재시도서점", "서점", "여수시 중앙로 1", "교육활동")]
+    geocoder = StoreGeocoder(
+        client=FakeGeoClient(),
+        cache=GeocodeCache(tmp_path / "split_cache" / "c.db"),
+        request_delay_seconds=0.0,
+    )
+    out = execute_sync(
+        FakeFetcher([batch]),
+        geocoder,
+        public_dir,
+        notifier=notifier,
+        history_store=history,
+    )
+    assert out.changed is True
+    assert attempts["count"] == 2
+    assert history.list_runs()["items"][0]["status"] == "success"
+    assert notifier.error_messages == []
+
+    # 최종 실패하더라도 이미 교체된 번들과 SyncRunOutcome은 정상 반환되고 별도 경고 알림만 발송
+    def always_fail_complete(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked permanently")
+
+    monkeypatch.setattr(history, "complete_run", always_fail_complete)
+    batch2 = [
+        RawStoreRecord(1, "여수", "재시도서점", "서점", "여수시 중앙로 1", "교육활동"),
+        RawStoreRecord(2, "순천", "신규서점", "서점", "순천시 중앙로 2", "교육활동"),
+    ]
+    out2 = execute_sync(
+        FakeFetcher([batch2]),
+        geocoder,
+        public_dir,
+        notifier=notifier,
+        history_store=history,
+    )
+    assert out2.total_count == 2
+    assert len(load_existing_stores(public_dir)) == 2
+    assert any("이력 DB 기록 경고" in msg for msg in notifier.error_messages)
+
+    # 3. 외부 CLI 수집 완료 시 BackgroundSyncScheduler.refresh_schedule_if_external_completed()가 nextSyncAt 재설정
+    ext_public = tmp_path / "ext_public"
+    ext_state = SyncState(ext_public)
+    sched = BackgroundSyncScheduler(
+        sync_fn=lambda: out2,
+        state=ext_state,
+        public_dir=ext_public,
+        interval_hours=168.0,
+    )
+    now_dt = datetime(2026, 12, 7, 12, 0, 0, tzinfo=KST)
+    build_atomic_bundle(
+        stores=[
+            NormalizedStore(
+                id="ext_sync",
+                source_seq_no=1,
+                name="외부수집서점",
+                category="EDUCATION",
+                raw_category="서점",
+                sigungu="여수시",
+                address="전남광주통합특별시 여수시 중앙로 1",
+                latitude=34.7604,
+                longitude=127.6622,
+            )
+        ],
+        output_dir=ext_public,
+        now=now_dt,
+    )
+    assert sched.refresh_schedule_if_external_completed(now=now_dt + timedelta(hours=1)) is True
+    next_sync_str = ext_state.admin_snapshot()["nextSyncAt"]
+    assert next_sync_str == (now_dt + timedelta(hours=168)).isoformat(timespec="seconds")
+    # 동일 완료 시각 재호출 시 중복 재스케줄링 없음
+    assert sched.refresh_schedule_if_external_completed(now=now_dt + timedelta(hours=2)) is False
