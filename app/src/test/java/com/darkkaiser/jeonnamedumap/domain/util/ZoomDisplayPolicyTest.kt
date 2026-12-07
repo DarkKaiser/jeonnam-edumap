@@ -12,19 +12,23 @@ class ZoomDisplayPolicyTest {
 
     @Test
     fun `줌 레벨에 따라 3단계 표시 모드가 정확히 전환된다`() {
-        assertEquals(MapDisplayMode.SIGUNGU_BADGE, ZoomDisplayPolicy.resolveDisplayMode(9.5, 50))
-        assertEquals(MapDisplayMode.SIGUNGU_BADGE, ZoomDisplayPolicy.resolveDisplayMode(10.99, 50))
-        assertEquals(MapDisplayMode.CLUSTER, ZoomDisplayPolicy.resolveDisplayMode(11.0, 50))
-        assertEquals(MapDisplayMode.CLUSTER, ZoomDisplayPolicy.resolveDisplayMode(14.49, 50))
-        assertEquals(MapDisplayMode.INDIVIDUAL_PIN, ZoomDisplayPolicy.resolveDisplayMode(14.5, 50))
-        assertEquals(MapDisplayMode.INDIVIDUAL_PIN, ZoomDisplayPolicy.resolveDisplayMode(16.0, 120))
+        assertEquals(MapDisplayMode.SIGUNGU_BADGE, ZoomDisplayPolicy.resolveDisplayMode(9.5, 20))
+        assertEquals(MapDisplayMode.SIGUNGU_BADGE, ZoomDisplayPolicy.resolveDisplayMode(10.99, 20))
+        assertEquals(MapDisplayMode.CLUSTER, ZoomDisplayPolicy.resolveDisplayMode(11.0, 20))
+        assertEquals(MapDisplayMode.CLUSTER, ZoomDisplayPolicy.resolveDisplayMode(15.5, 20))
+        assertEquals(MapDisplayMode.CLUSTER, ZoomDisplayPolicy.resolveDisplayMode(16.49, 20))
+        assertEquals(MapDisplayMode.INDIVIDUAL_PIN, ZoomDisplayPolicy.resolveDisplayMode(16.5, 20))
+        assertEquals(
+            MapDisplayMode.INDIVIDUAL_PIN,
+            ZoomDisplayPolicy.resolveDisplayMode(17.0, ZoomDisplayPolicy.INDIVIDUAL_PIN_OVERCROWD_LIMIT),
+        )
     }
 
     @Test
     fun `개별 핀 줌에서도 그룹 수가 임계치 초과 시 클러스터 모드로 안전 폴백한다`() {
         assertEquals(
             MapDisplayMode.CLUSTER,
-            ZoomDisplayPolicy.resolveDisplayMode(15.5, ZoomDisplayPolicy.INDIVIDUAL_PIN_OVERCROWD_LIMIT + 1),
+            ZoomDisplayPolicy.resolveDisplayMode(17.0, ZoomDisplayPolicy.INDIVIDUAL_PIN_OVERCROWD_LIMIT + 1),
         )
     }
 

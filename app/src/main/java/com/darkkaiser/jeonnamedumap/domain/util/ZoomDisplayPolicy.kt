@@ -7,14 +7,15 @@ import java.util.Locale
 
 object ZoomDisplayPolicy {
     const val SIGUNGU_MAX_ZOOM = 11.0
-    const val CLUSTER_MAX_ZOOM = 14.5
-    const val INDIVIDUAL_PIN_OVERCROWD_LIMIT = 120
+    const val CLUSTER_MAX_ZOOM = 16.5
+    const val INDIVIDUAL_PIN_OVERCROWD_LIMIT = 35
 
     /**
      * 줌 레벨과 화면 내 좌표 그룹 수에 따라 3단계 표시 모드를 결정한다.
      * - zoom < 11.0: 광역 시·군 개수 배지
-     * - 11.0 <= zoom < 14.5: 거리 기반 클러스터
-     * - zoom >= 14.5: 개별/건물 묶음 핀 (단, 그룹 수가 임계치 초과 시 클러스터로 안전 폴백)
+     * - 11.0 <= zoom < 16.5: 영역별 개수 원(클러스터) 표시 (사용처 이름 겹침 방지)
+     * - zoom >= 16.5: 충분히 확대된 상태에서 개별/건물 묶음 핀 + 이름 표시
+     *   (단, 그룹 수가 임계치 초과 시 클러스터 원으로 안전 폴백)
      */
     fun resolveDisplayMode(
         zoom: Double,

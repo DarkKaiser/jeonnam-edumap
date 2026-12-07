@@ -74,6 +74,7 @@ import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.ui.detail.BuildingStoresSheet
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
 import com.darkkaiser.jeonnamedumap.ui.detail.StoreDetailSheet
+import com.darkkaiser.jeonnamedumap.ui.detail.icon
 import com.darkkaiser.jeonnamedumap.ui.guide.AllowanceGuideSheet
 import com.darkkaiser.jeonnamedumap.ui.map.KakaoMapContainer
 import com.darkkaiser.jeonnamedumap.ui.menu.AppInfoSheet
@@ -111,9 +112,9 @@ fun MainScreen(
         viewModel.setSearchActive(false)
     }
 
-    LaunchedEffect(uiState.syncStatusMessage) {
+    LaunchedEffect(uiState.syncFeedbackEventId) {
         val msg = uiState.syncStatusMessage ?: return@LaunchedEffect
-        if (!uiState.showGuideSheet) {
+        if (uiState.syncFeedbackEventId > 0L && !uiState.showGuideSheet) {
             snackbarHostState.showSnackbar(msg)
             viewModel.clearSyncStatusMessage()
         }
@@ -139,7 +140,7 @@ fun MainScreen(
                     coroutineScope.launch { drawerState.close() }
                     viewModel.setShowAppInfoSheet(true)
                 },
-                onRequestSync = { viewModel.triggerRemoteSync(force = true) },
+                onRequestSync = { viewModel.triggerRemoteSync(force = false, notifyUser = true) },
             )
         },
     ) {
@@ -321,8 +322,11 @@ fun MainScreen(
                     datasetStats = uiState.datasetStats,
                     syncMetadata = uiState.syncMetadata,
                     isSyncing = uiState.isSyncing,
+                    syncProgress = uiState.syncProgress,
                     syncStatusMessage = uiState.syncStatusMessage,
-                    onRequestSync = { viewModel.triggerRemoteSync(force = true) },
+                    isSyncStatusError = uiState.isSyncStatusError,
+                    syncFeedbackEventId = uiState.syncFeedbackEventId,
+                    onRequestSync = { viewModel.triggerRemoteSync(force = false, notifyUser = true) },
                     onDismiss = { viewModel.setShowGuideSheet(false) },
                 )
             }
@@ -464,6 +468,7 @@ private fun FilterChipBar(
                 selected = selectedCategory == category,
                 onClick = { onCategoryClick(category) },
                 label = category.shortLabel,
+                leadingIcon = category.icon,
             )
         }
     }
@@ -542,21 +547,36 @@ private fun StoreListBottomSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+            ) {
                 Text(
                     text = "지도 내 사용처 ${stores.size}곳",
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "$displayModeLabel · 지도를 이동·축소하면 자동 갱신됩니다",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = onToggleSort) {
+            TextButton(
+                onClick = onToggleSort,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
                 Icon(Icons.Outlined.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(sortOptionLabel)
+                Text(
+                    text = sortOptionLabel,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         HorizontalDivider()
@@ -716,7 +736,7 @@ private fun CategoryPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("공식 12개 업종 선택", style = MaterialTheme.typography.titleMedium)
+                Text("업종 선택 (12종)", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = { onSelect(null) }) { Text("전체") }
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -730,6 +750,13 @@ private fun CategoryPickerSheet(
                     FilterChip(
                         selected = selectedCategory == category,
                         onClick = { onSelect(category) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = category.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
                         label = {
                             Text(
                                 text = category.displayName,

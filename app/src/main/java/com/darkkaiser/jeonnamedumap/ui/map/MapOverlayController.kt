@@ -55,7 +55,7 @@ class MapOverlayController(
                     true
                 }
                 is ClusterItem.Cluster -> {
-                    val nextZoom = (map.zoomLevel + 2).coerceAtMost(16)
+                    val nextZoom = (map.zoomLevel + 2).coerceAtMost(18)
                     map.moveCamera(
                         CameraUpdateFactory.newCenterPosition(
                             LatLng.from(tag.latitude, tag.longitude),
@@ -171,12 +171,12 @@ class MapOverlayController(
                     val store = item.store
                     val lat = store.latitude ?: continue
                     val lng = store.longitude ?: continue
-                    val styles = getOrCreateCategoryPinStyle(kakaoMap, store.category) ?: continue
+                    // 충분히 확대되기 전(클러스터 모드)에는 사용처 이름 겹침을 막기 위해 원 안에 개수(1)만 표시한다.
+                    val styles = getOrCreateClusterStyle(kakaoMap, 1) ?: continue
                     val options = LabelOptions.from(LatLng.from(lat, lng))
                         .setStyles(styles)
-                        .setTexts(LabelTextBuilder().setTexts(store.name))
                         .setTag(store)
-                        .setRank(10)
+                        .setRank(12)
                     layer.addLabel(options)
                 }
             }
@@ -274,12 +274,14 @@ class MapOverlayController(
         val diameterDp = when {
             size >= 100 -> 48f
             size >= 20 -> 42f
-            else -> 36f
+            size >= 2 -> 36f
+            else -> 30f
         }
         val bgColor = when {
             size >= 100 -> Color.parseColor("#1E3A8A")
             size >= 20 -> Color.parseColor("#1D4ED8")
-            else -> Color.parseColor("#0D9488")
+            size >= 2 -> Color.parseColor("#0D9488")
+            else -> Color.parseColor("#059669")
         }
         val px = (diameterDp * density).toInt()
         val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)

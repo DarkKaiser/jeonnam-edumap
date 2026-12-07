@@ -30,8 +30,8 @@ object StoreClusterer {
         val geocoded = stores.filter { it.latitude != null && it.longitude != null }
         if (geocoded.isEmpty()) return emptyList()
 
-        // 줌 레벨별 동적 셀 크기 (zoom=11: ~0.064도, zoom=13: ~0.016도, zoom=15: ~0.004도)
-        val cellSize = 0.004 * 2.0.pow((15.0 - zoom).coerceIn(0.0, 7.0))
+        // 줌 레벨별 동적 셀 크기 (zoom=12: ~0.04도, zoom=14: ~0.01도, zoom=16: ~0.0025도, zoom=17: ~0.00125도)
+        val cellSize = 0.0025 * 2.0.pow((16.0 - zoom).coerceIn(-1.0, 7.0))
         val buckets = LinkedHashMap<String, MutableList<Store>>()
 
         for (store in geocoded) {

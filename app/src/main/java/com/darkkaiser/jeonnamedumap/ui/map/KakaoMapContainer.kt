@@ -81,6 +81,7 @@ fun KakaoMapContainer(
     val currentOnSigunguClick by rememberUpdatedState(onSigunguBadgeClick)
     val currentOnStoreClick by rememberUpdatedState(onStorePinClick)
     val currentOnBuildingClick by rememberUpdatedState(onBuildingGroupClick)
+    val currentUserLocation by rememberUpdatedState(userLocation)
 
     var kakaoMapRef by remember { mutableStateOf<KakaoMap?>(null) }
     var currentZoom by remember { mutableDoubleStateOf(JeonnamSigungu.DEFAULT_ZOOM) }
@@ -162,14 +163,23 @@ fun KakaoMapContainer(
                         },
                         object : KakaoMapReadyCallback() {
                             override fun getPosition(): LatLng {
-                                return LatLng.from(
-                                    JeonnamSigungu.DEFAULT_LAT,
-                                    JeonnamSigungu.DEFAULT_LNG,
-                                )
+                                val loc = currentUserLocation
+                                return if (loc != null) {
+                                    LatLng.from(loc.latitude, loc.longitude)
+                                } else {
+                                    LatLng.from(
+                                        JeonnamSigungu.DEFAULT_LAT,
+                                        JeonnamSigungu.DEFAULT_LNG,
+                                    )
+                                }
                             }
 
                             override fun getZoomLevel(): Int {
-                                return JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                return if (currentUserLocation != null) {
+                                    15
+                                } else {
+                                    JeonnamSigungu.DEFAULT_ZOOM.toInt()
+                                }
                             }
 
                             override fun onMapReady(kakaoMap: KakaoMap) {

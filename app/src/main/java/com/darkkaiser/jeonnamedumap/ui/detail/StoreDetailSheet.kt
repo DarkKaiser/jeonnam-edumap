@@ -1,7 +1,10 @@
 package com.darkkaiser.jeonnamedumap.ui.detail
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -452,16 +455,30 @@ fun BuildingStoresSheet(
 
 @Composable
 fun CategoryBadge(category: StoreCategory, modifier: Modifier = Modifier) {
+    val isDark = isSystemInDarkTheme()
+    val tintColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
+    val bgAlpha = if (isDark) 0.22f else 0.14f
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(category.colorArgb).copy(alpha = 0.14f))
+            .clip(shape)
+            .background(tintColor.copy(alpha = bgAlpha))
+            .then(
+                if (isDark) {
+                    Modifier.border(
+                        border = BorderStroke(0.75.dp, tintColor.copy(alpha = 0.45f)),
+                        shape = shape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         Text(
             text = category.displayName,
             style = MaterialTheme.typography.labelSmall,
-            color = Color(category.colorArgb),
+            color = tintColor,
             fontWeight = FontWeight.SemiBold,
         )
     }

@@ -176,7 +176,7 @@ fun SplashScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "전남광주통합특별시교육청 공식 사용처 안내 · v${BuildConfig.VERSION_NAME}",
+                text = "전남 꿈 실현 공생카드 사용처 안내 · v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,

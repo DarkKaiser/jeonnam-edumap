@@ -96,8 +96,8 @@ class MainMapViewModelTest {
     fun `카메라 축소 시 debounce 후 시군 배지 모드로 전환되고 동일 좌표 묶음이 정상 생성된다`() = runTest {
         val collector = backgroundScope.launch { viewModel.uiState.collect() }
 
-        // 1. 확대 상태(15.5) -> 동일 건물 2곳 묶음 검증
-        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 15.5)
+        // 1. 충분히 확대된 상태(17.0) -> 동일 건물 2곳 묶음 검증
+        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 17.0)
         advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
         advanceUntilIdle()
 
@@ -111,7 +111,13 @@ class MainMapViewModelTest {
         advanceUntilIdle()
         assertEquals(2, viewModel.uiState.value.selectedBuildingStores.size)
 
-        // 2. 축소 상태(9.5) -> 시·군 배지 모드 자동 전환
+        // 2. 중간 확대 상태(15.5) -> 이름 겹침 방지를 위해 클러스터 원 모드 유지
+        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 15.5)
+        advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
+        advanceUntilIdle()
+        assertEquals(MapDisplayMode.CLUSTER, viewModel.uiState.value.displayMode)
+
+        // 3. 축소 상태(9.5) -> 시·군 배지 모드 자동 전환
         viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 9.5)
         advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
         advanceUntilIdle()
@@ -332,6 +338,51 @@ class MainMapViewModelTest {
         viewModel.setShowAppInfoSheet(false)
         advanceUntilIdle()
         assertFalse(viewModel.uiState.value.showAppInfoSheet)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `최초 위치 수신 시 내 위치 기준으로 지도가 자동 이동하고 이후 갱신에서는 중복 이동하지 않는다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_FINISH_DELAY_MS + 100)
+        advanceUntilIdle()
+
+        // 최초 위치 수신 -> 자동 카메라 이동 예약
+        viewModel.onUserLocationUpdated(34.7604, 127.6622)
+        advanceUntilIdle()
+        val firstCmd = viewModel.uiState.value.pendingCameraCommand
+        assertNotNull(firstCmd)
+        assertEquals(34.7604, firstCmd!!.latitude, 0.0001)
+        assertEquals(127.6622, firstCmd.longitude, 0.0001)
+        assertEquals(MainMapViewModel.INITIAL_USER_LOCATION_ZOOM, firstCmd.zoom, 0.001)
+
+        // 카메라 명령 소비 후 두 번째 위치 수신 시에는 강제 이동하지 않음
+        viewModel.consumeCameraCommand(firstCmd.id)
+        viewModel.onUserLocationUpdated(34.9506, 127.4872)
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.pendingCameraCommand)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `수동 동기화 재요청 시마다 새 피드백 이벤트 ID와 상태 메시지가 발행된다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_FINISH_DELAY_MS + 100)
+        advanceUntilIdle()
+
+        viewModel.triggerRemoteSync(force = false, notifyUser = true)
+        advanceUntilIdle()
+        val firstEventId = viewModel.uiState.value.syncFeedbackEventId
+        assertTrue(firstEventId > 0L)
+        assertNotNull(viewModel.uiState.value.syncStatusMessage)
+
+        viewModel.triggerRemoteSync(force = false, notifyUser = true)
+        advanceUntilIdle()
+        val secondEventId = viewModel.uiState.value.syncFeedbackEventId
+        assertTrue(secondEventId > firstEventId)
+        assertNotNull(viewModel.uiState.value.syncStatusMessage)
 
         collector.cancel()
     }

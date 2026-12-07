@@ -71,6 +71,8 @@ data class OverlayUiState(
     val showAppInfoSheet: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
+    val isSyncStatusError: Boolean = false,
+    val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
 )
 
@@ -98,6 +100,8 @@ data class MainUiState(
     val showAppInfoSheet: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
+    val isSyncStatusError: Boolean = false,
+    val syncFeedbackEventId: Long = 0L,
     val pendingCameraCommand: CameraMoveCommand? = null,
 ) {
     val totalCountInBounds: Int
@@ -117,6 +121,7 @@ class MainMapViewModel @Inject constructor(
     private val userLocation = MutableStateFlow<LatLngPoint?>(null)
     private val overlayState = MutableStateFlow(OverlayUiState())
     private var showFeedbackOnSyncFinish: Boolean = false
+    private var hasAutoCenteredOnUserLocation: Boolean = false
 
     private val debouncedCamera = cameraState.debounce(CAMERA_DEBOUNCE_MS)
 
@@ -273,6 +278,8 @@ class MainMapViewModel @Inject constructor(
             showAppInfoSheet = overlay.showAppInfoSheet,
             isSyncing = overlay.isSyncing,
             syncStatusMessage = overlay.syncStatusMessage,
+            isSyncStatusError = overlay.isSyncStatusError,
+            syncFeedbackEventId = overlay.syncFeedbackEventId,
             pendingCameraCommand = overlay.pendingCameraCommand,
         )
     }.stateIn(
@@ -343,6 +350,8 @@ class MainMapViewModel @Inject constructor(
                     isSyncing = false,
                     syncProgress = finalProgress,
                     syncStatusMessage = message,
+                    isSyncStatusError = result is SyncResult.Failed,
+                    syncFeedbackEventId = if (message != null) System.nanoTime() else it.syncFeedbackEventId,
                 )
             }
 
@@ -351,8 +360,11 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
-    fun triggerRemoteSync(force: Boolean = true) {
-        if (force) {
+    fun triggerRemoteSync(
+        force: Boolean = true,
+        notifyUser: Boolean = force,
+    ) {
+        if (notifyUser) {
             showFeedbackOnSyncFinish = true
         }
         if (overlayState.value.isSyncing) return
@@ -360,6 +372,7 @@ class MainMapViewModel @Inject constructor(
             it.copy(
                 isSyncing = true,
                 syncStatusMessage = null,
+                isSyncStatusError = false,
                 syncProgress = SyncProgress(
                     stage = SyncStage.CHECKING_MANIFEST,
                     progress = 0.1f,
@@ -371,19 +384,31 @@ class MainMapViewModel @Inject constructor(
             val result = syncManager.syncFromRemote(force = force) { progress ->
                 overlayState.update { it.copy(syncProgress = progress) }
             }
-            val shouldNotify = force || showFeedbackOnSyncFinish
+            val shouldNotify = notifyUser || showFeedbackOnSyncFinish
             showFeedbackOnSyncFinish = false
             val message = resolveSyncMessage(result, shouldNotify)
-            overlayState.update { it.copy(isSyncing = false, syncStatusMessage = message) }
+            overlayState.update {
+                it.copy(
+                    isSyncing = false,
+                    syncStatusMessage = message,
+                    isSyncStatusError = result is SyncResult.Failed,
+                    syncFeedbackEventId = if (message != null) System.nanoTime() else it.syncFeedbackEventId,
+                )
+            }
         }
     }
 
     private fun resolveSyncMessage(result: SyncResult, shouldNotify: Boolean): String? {
         return when (result) {
             is SyncResult.Updated ->
-                "최신 사용처 ${result.totalCount}곳 동기화 완료"
+                "최신 사용처 ${result.totalCount}곳 동기화가 완료되었습니다."
             is SyncResult.UpToDate ->
-                if (shouldNotify) "이미 최신 데이터입니다 (${result.version})" else null
+                if (shouldNotify) {
+                    val versionPart = result.version.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    "이미 최신 데이터입니다$versionPart"
+                } else {
+                    null
+                }
             is SyncResult.SkippedNotConfigured ->
                 if (shouldNotify) "원격 동기화 URL이 설정되지 않아 내장 시드 데이터를 사용 중입니다." else null
             is SyncResult.SeedLoaded ->
@@ -399,6 +424,15 @@ class MainMapViewModel @Inject constructor(
 
     fun onUserLocationUpdated(latitude: Double, longitude: Double) {
         userLocation.value = LatLngPoint(latitude, longitude)
+        if (!hasAutoCenteredOnUserLocation) {
+            hasAutoCenteredOnUserLocation = true
+            val hasExplicitNavigation = overlayState.value.pendingCameraCommand != null ||
+                filterState.value.selectedSigungu != null ||
+                overlayState.value.selectedStoreId != null
+            if (!hasExplicitNavigation) {
+                requestCameraMove(latitude, longitude, INITIAL_USER_LOCATION_ZOOM)
+            }
+        }
     }
 
     fun onQueryChanged(query: String) {
@@ -470,7 +504,7 @@ class MainMapViewModel @Inject constructor(
                     CameraMoveCommand(
                         latitude = store.latitude,
                         longitude = store.longitude,
-                        zoom = 16.0,
+                        zoom = 17.0,
                     )
                 } else {
                     it.pendingCameraCommand
@@ -510,7 +544,12 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun setShowGuideSheet(show: Boolean) {
-        overlayState.update { it.copy(showGuideSheet = show) }
+        overlayState.update {
+            it.copy(
+                showGuideSheet = show,
+                syncStatusMessage = if (!show) null else it.syncStatusMessage,
+            )
+        }
     }
 
     fun setShowAppInfoSheet(show: Boolean) {
@@ -623,5 +662,6 @@ class MainMapViewModel @Inject constructor(
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
         const val SPLASH_FINISH_DELAY_MS = 350L
+        const val INITIAL_USER_LOCATION_ZOOM = 15.0
     }
 }

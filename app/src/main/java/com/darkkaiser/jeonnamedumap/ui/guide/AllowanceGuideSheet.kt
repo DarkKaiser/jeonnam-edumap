@@ -1,9 +1,12 @@
 package com.darkkaiser.jeonnamedumap.ui.guide
 
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,9 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Refresh
@@ -26,17 +32,23 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
@@ -51,11 +63,20 @@ fun AllowanceGuideSheet(
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
+    syncProgress: SyncProgress,
     syncStatusMessage: String?,
+    isSyncStatusError: Boolean,
+    syncFeedbackEventId: Long,
     onRequestSync: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+
+    LaunchedEffect(syncFeedbackEventId) {
+        if (syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
+            Toast.makeText(context, syncStatusMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -79,7 +100,7 @@ fun AllowanceGuideSheet(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "전남광주통합특별시교육청 전남 꿈 실현 공생카드 공식 사용처 조회 앱입니다.",
+                text = "전남 꿈 실현 공생카드 사용처를 지도와 목록으로 쉽게 조회할 수 있는 앱입니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -111,7 +132,7 @@ fun AllowanceGuideSheet(
                     Text(
                         text = "• 지정 사용처가 아닌 일반 식당·마트·입시 교과 학원 등에서 결제하면 수당 포인트가 아닌 보호자 연결 계좌에서 출금됩니다.\n" +
                             "• 매월 지급되는 포인트는 당해 연도 12월 15일까지 사용해야 하며, 미사용 잔액은 자동 소멸됩니다.\n" +
-                            "• 실제 결제 가능 여부는 가맹점 사정에 따라 변경될 수 있으니 공식 목록도 함께 참고하세요.",
+                            "• 실제 결제 가능 여부는 가맹점 사정에 따라 변경될 수 있으니 교육청 안내 목록도 함께 참고하세요.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -119,7 +140,7 @@ fun AllowanceGuideSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "공식 12개 사용 가능 업종",
+                text = "12개 사용 가능 업종",
                 style = MaterialTheme.typography.titleSmall,
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -139,19 +160,21 @@ fun AllowanceGuideSheet(
             ) {
                 OutlinedButton(
                     onClick = { ExternalMapIntents.openWebUrl(context, ExternalMapIntents.OFFICIAL_JGE_URL) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("공식 사이트")
+                    Text("교육청 사이트", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { ExternalMapIntents.dialPhone(context, "061-260-0266") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Outlined.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("콜센터 문의")
+                    Text("콜센터 문의", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -166,29 +189,93 @@ fun AllowanceGuideSheet(
             )
             Spacer(modifier = Modifier.height(6.dp))
             val syncedTimeText = if (syncMetadata.lastSyncedAtMillis > 0L) {
-                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA)
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
                     .format(Date(syncMetadata.lastSyncedAtMillis))
             } else {
                 "기록 없음"
             }
             Text(
                 text = "총 ${datasetStats.totalCount}곳 (지도 표시 ${datasetStats.geocodedCount}곳 · 위치 미확인 ${datasetStats.ungeocodedCount}곳)\n" +
-                    "버전: ${syncMetadata.version.ifBlank { "내장 시드" }} (${syncMetadata.dataSource}) · 갱신: $syncedTimeText",
+                    "버전: ${syncMetadata.version.ifBlank { "내장 시드" }} (${syncMetadata.dataSource}) · 마지막 확인: $syncedTimeText",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (!syncStatusMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+            if (isSyncing) {
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = syncStatusMessage,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = syncProgress.message,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
                 )
+                Spacer(modifier = Modifier.height(6.dp))
+                if (syncProgress.isIndeterminate) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        strokeCap = StrokeCap.Round,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { syncProgress.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+            } else if (!syncStatusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val containerColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                }
+                val contentColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val borderColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = containerColor,
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isSyncStatusError) {
+                                Icons.Outlined.ErrorOutline
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = syncStatusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = onRequestSync,
                 enabled = !isSyncing,

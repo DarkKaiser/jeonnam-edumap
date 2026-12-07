@@ -1,91 +1,105 @@
 package com.darkkaiser.jeonnamedumap.domain.model
 
 /**
- * 전남광주통합특별시교육청(jge.go.kr) 공식 searchCate1 12개 분류와 1:1 일치하는 카테고리.
+ * 전남광주통합특별시교육청(jge.go.kr) searchCate1 12개 분류와 1:1 일치하는 카테고리.
  */
 enum class StoreCategory(
     val code: String,
     val displayName: String,
     val shortLabel: String,
     val colorArgb: Long,
+    val darkColorArgb: Long,
 ) {
     EDUCATION(
         code = "EDUCATION",
         displayName = "교육활동",
         shortLabel = "교육활동",
         colorArgb = 0xFF1D4ED8,
+        darkColorArgb = 0xFF93C5FD,
     ),
     CAREER_APTITUDE(
         code = "CAREER_APTITUDE",
         displayName = "진로적성 체험활동",
         shortLabel = "진로적성",
         colorArgb = 0xFF4338CA,
+        darkColorArgb = 0xFFA5B4FC,
     ),
     ARTS_EXPERIENCE(
         code = "ARTS_EXPERIENCE",
         displayName = "예술 체험활동",
         shortLabel = "예술체험",
         colorArgb = 0xFF7E22CE,
+        darkColorArgb = 0xFFD8B4FE,
     ),
     OUTDOOR_EXPERIENCE(
         code = "OUTDOOR_EXPERIENCE",
         displayName = "야외 체험활동",
         shortLabel = "야외체험",
         colorArgb = 0xFF047857,
+        darkColorArgb = 0xFF6EE7B7,
     ),
     SPORTS_ACTIVITY(
         code = "SPORTS_ACTIVITY",
         displayName = "체육활동",
         shortLabel = "체육활동",
         colorArgb = 0xFF0F766E,
+        darkColorArgb = 0xFF5EEAD4,
     ),
     SPORTS_GOODS(
         code = "SPORTS_GOODS",
         displayName = "체육용품",
         shortLabel = "체육용품",
         colorArgb = 0xFF0369A1,
+        darkColorArgb = 0xFF7DD3FC,
     ),
     MUSICAL_INSTRUMENT(
         code = "MUSICAL_INSTRUMENT",
         displayName = "악기구입",
         shortLabel = "악기구입",
         colorArgb = 0xFF6D28D9,
+        darkColorArgb = 0xFFC4B5FD,
     ),
     KIDS_APPAREL(
         code = "KIDS_APPAREL",
         displayName = "아동복 외",
         shortLabel = "아동복 외",
         colorArgb = 0xFFC2410C,
+        darkColorArgb = 0xFFFDBA74,
     ),
     OPTICAL(
         code = "OPTICAL",
         displayName = "안경점",
         shortLabel = "안경점",
         colorArgb = 0xFFB45309,
+        darkColorArgb = 0xFFFCD34D,
     ),
     IT_DEVICES(
         code = "IT_DEVICES",
         displayName = "정보통신기기 외",
         shortLabel = "정보통신기기",
         colorArgb = 0xFF334155,
+        darkColorArgb = 0xFFCBD5E1,
     ),
     ACCOMMODATION(
         code = "ACCOMMODATION",
         displayName = "숙박업",
         shortLabel = "숙박업",
         colorArgb = 0xFF92400E,
+        darkColorArgb = 0xFFFDE68A,
     ),
     TRANSPORTATION(
         code = "TRANSPORTATION",
         displayName = "교통수단",
         shortLabel = "교통수단",
         colorArgb = 0xFFBE123C,
+        darkColorArgb = 0xFFFDA4AF,
     ),
     OTHER(
         code = "OTHER",
         displayName = "기타",
         shortLabel = "기타",
         colorArgb = 0xFF475569,
+        darkColorArgb = 0xFFCBD5E1,
     );
 
     companion object {

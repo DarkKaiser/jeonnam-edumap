@@ -2,6 +2,7 @@ package com.darkkaiser.jeonnamedumap.ui.menu
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,7 +107,7 @@ fun AppInfoSheet(
                 ) {
                     AppInfoRow(
                         label = "서비스 설명",
-                        value = "전남 꿈 실현 공생카드 공식 사용처 지도·검색 앱",
+                        value = "전남 꿈 실현 공생카드 사용처 지도·검색 앱",
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                     AppInfoRow(
@@ -144,6 +145,7 @@ fun AppInfoSheet(
             ) {
                 OutlinedButton(
                     onClick = { ExternalMapIntents.openWebUrl(context, ExternalMapIntents.OFFICIAL_JGE_URL) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
@@ -152,10 +154,15 @@ fun AppInfoSheet(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("교육청 공식 사이트")
+                    Text(
+                        text = "교육청 사이트",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
                 OutlinedButton(
                     onClick = { ExternalMapIntents.dialPhone(context, "061-260-0266") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
@@ -164,7 +171,11 @@ fun AppInfoSheet(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("콜센터 문의")
+                    Text(
+                        text = "콜센터 문의",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
