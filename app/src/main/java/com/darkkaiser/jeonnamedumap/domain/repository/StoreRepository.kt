@@ -11,7 +11,7 @@ interface StoreRepository {
     fun observeStoresInBounds(
         bounds: GeoBounds,
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
     ): Flow<List<Store>>
@@ -19,14 +19,14 @@ interface StoreRepository {
     fun observeSigunguCounts(
         bounds: GeoBounds,
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
     ): Flow<List<SigunguAggregate>>
 
     fun searchAllStores(
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
         limit: Int = 200,

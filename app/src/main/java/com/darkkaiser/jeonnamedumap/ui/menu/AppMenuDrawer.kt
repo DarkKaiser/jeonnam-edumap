@@ -1,5 +1,6 @@
 package com.darkkaiser.jeonnamedumap.ui.menu
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PermDeviceInformation
@@ -34,12 +37,14 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
@@ -51,16 +56,27 @@ import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
 
 @Composable
 fun AppMenuDrawerSheet(
+    isDrawerOpen: Boolean,
     externalMapPreference: ExternalMapPreference,
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
     syncProgress: SyncProgress,
+    syncStatusMessage: String?,
+    isSyncStatusError: Boolean,
+    syncFeedbackEventId: Long,
     onSelectExternalMap: (ExternalMapPreference) -> Unit,
     onOpenGuide: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onRequestSync: () -> Unit,
 ) {
+    val context = LocalContext.current
+
+    LaunchedEffect(syncFeedbackEventId) {
+        if (isDrawerOpen && syncFeedbackEventId > 0L && !syncStatusMessage.isNullOrBlank()) {
+            Toast.makeText(context, syncStatusMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
     ModalDrawerSheet(
         modifier = Modifier.width(312.dp),
     ) {
@@ -233,6 +249,55 @@ fun AppMenuDrawerSheet(
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+            } else if (!syncStatusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val containerColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                }
+                val contentColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val borderColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = containerColor,
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isSyncStatusError) {
+                                Icons.Outlined.ErrorOutline
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = syncStatusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
             NavigationDrawerItem(

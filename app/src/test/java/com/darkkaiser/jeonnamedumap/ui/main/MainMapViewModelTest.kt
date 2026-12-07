@@ -142,14 +142,30 @@ class MainMapViewModelTest {
         assertTrue(viewModel.uiState.value.isSearchActive)
         assertEquals(listOf("예스24티켓"), viewModel.uiState.value.searchResults.map { it.name })
 
-        // 공식 업종 필터(체육용품) + 지역 해제
+        // 업종 다중 선택 필터(체육용품 + 교육활동) 및 전체 해제
         viewModel.onSigunguSelected(null)
-        viewModel.onCategorySelected(StoreCategory.SPORTS_GOODS)
+        viewModel.onCategoryToggled(StoreCategory.SPORTS_GOODS)
         advanceUntilIdle()
         assertEquals(listOf("여수스포츠"), viewModel.uiState.value.searchResults.map { it.name })
 
+        viewModel.onCategoryToggled(StoreCategory.EDUCATION)
+        advanceUntilIdle()
+        assertEquals(
+            setOf(StoreCategory.SPORTS_GOODS, StoreCategory.EDUCATION),
+            viewModel.uiState.value.filter.selectedCategories,
+        )
+        assertEquals(
+            setOf("여수스포츠", "남악서점"),
+            viewModel.uiState.value.searchResults.map { it.name }.toSet(),
+        )
+
+        // 단일 업종 해제 및 전체 해제
+        viewModel.onCategoryToggled(StoreCategory.SPORTS_GOODS)
+        advanceUntilIdle()
+        assertEquals(listOf("남악서점"), viewModel.uiState.value.searchResults.map { it.name })
+
         // 거리순 정렬 vs 이름순 정렬 토글
-        viewModel.onCategorySelected(null)
+        viewModel.clearCategories()
         viewModel.onUserLocationUpdated(34.7568, 127.6612) // 여수 위치
         advanceUntilIdle()
         assertEquals(SortOption.DISTANCE, viewModel.uiState.value.filter.sortOption)
@@ -312,8 +328,12 @@ class MainMapViewModelTest {
         assertTrue(viewModel.uiState.value.isSplashVisible)
         assertEquals(ExternalMapPreference.BOTH, viewModel.uiState.value.externalMapPreference)
 
-        // 시드/동기화 및 스플래시 마무리 지연 경과 후 메인 화면으로 전환
+        // 동기화가 빠르게 끝나도 최소 대기시간(SPLASH_MIN_DURATION_MS) 전에는 스플래시가 유지된다
         advanceTimeBy(MainMapViewModel.SPLASH_FINISH_DELAY_MS + 100)
+        assertTrue(viewModel.uiState.value.isSplashVisible)
+
+        // 최소 대기시간 경과 후 메인 화면으로 전환
+        advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS)
         advanceUntilIdle()
         assertFalse(viewModel.uiState.value.isSplashVisible)
         assertEquals(1f, viewModel.uiState.value.syncProgress.progress, 0.001f)
@@ -402,7 +422,7 @@ class MainMapViewModelTest {
         override fun observeStoresInBounds(
             bounds: GeoBounds,
             query: String,
-            category: StoreCategory?,
+            categories: Set<StoreCategory>,
             sigungu: String?,
             onlyBookmarked: Boolean,
         ): Flow<List<Store>> = bookmarks.map { bm ->
@@ -411,20 +431,20 @@ class MainMapViewModelTest {
                 val lng = s.longitude ?: return@filter false
                 lat in bounds.minLat..bounds.maxLat &&
                     lng in bounds.minLng..bounds.maxLng &&
-                    matches(s, query, category, sigungu, onlyBookmarked, bm)
+                    matches(s, query, categories, sigungu, onlyBookmarked, bm)
             }.map { it.copy(isBookmarked = it.id in bm) }
         }
 
         override fun observeSigunguCounts(
             bounds: GeoBounds,
             query: String,
-            category: StoreCategory?,
+            categories: Set<StoreCategory>,
             sigungu: String?,
             onlyBookmarked: Boolean,
         ): Flow<List<SigunguAggregate>> = observeStoresInBounds(
             bounds,
             query,
-            category,
+            categories,
             sigungu,
             onlyBookmarked,
         ).map { list ->
@@ -438,7 +458,7 @@ class MainMapViewModelTest {
 
         override fun searchAllStores(
             query: String,
-            category: StoreCategory?,
+            categories: Set<StoreCategory>,
             sigungu: String?,
             onlyBookmarked: Boolean,
             limit: Int,
@@ -447,7 +467,7 @@ class MainMapViewModelTest {
             userLng: Double?,
         ): Flow<List<Store>> = bookmarks.map { bm ->
             val filtered = allStores
-                .filter { matches(it, query, category, sigungu, onlyBookmarked, bm) }
+                .filter { matches(it, query, categories, sigungu, onlyBookmarked, bm) }
                 .map { it.copy(isBookmarked = it.id in bm) }
             val ordered = if (sortByDistance && userLat != null && userLng != null) {
                 val cosLat = kotlin.math.cos(Math.toRadians(userLat))
@@ -514,7 +534,7 @@ class MainMapViewModelTest {
         private fun matches(
             store: Store,
             query: String,
-            category: StoreCategory?,
+            categories: Set<StoreCategory>,
             sigungu: String?,
             onlyBookmarked: Boolean,
             bm: Set<String>,
@@ -522,7 +542,7 @@ class MainMapViewModelTest {
             if (query.isNotBlank() && !store.name.contains(query, true) && !store.address.contains(query, true)) {
                 return false
             }
-            if (category != null && store.category != category) return false
+            if (categories.isNotEmpty() && store.category !in categories) return false
             if (sigungu != null && store.sigungu != sigungu) return false
             if (onlyBookmarked && store.id !in bm) return false
             return true

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MyLocation
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocationCity
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -114,8 +116,14 @@ fun MainScreen(
 
     LaunchedEffect(uiState.syncFeedbackEventId) {
         val msg = uiState.syncStatusMessage ?: return@LaunchedEffect
-        if (uiState.syncFeedbackEventId > 0L && !uiState.showGuideSheet) {
+        if (uiState.syncFeedbackEventId > 0L && !uiState.showGuideSheet && !drawerState.isOpen) {
             snackbarHostState.showSnackbar(msg)
+            viewModel.clearSyncStatusMessage()
+        }
+    }
+
+    LaunchedEffect(drawerState.isOpen) {
+        if (!drawerState.isOpen && !uiState.showGuideSheet && !uiState.isSyncing) {
             viewModel.clearSyncStatusMessage()
         }
     }
@@ -126,11 +134,15 @@ fun MainScreen(
         gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             AppMenuDrawerSheet(
+                isDrawerOpen = drawerState.isOpen,
                 externalMapPreference = uiState.externalMapPreference,
                 datasetStats = uiState.datasetStats,
                 syncMetadata = uiState.syncMetadata,
                 isSyncing = uiState.isSyncing,
                 syncProgress = uiState.syncProgress,
+                syncStatusMessage = uiState.syncStatusMessage,
+                isSyncStatusError = uiState.isSyncStatusError,
+                syncFeedbackEventId = uiState.syncFeedbackEventId,
                 onSelectExternalMap = viewModel::setExternalMapPreference,
                 onOpenGuide = {
                     coroutineScope.launch { drawerState.close() }
@@ -154,7 +166,6 @@ fun MainScreen(
                     StoreListBottomSheetContent(
                         stores = uiState.storesInBounds,
                         sortOptionLabel = uiState.filter.sortOption.label,
-                        displayModeLabel = uiState.displayMode.badgeLabel,
                         onToggleSort = viewModel::toggleSortOption,
                         onStoreClick = { viewModel.onStoreSelected(it, moveCamera = true) },
                         onToggleBookmark = viewModel::toggleBookmark,
@@ -180,7 +191,7 @@ fun MainScreen(
                         onBuildingGroupClick = viewModel::onBuildingGroupSelected,
                     )
 
-                    // 상단 검색바 + 공식 12개 업종/지역/즐겨찾기 필터 + 상태 요약 필
+                    // 상단 검색바 + 12개 업종/지역/즐겨찾기 필터 + 상태 요약 필
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -199,13 +210,13 @@ fun MainScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         FilterChipBar(
-                            selectedCategory = uiState.filter.selectedCategory,
+                            selectedCategories = uiState.filter.selectedCategories,
                             selectedSigungu = uiState.filter.selectedSigungu,
                             onlyBookmarked = uiState.filter.onlyBookmarked,
                             onToggleBookmarkFilter = viewModel::toggleOnlyBookmarked,
                             onOpenSigunguPicker = { viewModel.setShowSigunguPicker(true) },
                             onOpenCategoryPicker = { viewModel.setShowCategoryPicker(true) },
-                            onCategoryClick = viewModel::onCategorySelected,
+                            onCategoryToggle = viewModel::onCategoryToggled,
                         )
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -224,7 +235,7 @@ fun MainScreen(
                                 shadowElevation = 4.dp,
                             ) {
                                 Text(
-                                    text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳 · ${uiState.displayMode.badgeLabel}",
+                                    text = "현재 지도 사용처 ${uiState.totalCountInBounds}곳",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
@@ -307,11 +318,12 @@ fun MainScreen(
                 )
             }
 
-            // 공식 12개 업종 선택 시트
+            // 12개 업종 다중 선택 시트
             if (uiState.showCategoryPicker) {
                 CategoryPickerSheet(
-                    selectedCategory = uiState.filter.selectedCategory,
-                    onSelect = viewModel::onCategorySelected,
+                    selectedCategories = uiState.filter.selectedCategories,
+                    onToggle = viewModel::onCategoryToggled,
+                    onClearAll = viewModel::clearCategories,
                     onDismiss = { viewModel.setShowCategoryPicker(false) },
                 )
             }
@@ -427,14 +439,24 @@ private fun TopSearchBar(
 
 @Composable
 private fun FilterChipBar(
-    selectedCategory: StoreCategory?,
+    selectedCategories: Set<StoreCategory>,
     selectedSigungu: String?,
     onlyBookmarked: Boolean,
     onToggleBookmarkFilter: () -> Unit,
     onOpenSigunguPicker: () -> Unit,
     onOpenCategoryPicker: () -> Unit,
-    onCategoryClick: (StoreCategory) -> Unit,
+    onCategoryToggle: (StoreCategory) -> Unit,
 ) {
+    val categorySummaryLabel = when (selectedCategories.size) {
+        0 -> "업종 12종"
+        1 -> selectedCategories.first().shortLabel
+        else -> {
+            val firstSelected = StoreCategory.officialCategories.firstOrNull { it in selectedCategories }
+                ?: selectedCategories.first()
+            "${firstSelected.shortLabel} 외 ${selectedCategories.size - 1}"
+        }
+    }
+
     LazyRow(
         contentPadding = PaddingValues(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -457,16 +479,16 @@ private fun FilterChipBar(
         }
         item {
             MapOverlayFilterChip(
-                selected = selectedCategory != null,
+                selected = selectedCategories.isNotEmpty(),
                 onClick = onOpenCategoryPicker,
-                label = selectedCategory?.shortLabel ?: "업종 12종",
+                label = categorySummaryLabel,
                 leadingIcon = Icons.Outlined.Category,
             )
         }
         items(StoreCategory.officialCategories, key = { it.code }) { category ->
             MapOverlayFilterChip(
-                selected = selectedCategory == category,
-                onClick = { onCategoryClick(category) },
+                selected = category in selectedCategories,
+                onClick = { onCategoryToggle(category) },
                 label = category.shortLabel,
                 leadingIcon = category.icon,
             )
@@ -530,7 +552,6 @@ private fun MapOverlayFilterChip(
 private fun StoreListBottomSheetContent(
     stores: List<Store>,
     sortOptionLabel: String,
-    displayModeLabel: String,
     onToggleSort: () -> Unit,
     onStoreClick: (Store) -> Unit,
     onToggleBookmark: (String) -> Unit,
@@ -559,7 +580,7 @@ private fun StoreListBottomSheetContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "$displayModeLabel · 지도를 이동·축소하면 자동 갱신됩니다",
+                    text = "지도를 이동·축소하면 자동 갱신됩니다",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -720,8 +741,9 @@ private fun SigunguPickerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CategoryPickerSheet(
-    selectedCategory: StoreCategory?,
-    onSelect: (StoreCategory?) -> Unit,
+    selectedCategories: Set<StoreCategory>,
+    onToggle: (StoreCategory) -> Unit,
+    onClearAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -736,23 +758,40 @@ private fun CategoryPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("업종 선택 (12종)", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { onSelect(null) }) { Text("전체") }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("업종 선택 (복수 선택)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (selectedCategories.isEmpty()) {
+                            "원하는 업종을 여러 개 선택할 수 있습니다."
+                        } else {
+                            "${selectedCategories.size}개 업종 선택됨"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onClearAll,
+                    enabled = selectedCategories.isNotEmpty(),
+                ) {
+                    Text("전체 해제")
+                }
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(320.dp),
+                modifier = Modifier.height(312.dp),
             ) {
                 items(StoreCategory.officialCategories, key = { it.code }) { category ->
+                    val isSelected = category in selectedCategories
                     FilterChip(
-                        selected = selectedCategory == category,
-                        onClick = { onSelect(category) },
+                        selected = isSelected,
+                        onClick = { onToggle(category) },
                         leadingIcon = {
                             Icon(
-                                imageVector = category.icon,
+                                imageVector = if (isSelected) Icons.Filled.Check else category.icon,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -766,6 +805,19 @@ private fun CategoryPickerSheet(
                         },
                     )
                 }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (selectedCategories.isEmpty()) {
+                        "전체 업종 보기"
+                    } else {
+                        "선택 완료 (${selectedCategories.size}개)"
+                    },
+                )
             }
         }
     }

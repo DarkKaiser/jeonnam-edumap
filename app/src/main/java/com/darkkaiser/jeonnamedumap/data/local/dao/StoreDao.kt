@@ -29,7 +29,7 @@ interface StoreDao {
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
           AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
-          AND (:category IS NULL OR s.category = :category)
+          AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
         ORDER BY s.name ASC
@@ -41,7 +41,8 @@ interface StoreDao {
         minLng: Double,
         maxLng: Double,
         normalizedQuery: String,
-        category: String?,
+        hasCategoryFilter: Int,
+        categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
     ): Flow<List<StoreEntity>>
@@ -54,7 +55,7 @@ interface StoreDao {
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
           AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
-          AND (:category IS NULL OR s.category = :category)
+          AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
         GROUP BY s.sigungu
@@ -67,7 +68,8 @@ interface StoreDao {
         minLng: Double,
         maxLng: Double,
         normalizedQuery: String,
-        category: String?,
+        hasCategoryFilter: Int,
+        categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
     ): Flow<List<SigunguCountRow>>
@@ -77,7 +79,7 @@ interface StoreDao {
         SELECT s.* FROM stores s
         LEFT JOIN bookmarks b ON s.id = b.storeId
         WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
-          AND (:category IS NULL OR s.category = :category)
+          AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
         ORDER BY CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 0 ELSE 1 END,
@@ -92,7 +94,8 @@ interface StoreDao {
     )
     fun searchAllStores(
         normalizedQuery: String,
-        category: String?,
+        hasCategoryFilter: Int,
+        categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
         limit: Int = 200,

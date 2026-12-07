@@ -52,7 +52,7 @@ data class CameraMoveCommand(
 
 data class FilterState(
     val query: String = "",
-    val selectedCategory: StoreCategory? = null,
+    val selectedCategories: Set<StoreCategory> = emptySet(),
     val selectedSigungu: String? = null,
     val onlyBookmarked: Boolean = false,
     val sortOption: SortOption = SortOption.DISTANCE,
@@ -133,7 +133,7 @@ class MainMapViewModel @Inject constructor(
         repository.observeStoresInBounds(
             bounds = cam.bounds,
             query = filter.query,
-            category = filter.selectedCategory,
+            categories = filter.selectedCategories,
             sigungu = filter.selectedSigungu,
             onlyBookmarked = filter.onlyBookmarked,
         )
@@ -143,7 +143,7 @@ class MainMapViewModel @Inject constructor(
         repository.observeSigunguCounts(
             bounds = cam.bounds,
             query = filter.query,
-            category = filter.selectedCategory,
+            categories = filter.selectedCategories,
             sigungu = filter.selectedSigungu,
             onlyBookmarked = filter.onlyBookmarked,
         )
@@ -153,7 +153,7 @@ class MainMapViewModel @Inject constructor(
         val useDistanceSort = filter.sortOption == SortOption.DISTANCE && location != null
         SearchQueryParams(
             query = filter.query,
-            selectedCategory = filter.selectedCategory,
+            selectedCategories = filter.selectedCategories,
             selectedSigungu = filter.selectedSigungu,
             onlyBookmarked = filter.onlyBookmarked,
             sortByDistance = useDistanceSort,
@@ -166,7 +166,7 @@ class MainMapViewModel @Inject constructor(
     private val rawSearchResults = searchQueryParams.flatMapLatest { params ->
         repository.searchAllStores(
             query = params.query,
-            category = params.selectedCategory,
+            categories = params.selectedCategories,
             sigungu = params.selectedSigungu,
             onlyBookmarked = params.onlyBookmarked,
             limit = 200,
@@ -294,6 +294,7 @@ class MainMapViewModel @Inject constructor(
 
     private fun initializeData() {
         viewModelScope.launch {
+            val minSplashDelayJob = launch { delay(SPLASH_MIN_DURATION_MS) }
             overlayState.update {
                 it.copy(
                     isSplashVisible = true,
@@ -356,6 +357,7 @@ class MainMapViewModel @Inject constructor(
             }
 
             delay(SPLASH_FINISH_DELAY_MS)
+            minSplashDelayJob.join()
             overlayState.update { it.copy(isSplashVisible = false) }
         }
     }
@@ -451,12 +453,19 @@ class MainMapViewModel @Inject constructor(
         overlayState.update { it.copy(isSearchActive = active) }
     }
 
-    fun onCategorySelected(category: StoreCategory?) {
+    fun onCategoryToggled(category: StoreCategory) {
         filterState.update { current ->
-            val next = if (current.selectedCategory == category) null else category
-            current.copy(selectedCategory = next)
+            val next = if (category in current.selectedCategories) {
+                current.selectedCategories - category
+            } else {
+                current.selectedCategories + category
+            }
+            current.copy(selectedCategories = next)
         }
-        overlayState.update { it.copy(showCategoryPicker = false) }
+    }
+
+    fun clearCategories() {
+        filterState.update { it.copy(selectedCategories = emptySet()) }
     }
 
     fun onSigunguSelected(sigungu: String?) {
@@ -643,7 +652,7 @@ class MainMapViewModel @Inject constructor(
 
     private data class SearchQueryParams(
         val query: String,
-        val selectedCategory: StoreCategory?,
+        val selectedCategories: Set<StoreCategory>,
         val selectedSigungu: String?,
         val onlyBookmarked: Boolean,
         val sortByDistance: Boolean,
@@ -661,7 +670,8 @@ class MainMapViewModel @Inject constructor(
 
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
-        const val SPLASH_FINISH_DELAY_MS = 350L
+        const val SPLASH_MIN_DURATION_MS = 1_500L
+        const val SPLASH_FINISH_DELAY_MS = 450L
         const val INITIAL_USER_LOCATION_ZOOM = 15.0
     }
 }

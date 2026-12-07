@@ -26,11 +26,13 @@ class StoreRepositoryImpl @Inject constructor(
     override fun observeStoresInBounds(
         bounds: GeoBounds,
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
     ): Flow<List<Store>> {
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
+        val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
         return combine(
             storeDao.observeStoresInBounds(
                 minLat = bounds.minLat,
@@ -38,7 +40,8 @@ class StoreRepositoryImpl @Inject constructor(
                 minLng = bounds.minLng,
                 maxLng = bounds.maxLng,
                 normalizedQuery = normalizedQuery,
-                category = category?.code,
+                hasCategoryFilter = hasCategoryFilter,
+                categories = categoryCodes,
                 sigungu = sigungu,
                 onlyBookmarked = if (onlyBookmarked) 1 else 0,
             ),
@@ -51,18 +54,21 @@ class StoreRepositoryImpl @Inject constructor(
     override fun observeSigunguCounts(
         bounds: GeoBounds,
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
     ): Flow<List<SigunguAggregate>> {
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
+        val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
         return storeDao.observeSigunguCounts(
             minLat = bounds.minLat,
             maxLat = bounds.maxLat,
             minLng = bounds.minLng,
             maxLng = bounds.maxLng,
             normalizedQuery = normalizedQuery,
-            category = category?.code,
+            hasCategoryFilter = hasCategoryFilter,
+            categories = categoryCodes,
             sigungu = sigungu,
             onlyBookmarked = if (onlyBookmarked) 1 else 0,
         ).map { rows ->
@@ -82,7 +88,7 @@ class StoreRepositoryImpl @Inject constructor(
 
     override fun searchAllStores(
         query: String,
-        category: StoreCategory?,
+        categories: Set<StoreCategory>,
         sigungu: String?,
         onlyBookmarked: Boolean,
         limit: Int,
@@ -91,6 +97,8 @@ class StoreRepositoryImpl @Inject constructor(
         userLng: Double?,
     ): Flow<List<Store>> {
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
+        val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
         val useDistanceSort = sortByDistance && userLat != null && userLng != null
         val cosLatSq = if (useDistanceSort) {
             val c = cos(Math.toRadians(userLat!!))
@@ -101,7 +109,8 @@ class StoreRepositoryImpl @Inject constructor(
         return combine(
             storeDao.searchAllStores(
                 normalizedQuery = normalizedQuery,
-                category = category?.code,
+                hasCategoryFilter = hasCategoryFilter,
+                categories = categoryCodes,
                 sigungu = sigungu,
                 onlyBookmarked = if (onlyBookmarked) 1 else 0,
                 limit = limit,
@@ -114,6 +123,10 @@ class StoreRepositoryImpl @Inject constructor(
         ) { entities, bookmarkedIds ->
             entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
         }
+    }
+
+    companion object {
+        private val EMPTY_CATEGORY_PLACEHOLDER = listOf("")
     }
 
     override fun observeDatasetStats(): Flow<DatasetStats> {
