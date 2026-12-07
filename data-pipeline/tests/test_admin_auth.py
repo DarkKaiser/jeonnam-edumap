@@ -100,3 +100,24 @@ def test_password_length_cap_and_rate_limiter_window_and_inflight():
     assert auth.rate_limiter.try_begin_attempt("10.0.0.2") > 0
     auth.rate_limiter.end_attempt("10.0.0.2")
     auth.rate_limiter.end_attempt("10.0.0.2")
+
+
+def test_e3_invalid_hash_warning_and_log_injection_sanitization(caplog):
+    """E-3: 잘못된 ADMIN_PASSWORD_HASH 기동 시 오류 로그 및 로그인 실패 로그 개행 위조 차단을 검증한다."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="pipeline.admin_auth"):
+        bad_auth = AdminAuthenticator(
+            AdminAuthConfig(
+                username="admin",
+                password_hash="not-a-valid-pbkdf2-hash",
+                max_failed_attempts=5,
+            )
+        )
+        assert any("ADMIN_PASSWORD_HASH 형식" in rec.message and rec.levelno >= logging.ERROR for rec in caplog.records)
+
+        caplog.clear()
+        bad_auth.authenticate("evil\n2026-12-07 [INFO] 로그인 성공", "wrong", "192.168.0.5")
+        warn_msgs = [rec.getMessage() for rec in caplog.records]
+        assert warn_msgs
+        assert all("\n" not in msg and "\r" not in msg for msg in warn_msgs)

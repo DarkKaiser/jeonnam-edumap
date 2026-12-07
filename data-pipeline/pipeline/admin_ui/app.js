@@ -424,6 +424,7 @@
         } else {
           showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
         }
+        loadFailureRunOptions().catch(() => {});
         if (state.activeTab === "runs") loadRuns();
         else if (state.activeTab === "stores") loadStores();
         else if (state.activeTab === "failures") loadFailures();
@@ -497,9 +498,9 @@
     state.runsItems = data.items || [];
     document.getElementById("runs-total-count").textContent = `${fmtNum(data.total)}회`;
 
-    // 화면 3 회차 드롭다운은 최신(1페이지) 기준 유지
+    // 화면 3 회차 드롭다운은 실패 회차에 밀리지 않도록 완료 회차 최대 30개를 별도 동기화
     if (state.runsPage === 1) {
-      syncFailureRunOptions(state.runsItems);
+      loadFailureRunOptions().catch(() => {});
     }
 
     const listEl = document.getElementById("runs-list");
@@ -560,6 +561,15 @@
     );
 
     await loadSelectedRunChanges();
+  }
+
+  async function loadFailureRunOptions() {
+    try {
+      const data = await apiJson("/api/runs?completed_only=1&page=1&page_size=30");
+      syncFailureRunOptions(data.items || []);
+    } catch (_err) {
+      // 401은 apiFetch에서 처리되며 일시 실패 시 기존 옵션 유지
+    }
   }
 
   function ensureFailureRunOption(run) {

@@ -349,3 +349,54 @@ def test_fetch_page_does_not_retry_permanent_4xx_and_retries_5xx(monkeypatch: py
     parsed = fetcher_503.fetch_page(curr_page=1)
     assert len(calls_503) == 2
     assert len(parsed.records) == 2
+
+
+def test_fetch_page_respects_429_retry_after_and_prefers_utf8_encoding(monkeypatch: pytest.MonkeyPatch):
+    """A-3: HTTP 429 Retry-After 헤더 대기 반영 및 iso-8859-1 응답 UTF-8 우선 디코딩을 검증한다."""
+    import requests
+
+    slept: list[float] = []
+    monkeypatch.setattr("pipeline.jge_fetcher.time.sleep", lambda sec: slept.append(sec))
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "", headers: dict | None = None, encoding: str = "ISO-8859-1") -> None:
+            self.status_code = status_code
+            self._text = text
+            self.content = text.encode("utf-8")
+            self.headers = headers or {}
+            self.encoding = encoding
+            self.apparent_accessed = False
+
+        @property
+        def apparent_encoding(self) -> str:
+            self.apparent_accessed = True
+            return "utf-8"
+
+        @property
+        def text(self) -> str:
+            return self.content.decode(self.encoding or "utf-8")
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+    ok_resp = FakeResp(200, SAMPLE_HTML_PAGE_1, encoding="ISO-8859-1")
+    calls = 0
+
+    class Session429:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def post(self, url, data=None, timeout=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return FakeResp(429, headers={"Retry-After": "4"})
+            return ok_resp
+
+    fetcher = JgeFetcher(max_retries=2, delay_seconds=0.0, session=Session429())  # type: ignore[arg-type]
+    parsed = fetcher.fetch_page(curr_page=1)
+    assert len(parsed.records) == 2
+    assert slept == [4.0]
+    assert ok_resp.encoding == "utf-8"
+    assert ok_resp.apparent_accessed is False

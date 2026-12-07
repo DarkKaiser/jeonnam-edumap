@@ -408,6 +408,42 @@ def test_a03_cli_lock_detection_and_a06_csp_static_js_and_405(tmp_path: Path):
             trig = http.post(f"{base}/api/sync/trigger", headers={"X-CSRF-Token": csrf}, timeout=5)
             assert trig.status_code == 409
             assert trig.json()["error"] == "sync_already_running"
+            assert "CLI" in trig.json()["message"]
+
+        # D-1: 내부 스케줄러 실행 중에는 CLI가 아닌 내부 수집 실행 중 메시지로 409 반환
+        assert scheduler._run_lock.acquire(blocking=False)
+        try:
+            trig_local = http.post(f"{base}/api/sync/trigger", headers={"X-CSRF-Token": csrf}, timeout=5)
+            assert trig_local.status_code == 409
+            assert trig_local.json()["error"] == "sync_already_running"
+            assert "CLI" not in trig_local.json()["message"]
+        finally:
+            scheduler._run_lock.release()
+
+        # E-5: HEAD 요청은 501이 아닌 405 Method Not Allowed + completed_only 파라미터 + UI noop 필터
+        r_head = http.head(f"{base}/api/overview", timeout=5)
+        assert r_head.status_code == 405
+        assert r_head.headers.get("Allow") == "GET, POST"
+        r_completed = http.get(f"{base}/api/runs?completed_only=1&page_size=30", timeout=5)
+        assert r_completed.status_code == 200
+        assert 'value="noop"' in http.get(f"{base}/", timeout=5).text
+
+        # E-1: 로그 다운로드 시 open()에서 OSError가 발생해도 무응답이 아닌 404/500 JSON 반환
+        (log_dir / "ephemeral.log").write_text("line1\n", encoding="utf-8")
+        orig_open = Path.open
+
+        def _failing_open(self_path: Path, *args, **kwargs):
+            if self_path.name == "ephemeral.log":
+                raise FileNotFoundError("rotated away")
+            return orig_open(self_path, *args, **kwargs)
+
+        Path.open = _failing_open  # type: ignore[method-assign]
+        try:
+            r_dl_err = http.get(f"{base}/api/logs/download?file=ephemeral.log", timeout=5)
+            assert r_dl_err.status_code == 404
+            assert r_dl_err.json()["error"] == "log_file_not_found"
+        finally:
+            Path.open = orig_open  # type: ignore[method-assign]
     finally:
         http.close()
         server.shutdown()

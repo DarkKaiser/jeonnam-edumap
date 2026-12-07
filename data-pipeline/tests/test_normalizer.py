@@ -208,3 +208,17 @@ def test_c02_sigungu_syncs_with_detected_address_and_c05_avoids_mid_address_fals
     assert normalize_sigungu("", "서울특별시 강남구 여수시청방면길 1") == "전남 외"
     assert normalize_sigungu("", "광주광역시 광산구 나주시방면 10") == "전남 외"
     assert normalize_sigungu("", "순천시옥천길 12") == "순천시"
+
+    # A-02: 시·군명이 생략된 '전남 <읍면동/도로명>' 접두사 제거 (도로명 '전남대로' 등은 보호)
+    assert (
+        normalize_address("전남 삼향읍 남악로 10", "무안군")
+        == "전남광주통합특별시 무안군 삼향읍 남악로 10"
+    )
+    assert (
+        normalize_address("전남 웅천로 55", "여수시")
+        == "전남광주통합특별시 여수시 웅천로 55"
+    )
+    assert (
+        normalize_address("전남대로 100", "여수시")
+        == "전남광주통합특별시 여수시 전남대로 100"
+    )

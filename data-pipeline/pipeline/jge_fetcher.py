@@ -23,6 +23,26 @@ DEFAULT_USER_AGENT = (
     "+https://github.com/DarkKaiser/jeonnam-edumap)"
 )
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _parse_retry_after_seconds(
+    resp: object,
+    default_delay: float,
+    *,
+    max_wait: float = 30.0,
+) -> float:
+    """HTTP 429 응답의 Retry-After 헤더(초)를 파싱해 안전한 대기 시간을 반환한다."""
+    headers = getattr(resp, "headers", None)
+    if headers and hasattr(headers, "get"):
+        raw = headers.get("Retry-After")
+        if raw is not None:
+            try:
+                parsed = float(str(raw).strip())
+                if parsed >= 0:
+                    return min(max_wait, parsed)
+            except (TypeError, ValueError):
+                pass
+    return max(0.0, default_delay)
 _DEFAULT_COLUMN_MAP: dict[str, int] = {
     "seq": 0,
     "region": 1,
@@ -312,7 +332,15 @@ class JgeFetcher:
                 )
                 response.raise_for_status()
                 if not response.encoding or response.encoding.lower() == "iso-8859-1":
-                    response.encoding = response.apparent_encoding or "utf-8"
+                    content = getattr(response, "content", None)
+                    if isinstance(content, (bytes, bytearray)):
+                        try:
+                            content.decode("utf-8")
+                            response.encoding = "utf-8"
+                        except UnicodeDecodeError:
+                            response.encoding = response.apparent_encoding or "utf-8"
+                    else:
+                        response.encoding = response.apparent_encoding or "utf-8"
                 return parse_jge_list_html(
                     response.text,
                     list_co=self.list_co,
@@ -330,7 +358,12 @@ class JgeFetcher:
                     ) from exc
                 last_exc = exc
                 if attempt < self.max_retries:
-                    backoff = min(10.0, 1.0 * (2 ** (attempt - 1)))
+                    default_backoff = min(10.0, 1.0 * (2 ** (attempt - 1)))
+                    backoff = (
+                        _parse_retry_after_seconds(exc.response, default_backoff)
+                        if status_code == 429 and exc.response is not None
+                        else default_backoff
+                    )
                     logger.warning(
                         "jge.go.kr HTTP %d 응답 (시도 %d/%d, page=%d, cate=%s) — %.1f초 후 재시도",
                         status_code,

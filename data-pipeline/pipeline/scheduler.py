@@ -479,7 +479,9 @@ def _execute_sync_locked(
             elapsed = time.monotonic() - started_at
             kept_version = str(existing_manifest.get("version", ""))
             kept_total = int(existing_manifest.get("totalCount", prev_total))
-            kept_ungeocoded = int(existing_manifest.get("ungeocodedCount", 0))
+            kept_ungeocoded = int(
+                existing_manifest.get("ungeocodedCount", max(0, kept_total - prev_geocoded))
+            )
             if history_store is not None and run_id is not None:
                 history_store.complete_run(
                     run_id,
@@ -788,6 +790,10 @@ class BackgroundSyncScheduler:
             logger.info("이미 동기화가 진행 중이어서 이번 실행을 건너뜁니다.")
             return SyncDispatchResult(status="busy", outcome=None)
         return self._run_with_lock_held(trigger_source)
+
+    def is_running_locally(self) -> bool:
+        """현재 서버 프로세스 내부에서 스케줄러 또는 관리자 수동 수집이 실행 중인지 반환한다."""
+        return self._run_lock.locked()
 
     def trigger_once(self, trigger_source: str = "scheduler") -> Optional[SyncRunOutcome]:
         return self._dispatch_once(trigger_source).outcome

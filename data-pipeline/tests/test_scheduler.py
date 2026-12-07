@@ -648,3 +648,60 @@ def test_s01_s02_s04_busy_skip_external_recovery_manual_reschedule_and_lock_size
     assert load_min_retention_ratio_from_env() == pytest.approx(1.0)
     monkeypatch.setenv("MIN_RETENTION_RATIO", "invalid")
     assert load_min_retention_ratio_from_env() == pytest.approx(0.70)
+
+
+def test_d2_build_dataset_empty_env_vars_and_d3_no_change_ungeocoded_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """D-2(build_dataset.py 빈 환경변수 안전 파싱) 및 D-3(no_change 구버전 manifest ungeocodedCount 폴백) 검증."""
+    import json
+    from scripts.build_dataset import parse_args
+
+    # D-2: 빈 문자열/잘못된 환경변수가 있어도 크래시 없이 기본값으로 폴백
+    monkeypatch.setenv("FETCH_DELAY_SECONDS", "")
+    monkeypatch.setenv("CHECKPOINT_EVERY", "")
+    monkeypatch.setenv("GEOCODE_FAILED_RETRY_DAYS", "not-a-number")
+    monkeypatch.setenv("GEOCODER_PROVIDER", "")
+    args = parse_args([])
+    assert args.delay == pytest.approx(0.4)
+    assert args.checkpoint_every == 100
+    assert args.retry_failed_days == 14
+    assert args.geocoder == "kakao"
+
+    # D-3: 기존 manifest.json에 ungeocodedCount 키가 없어도 total - geocoded로 정확히 폴백
+    public_dir = tmp_path / "public"
+    cache_dir = tmp_path / "cache"
+    records = [
+        RawStoreRecord(1, "여수", "여수서점", "서점", "전남광주통합특별시 여수시 중앙로 1", "교육활동"),
+        RawStoreRecord(2, "전남 외", "온라인티켓", "예매", "https://example.com", "예술 체험활동"),
+    ]
+
+    class SimpleFetcher:
+        last_source_total_count = 2
+
+        def fetch_full_with_categories(self, max_pages_per_category=None):
+            return records
+
+    class SimpleGeoClient(BaseGeocoderClient):
+        def geocode_address(self, query: str, expected_sigungu=None):
+            if "여수시 중앙로 1" in query:
+                return (34.7604, 127.6622)
+            return None
+
+    geocoder = StoreGeocoder(
+        client=SimpleGeoClient(),
+        cache=GeocodeCache(cache_dir / "geocode_cache.json"),
+        request_delay_seconds=0.0,
+    )
+    execute_sync(SimpleFetcher(), geocoder, public_dir)  # type: ignore[arg-type]
+
+    manifest_path = public_dir / "manifest.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_data.pop("ungeocodedCount", None)
+    manifest_path.write_text(json.dumps(manifest_data, ensure_ascii=False), encoding="utf-8")
+
+    outcome = execute_sync(SimpleFetcher(), geocoder, public_dir)  # type: ignore[arg-type]
+    assert outcome.changed is False
+    assert outcome.total_count == 2
+    assert outcome.geocoded_count == 1
+    assert outcome.ungeocoded_count == 1

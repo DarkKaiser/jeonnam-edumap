@@ -39,6 +39,31 @@ def hash_password(password: str, iterations: int = DEFAULT_PBKDF2_ITERATIONS) ->
     return f"{PBKDF2_PREFIX}${iterations}${salt_b64}${dk_b64}"
 
 
+def is_valid_password_hash_format(encoded: str) -> bool:
+    """PBKDF2-SHA256 해시 문자열이 유효한 형식인지 검증한다."""
+    try:
+        parts = encoded.strip().split("$")
+        if len(parts) != 4 or parts[0] != PBKDF2_PREFIX:
+            return False
+        iterations = int(parts[1])
+        if iterations < 10_000:
+            return False
+        salt = base64.b64decode(parts[2].encode("ascii"), validate=True)
+        expected = base64.b64decode(parts[3].encode("ascii"), validate=True)
+        return len(salt) > 0 and len(expected) > 0
+    except Exception:
+        return False
+
+
+def _sanitize_log_username(username: str, max_len: int = 64) -> str:
+    """로그 위조(Log Forging) 방지를 위해 제어문자(개행 등)를 제거하고 길이를 제한한다."""
+    cleaned = "".join(ch if 32 <= ord(ch) != 127 else " " for ch in (username or ""))
+    cleaned = cleaned.strip()
+    if len(cleaned) > max_len:
+        return cleaned[:max_len] + "..."
+    return cleaned or "<empty>"
+
+
 def verify_password_hash(password: str, encoded: str) -> bool:
     """PBKDF2-SHA256 해시 문자열과 입력 비밀번호를 상수시간으로 검증한다."""
     try:
@@ -152,7 +177,10 @@ class SessionManager:
     def verify_csrf(session: AdminSession, provided_token: Optional[str]) -> bool:
         if not provided_token:
             return False
-        return hmac.compare_digest(session.csrf_token, provided_token.strip())
+        return hmac.compare_digest(
+            session.csrf_token.encode("utf-8"),
+            provided_token.strip().encode("utf-8"),
+        )
 
 
 class LoginRateLimiter:
@@ -265,6 +293,11 @@ class AdminAuthenticator:
         time_provider: Optional[Callable[[], float]] = None,
     ) -> None:
         self.config = config
+        if config.password_hash.strip() and not is_valid_password_hash_format(config.password_hash):
+            logger.error(
+                "ADMIN_PASSWORD_HASH 형식이 올바르지 않습니다(pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>, iterations>=10000). "
+                "관리자 로그인이 실패할 수 있으니 'python -m pipeline.admin_auth --hash-password'로 다시 생성하세요."
+            )
         self.sessions = SessionManager(
             ttl_seconds=config.session_ttl_seconds,
             time_provider=time_provider,
@@ -282,13 +315,16 @@ class AdminAuthenticator:
         if len(raw_pw.encode("utf-8")) > MAX_PASSWORD_BYTES:
             return False
         user_ok = hmac.compare_digest(
-            (username or "").strip(),
-            self.config.username.strip(),
+            (username or "").strip().encode("utf-8"),
+            self.config.username.strip().encode("utf-8"),
         )
         if self.config.password_hash.strip():
             pw_ok = verify_password_hash(raw_pw, self.config.password_hash)
         else:
-            pw_ok = hmac.compare_digest(raw_pw, self.config.password)
+            pw_ok = hmac.compare_digest(
+                raw_pw.encode("utf-8"),
+                self.config.password.encode("utf-8"),
+            )
         return user_ok and pw_ok
 
     def authenticate(
@@ -323,12 +359,13 @@ class AdminAuthenticator:
             logger.info("관리자 대시보드 로그인 성공 (user=%s, ip=%s)", session.username, client_key)
             return AuthAttemptResult(ok=True, session=session)
 
+        safe_user = _sanitize_log_username(username)
         locked, retry_after = self.rate_limiter.record_failure(client_key)
         if locked:
             logger.error(
                 "관리자 로그인 연속 실패로 IP 잠금 적용 (ip=%s, user=%s, lockout=%ds)",
                 client_key,
-                username,
+                safe_user,
                 retry_after,
             )
             return AuthAttemptResult(
@@ -338,7 +375,7 @@ class AdminAuthenticator:
                 error_message=f"로그인 {self.config.max_failed_attempts}회 연속 실패로 {retry_after}초간 잠겼습니다.",
             )
 
-        logger.warning("관리자 대시보드 로그인 실패 (user=%s, ip=%s)", username, client_key)
+        logger.warning("관리자 대시보드 로그인 실패 (user=%s, ip=%s)", safe_user, client_key)
         return AuthAttemptResult(
             ok=False,
             error_message="아이디 또는 비밀번호가 올바르지 않습니다.",

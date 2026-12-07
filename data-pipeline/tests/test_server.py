@@ -128,3 +128,46 @@ def test_http_server_endpoints_etag_and_security(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_e2_e4_dataset_not_ready_503_and_worker_limit_503(tmp_path: Path):
+    """E-4(초기 미준비 503 + Retry-After) 및 E-2(동시 스레드 상한 초과 시 503 server_busy) 검증."""
+    empty_public = tmp_path / "empty_public"
+    empty_public.mkdir(parents=True, exist_ok=True)
+    state = SyncState(empty_public)
+    server = EduMapHTTPServer(
+        server_address=("127.0.0.1", 0),
+        public_dir=empty_public,
+        sync_state=state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        max_workers=1,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+    http = requests.Session()
+    http.trust_env = False
+    try:
+        # E-4: 번들 미생성 상태에서 503 Service Unavailable + Retry-After 반환
+        r_unready = http.get(f"{base}/manifest.json", timeout=5)
+        assert r_unready.status_code == 503
+        assert r_unready.json()["error"] == "dataset_not_ready"
+        assert r_unready.headers.get("Retry-After") == "60"
+
+        # E-2: max_workers=1 슬롯이 기존 Keep-Alive 연결로 점유된 상태에서
+        # 별도 클라이언트가 동시 접속하면 즉시 503 server_busy를 반환해야 함
+        http2 = requests.Session()
+        http2.trust_env = False
+        try:
+            r_busy = http2.get(f"{base}/health", timeout=5)
+            assert r_busy.status_code == 503
+            assert r_busy.json()["error"] == "server_busy"
+        finally:
+            http2.close()
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

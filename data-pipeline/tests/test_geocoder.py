@@ -686,3 +686,139 @@ def test_g04_compact_cache_and_prune_stale_and_g06_floor_naver_retry_after(
     ra_kakao = KakaoGeocoderClient("key", session=RetryAfterSession(), max_retries=1, retry_backoff_seconds=0.5)  # type: ignore[arg-type]
     assert ra_kakao.geocode_address("전라남도 여수시 중앙로 1") == pytest.approx((34.7604, 127.6622))
     assert slept == [3.0]
+
+
+def test_b1_b3_b4_b5_road_ho_preservation_emd_keyword_naver_sigungu_and_session_cache(tmp_path: Path):
+    """B-1('1호광장로' 보존), B-3(동명 혼재 도로명 정리·읍면동 우선 키워드·일반명사 차단),
+    B-4(네이버 SIGUGUN 검증), B-5(동일 주소 세션 캐시 및 캐시 미기록 체크포인트 생략) 검증."""
+    from pipeline.geocoder import NaverGeocoderClient
+
+    # B-1: '1호광장로 10'이 호수 정규식에 절단되지 않고, '201호실'은 정상 제거되어야 함
+    q_ho_road = dict(
+        build_fallback_address_queries("전남광주통합특별시 목포시 1호광장로 10 201호실", "목포시")
+    )
+    assert q_ho_road["stage3_core_road"] == "목포시 1호광장로 10"
+
+    # B-3(1): 도로명 앞 법정동 혼재 주소('여수시 학동 시청로 10')에서 동명 제거 보조 도로명 추출
+    q_dong_road = dict(
+        build_fallback_address_queries("전남광주통합특별시 여수시 학동 시청로 10 2층", "여수시")
+    )
+    assert q_dong_road["stage3_core_road_clean"] == "여수시 시청로 10"
+
+    # B-3(2): 카카오 키워드 검색에서 preferred_eupmyeondong 일치 문서를 최우선 선택
+    class EmdResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {
+                "documents": [
+                    {
+                        "x": "127.4900",
+                        "y": "34.9500",
+                        "address_name": "전남 순천시 조례동 10",
+                        "road_address_name": "전남 순천시 백강로 10",
+                    },
+                    {
+                        "x": "127.5150",
+                        "y": "34.9480",
+                        "address_name": "전남 순천시 연향동 20",
+                        "road_address_name": "전남 순천시 연향번영길 20",
+                    },
+                ]
+            }
+
+    class FakeKakaoSess:
+        def get(self, *args, **kwargs):
+            return EmdResp()
+
+    kakao = KakaoGeocoderClient("key", session=FakeKakaoSess(), max_retries=0)  # type: ignore[arg-type]
+    coords = kakao.geocode_keyword("순천시 현대아파트", expected_sigungu="순천시", preferred_eupmyeondong="연향동")
+    assert coords == pytest.approx((34.9480, 127.5150))
+
+    # B-3(3): 일반명사 상호('서점')는 읍면동 없이 시·군 단독 키워드 매칭을 차단
+    class KwSpyClient(BaseGeocoderClient):
+        supports_keyword_search = True
+
+        def __init__(self) -> None:
+            self.kw_queries: list[str] = []
+
+        def geocode_address(self, query: str, expected_sigungu: Optional[str] = None):
+            return None
+
+        def geocode_keyword(
+            self,
+            keyword: str,
+            expected_sigungu: Optional[str] = None,
+            preferred_eupmyeondong: Optional[str] = None,
+        ):
+            self.kw_queries.append(keyword)
+            return (34.9506, 127.4872)
+
+    kw_spy = KwSpyClient()
+    generic_store = NormalizedStore(
+        "gen1", 1, "서점", "EDUCATION", "서점", "순천시", "전남광주통합특별시 순천시 알수없는길 9"
+    )
+    gen_res, _ = StoreGeocoder(
+        client=kw_spy,
+        cache=GeocodeCache(tmp_path / "gen_cache.json"),
+        request_delay_seconds=0.0,
+    ).geocode_store(generic_store)
+    assert gen_res.latitude is None
+    assert kw_spy.kw_queries == []
+
+    # B-4: NaverGeocoderClient가 expected_sigungu(SIGUGUN) 일치 주소를 선택하고 타 시·군을 차단
+    class NaverResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {
+                "addresses": [
+                    {
+                        "x": "126.9150",
+                        "y": "35.1460",
+                        "roadAddress": "광주광역시 동구 중앙로 10",
+                        "addressElements": [{"types": ["SIGUGUN"], "longName": "동구", "shortName": "동구"}],
+                    },
+                    {
+                        "x": "127.6622",
+                        "y": "34.7604",
+                        "roadAddress": "전라남도 여수시 중앙로 10",
+                        "addressElements": [{"types": ["SIGUGUN"], "longName": "여수시", "shortName": "여수"}],
+                    },
+                ]
+            }
+
+    class FakeNaverSess:
+        def get(self, *args, **kwargs):
+            return NaverResp()
+
+    naver = NaverGeocoderClient("id", "secret", session=FakeNaverSess(), max_retries=0)  # type: ignore[arg-type]
+    assert naver.geocode_address("중앙로 10", expected_sigungu="여수시") == pytest.approx((34.7604, 127.6622))
+    assert naver.geocode_address("중앙로 10", expected_sigungu="목포시") is None
+
+    # B-5: 동일 주소(같은 상가 건물) 다수 매장은 세션 내 주소 캐시로 API 1회만 호출
+    class CountingAddrClient(BaseGeocoderClient):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def geocode_address(self, query: str, expected_sigungu: Optional[str] = None):
+            self.calls += 1
+            return (34.8165, 126.4634)
+
+    addr_client = CountingAddrClient()
+    same_bldg_stores = [
+        NormalizedStore("b1", 1, "남악서점", "EDUCATION", "서점", "무안군", "전남광주통합특별시 무안군 삼향읍 남악3로 82 1층"),
+        NormalizedStore("b2", 2, "남악피아노", "CAREER_APTITUDE", "학원", "무안군", "전남광주통합특별시 무안군 삼향읍 남악3로 82 1층"),
+        NormalizedStore("b3", 3, "남악안경", "OPTICAL", "안경점", "무안군", "전남광주통합특별시 무안군 삼향읍 남악3로 82 1층"),
+    ]
+    b_stats = StoreGeocoder(
+        client=addr_client,
+        cache=GeocodeCache(tmp_path / "bldg_cache.json"),
+        request_delay_seconds=0.0,
+    ).geocode_all(same_bldg_stores)
+    assert addr_client.calls == 1
+    assert b_stats.succeeded == 3
+    assert b_stats.cache_hits == 2
+    assert all(s.latitude == pytest.approx(34.8165) for s in same_bldg_stores)

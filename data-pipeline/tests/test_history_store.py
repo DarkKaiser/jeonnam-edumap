@@ -705,3 +705,123 @@ def test_d01_selective_upsert_and_failure_dedup_and_d02_meta_update_and_deleted_
     assert ok_detail is not None
     assert ok_detail["store"]["lastSeenRunId"] == r4
     assert ok_detail["store"]["lastUpdatedAt"] is None
+
+
+def test_c1_c2_b2_no_full_table_update_and_preserve_reused_meta_and_drop_dead_indexes(tmp_path: Path):
+    """C-1(no_change 시 stores_master 전건 UPDATE 제거 + 조회 시 최신 완료 회차 매핑),
+    C-2(미사용 인덱스 제거), B-2(reused 시 기존 geocode_stage/matched_query 보존) 검증."""
+    import sqlite3
+
+    db_path = tmp_path / "history" / "edumap_history.db"
+    store = HistoryStore(db_path)
+
+    # C-2: 레거시 미사용 인덱스를 생성해두고 재초기화 시 자동 DROP 검증
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE INDEX idx_stores_master_name ON stores_master(name)")
+        conn.execute("CREATE INDEX idx_sync_runs_started ON sync_runs(started_at DESC, id DESC)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = HistoryStore(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        all_indexes = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+        }
+        assert "idx_stores_master_name" not in all_indexes
+        assert "idx_sync_runs_started" not in all_indexes
+    finally:
+        conn.close()
+
+    t1 = datetime(2026, 12, 1, 9, 0, 0, tzinfo=KST)
+    t2 = t1 + timedelta(days=7)
+    s1 = _store("s1", "여수서점")
+
+    r1 = store.start_run(mode="initial", trigger_source="scheduler", started_at=t1)
+    store.complete_run(
+        r1,
+        changed=True,
+        version="v1",
+        total_count=1,
+        added_count=1,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=0,
+            api_calls=1,
+            succeeded=1,
+            failed=0,
+            store_results={
+                "s1": GeocodeResult(34.7604, 127.6622, matched_query="여수시 중앙로 1", stage="stage1_official"),
+            },
+        ),
+        merged_stores=[s1],
+        added_ids={"s1"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t1 + timedelta(seconds=1),
+    )
+
+    # r2: no_change + 캐시 초기화로 stage='reused', matched_query=None 전달
+    r2 = store.start_run(mode="full", trigger_source="scheduler", started_at=t2)
+    store.complete_run(
+        r2,
+        changed=False,
+        version="v1",
+        total_count=1,
+        added_count=0,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=1,
+        ungeocoded_count=0,
+        elapsed_seconds=0.5,
+        geocode_stats=GeocodeStats(
+            total=1,
+            cache_hits=1,
+            api_calls=0,
+            succeeded=1,
+            failed=0,
+            store_results={
+                "s1": GeocodeResult(34.7604, 127.6622, matched_query=None, stage="reused"),
+            },
+        ),
+        merged_stores=[s1],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t2 + timedelta(seconds=1),
+    )
+
+    # C-1: 물리 테이블의 s1 행은 불필요하게 UPDATE되지 않아 last_seen_run_id가 r1 그대로 유지
+    conn = sqlite3.connect(str(db_path))
+    try:
+        raw_row = conn.execute(
+            "SELECT last_seen_run_id, geocode_stage, geocode_matched_query FROM stores_master WHERE id = 's1'"
+        ).fetchone()
+        assert raw_row == (r1, "stage1_official", "여수시 중앙로 1")
+    finally:
+        conn.close()
+
+    # 그러나 조회 API(get_store_detail, list_stores)는 최신 완료 회차 r2로 동적 매핑 + B-2 메타 보존
+    detail = store.get_store_detail("s1")
+    assert detail is not None
+    assert detail["store"]["lastSeenRunId"] == r2
+    assert detail["store"]["geocodeStage"] == "stage1_official"
+    assert detail["store"]["geocodeMatchedQuery"] == "여수시 중앙로 1"
+    listed = store.list_stores()
+    assert listed["items"][0]["lastSeenRunId"] == r2
+
+    # 완료 회차 필터링(completed_only=True) 검증
+    rf = store.start_run(mode="full", trigger_source="scheduler", started_at=t2 + timedelta(hours=1))
+    store.fail_run(rf, error_type="JgeFetchError", error_message="err", elapsed_seconds=0.1)
+    assert store.list_runs(completed_only=False)["total"] == 3
+    completed = store.list_runs(completed_only=True)
+    assert completed["total"] == 2
+    assert all(item["status"] in ("success", "no_change") for item in completed["items"])

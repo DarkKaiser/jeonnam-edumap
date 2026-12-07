@@ -87,7 +87,38 @@ def _build_geocoder_client(provider: str) -> BaseGeocoderClient:
     return KakaoGeocoderClient(rest_api_key=os.getenv("KAKAO_REST_API_KEY", ""))
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return int(val.strip())
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val.strip())
+    except ValueError:
+        return default
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    data_dir = Path((os.getenv("DATA_DIR") or "/data").strip() or "/data")
+    default_geocoder = (os.getenv("GEOCODER_PROVIDER") or "kakao").strip().lower()
+    if default_geocoder not in ("kakao", "naver", "none"):
+        default_geocoder = "kakao"
     parser = argparse.ArgumentParser(
         description="전남학생교육수당 사용처 수집·정규화·지오코딩 및 정적 번들 빌더"
     )
@@ -111,7 +142,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--retry-failed-days",
         type=int,
-        default=int(os.getenv("GEOCODE_FAILED_RETRY_DAYS", "14") or "14"),
+        default=max(0, _env_int("GEOCODE_FAILED_RETRY_DAYS", 14)),
         help="실패 캐시 재시도 쿨다운 일수 (기본: 14일, 0이면 즉시 재시도)",
     )
     parser.add_argument(
@@ -123,31 +154,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--delay",
         type=float,
-        default=float(os.getenv("FETCH_DELAY_SECONDS", "0.4")),
+        default=max(0.0, _env_float("FETCH_DELAY_SECONDS", 0.4)),
         help="페이지 요청 간 대기 시간(초)",
     )
     parser.add_argument(
         "--geocoder",
         choices=("kakao", "naver", "none"),
-        default=os.getenv("GEOCODER_PROVIDER", "kakao"),
+        default=default_geocoder,
         help="지오코딩 공급자 (기본: kakao)",
     )
     parser.add_argument(
         "--checkpoint-every",
         type=int,
-        default=int(os.getenv("CHECKPOINT_EVERY", "100")),
+        default=max(1, _env_int("CHECKPOINT_EVERY", 100)),
         help="지오코딩 캐시 중간 저장 주기(건수)",
     )
     parser.add_argument(
         "--cache",
         type=Path,
-        default=Path(os.getenv("DATA_DIR", "/data")) / "cache" / "geocode_cache.json",
+        default=data_dir / "cache" / "geocode_cache.json",
         help="지오코딩 영속 캐시 JSON 파일 경로",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path(os.getenv("DATA_DIR", "/data")) / "public",
+        default=data_dir / "public",
         help="manifest.json 및 stores.json.gz 출력 디렉토리",
     )
     parser.add_argument(
@@ -168,23 +199,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="완료/오류 시 notify-server로 알림 발송",
     )
     return parser.parse_args(argv)
-
-
-def _env_bool(name: str, default: bool = False) -> bool:
-    val = os.getenv(name)
-    if val is None or not val.strip():
-        return default
-    return val.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _env_float(name: str, default: float) -> float:
-    val = os.getenv(name)
-    if val is None or not val.strip():
-        return default
-    try:
-        return float(val.strip())
-    except ValueError:
-        return default
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -86,7 +86,7 @@ data-pipeline/
 ├── scripts/
 │   ├── build_dataset.py                # 수동 수집(jge/file)·지오코딩·번들 생성 CLI
 │   └── generate_seed.py                # 안드로이드 내장용 seed_stores.json 생성 스크립트
-└── tests/                              # pytest 단위·통합 테스트 (69개 테스트)
+└── tests/                              # pytest 단위·통합 테스트 (75개 테스트)
 ```
 
 ---

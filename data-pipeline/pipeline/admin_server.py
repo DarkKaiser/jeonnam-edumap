@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
@@ -54,6 +55,17 @@ _ADMIN_CSP = (
     "form-action 'self'"
 )
 MAX_REQUEST_BODY_BYTES = 64 * 1024  # 64KB
+DEFAULT_ADMIN_MAX_WORKERS = 16
+_ADMIN_BUSY_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Content-Length: 25\r\n"
+    b"Retry-After: 5\r\n"
+    b"Connection: close\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\n\r\n"
+    b'{"error":"server_busy"}\r\n'
+)
 
 
 class AdminHTTPServer(ThreadingHTTPServer):
@@ -75,6 +87,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         scheduler: Optional[BackgroundSyncScheduler] = None,
         ui_dir: Optional[Path] = None,
         sync_lock_path: Optional[Path] = None,
+        max_workers: int = DEFAULT_ADMIN_MAX_WORKERS,
     ) -> None:
         self.history_store = history_store
         self.sync_state = sync_state
@@ -83,6 +96,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.log_dir = log_dir
         self.scheduler = scheduler
         self.ui_dir = ui_dir or (Path(__file__).resolve().parent / "admin_ui")
+        self.max_workers = max(1, int(max_workers))
+        self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
         if sync_lock_path is not None:
             self.sync_lock_path: Optional[Path] = sync_lock_path
         elif scheduler is not None:
@@ -90,6 +105,29 @@ class AdminHTTPServer(ThreadingHTTPServer):
         else:
             self.sync_lock_path = None
         super().__init__(server_address, AdminRequestHandler)
+
+    def process_request(self, request, client_address) -> None:
+        """동시 처리 스레드 상한을 제한해 관리자 포트 연결 폭주 시 리소스 고갈을 방지한다."""
+        if not self._worker_semaphore.acquire(blocking=False):
+            try:
+                request.settimeout(2.0)
+                request.sendall(_ADMIN_BUSY_503_RESPONSE)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_semaphore.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_semaphore.release()
 
 
 class AdminRequestHandler(BaseHTTPRequestHandler):
@@ -122,6 +160,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             {"error": "method_not_allowed"},
             extra_headers=[("Allow", "GET, POST")],
         )
+
+    def do_HEAD(self) -> None:
+        self._send_method_not_allowed()
 
     def do_PUT(self) -> None:
         self._send_method_not_allowed()
@@ -376,9 +417,18 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/runs":
                 page = self._query_int(params, "page", 1, maximum=10000)
                 page_size = self._query_int(params, "page_size", 30, maximum=200)
+                completed_only = (self._query_str(params, "completed_only") or "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
                 self._send_json(
                     HTTPStatus.OK,
-                    self.server.history_store.list_runs(page=page, page_size=page_size),
+                    self.server.history_store.list_runs(
+                        page=page,
+                        page_size=page_size,
+                        completed_only=completed_only,
+                    ),
                 )
                 return
 
@@ -618,6 +668,13 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.server.scheduler.is_running_locally():
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "sync_already_running", "message": "이미 데이터 수집이 진행 중입니다."},
+            )
+            return
+
         if self.server.sync_lock_path is not None and SyncProcessLock.is_locked(
             self.server.sync_lock_path
         ):
@@ -853,6 +910,19 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
         except OSError as exc:
+            logger.warning("[admin] 로그 다운로드 실패 (%s): %s", target.name, exc)
             if headers_sent:
                 self.close_connection = True
-            logger.warning("[admin] 로그 다운로드 실패 (%s): %s", target.name, exc)
+            else:
+                status = (
+                    HTTPStatus.NOT_FOUND
+                    if isinstance(exc, FileNotFoundError)
+                    else HTTPStatus.INTERNAL_SERVER_ERROR
+                )
+                err_code = "log_file_not_found" if status == HTTPStatus.NOT_FOUND else "log_download_failed"
+                err_msg = (
+                    "요청한 로그 파일을 찾을 수 없습니다."
+                    if status == HTTPStatus.NOT_FOUND
+                    else "로그 파일을 다운로드하는 중 오류가 발생했습니다."
+                )
+                self._send_json(status, {"error": err_code, "message": err_msg})

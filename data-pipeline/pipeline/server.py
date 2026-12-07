@@ -33,12 +33,25 @@ from pipeline.logging_config import configure_logging
 from pipeline.notifier import BaseNotifier, NoOpNotifier, create_notifier_from_env
 from pipeline.scheduler import (
     BackgroundSyncScheduler,
+    SyncProcessLock,
     SyncState,
     execute_sync,
     load_min_retention_ratio_from_env,
 )
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_WORKERS = 32
+_BUSY_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Content-Length: 25\r\n"
+    b"Retry-After: 5\r\n"
+    b"Connection: close\r\n"
+    b"Cache-Control: no-cache\r\n"
+    b"X-Content-Type-Options: nosniff\r\n\r\n"
+    b'{"error":"server_busy"}\r\n'
+)
 
 
 class EduMapHTTPServer(ThreadingHTTPServer):
@@ -55,11 +68,14 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         sync_state: SyncState,
         build_meta: dict,
         notifier: Optional[BaseNotifier] = None,
+        max_workers: int = DEFAULT_MAX_WORKERS,
     ) -> None:
         self.public_dir = public_dir
         self.sync_state = sync_state
         self.build_meta = build_meta
         self.notifier = notifier or NoOpNotifier()
+        self.max_workers = max(1, int(max_workers))
+        self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
         self._etag_lock = threading.Lock()
         # key(path str) -> (st_mtime_ns, st_size, etag)
         self._etag_cache: dict[str, tuple[int, int, str]] = {}
@@ -67,6 +83,29 @@ class EduMapHTTPServer(ThreadingHTTPServer):
         # key((path, exc_type)) -> last_notified_monotonic
         self._error_notify_last: dict[tuple[str, str], float] = {}
         super().__init__(server_address, EduMapRequestHandler)
+
+    def process_request(self, request, client_address) -> None:
+        """동시 처리 스레드 상한을 제한해 연결 폭주·Slowloris 시 OOM을 방지한다."""
+        if not self._worker_semaphore.acquire(blocking=False):
+            try:
+                request.settimeout(2.0)
+                request.sendall(_BUSY_503_RESPONSE)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_semaphore.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_semaphore.release()
 
     def notify_error_with_cooldown(
         self,
@@ -295,10 +334,11 @@ class EduMapRequestHandler(BaseHTTPRequestHandler):
                         remaining -= len(chunk)
         except (FileNotFoundError, IsADirectoryError):
             self._send_json(
-                HTTPStatus.NOT_FOUND,
+                HTTPStatus.SERVICE_UNAVAILABLE,
                 {"error": "dataset_not_ready"},
                 cache_control="no-cache",
                 head_only=head_only,
+                extra_headers=[("Retry-After", "60")],
             )
 
     def _send_json(
@@ -407,9 +447,16 @@ def main() -> None:
     )
 
     history_store = HistoryStore(history_dir / "edumap_history.db")
-    interrupted = history_store.mark_interrupted_runs()
-    if interrupted > 0:
-        logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
+    sync_lock_path = data_dir / ".sync.lock"
+    if SyncProcessLock.is_locked(sync_lock_path):
+        logger.warning(
+            "다른 프로세스가 수집 락(%s)을 점유 중이어서 running 회차 중단 정리를 건너뜁니다.",
+            sync_lock_path,
+        )
+    else:
+        interrupted = history_store.mark_interrupted_runs()
+        if interrupted > 0:
+            logger.warning("이전 비정상 종료로 남아 있던 수집 실행 %d건을 중단 상태로 정리했습니다.", interrupted)
 
     sync_state = SyncState(public_dir)
     sync_state.set_schedule_meta(
