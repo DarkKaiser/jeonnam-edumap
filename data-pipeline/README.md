@@ -9,7 +9,7 @@
 ### 1. 크롤링 · 정규화 · 지오코딩 파이프라인
 - **공식 12개 카테고리 1:1 전체 재동기화**: `jge.go.kr`의 `searchCate1` 12개 분류별 전체 수집 + 미분류 누락 자동 보완 + 정규화 기반 12자리 안정 해시 ID(`시·군|상호명|주소`) 병합
   - 기존 유효 좌표는 재활용하며, 실제 데이터 변동이 0건(`no_change`)이면 번들 재빌드·알림을 생략합니다.
-  - 0건 수집 또는 기존 건수 대비 50% 미만 급감 시 기존 정상 번들을 보호합니다.
+  - 0건 수집 또는 기존 건수 대비 최소 유지 비율(`MIN_RETENTION_RATIO`, 기본 70%) 미만 급감 시 기존 정상 번들을 보호합니다.
 - **전남광주통합특별시 주소 정규화 & 업종 분류**:
   - 오타 광역 접두사(`광주통합특별시`, `전남광주특별통합시`, `전감광주통합특별시`, `잔라남도`, `광주통합` 등), 시·군명 누락, `완도군.읍`·구 지번(`1050의 1` → `1050-1`)을 자동 보정하며, `광양시청로`·`전남도청로`·`전남대로`처럼 도로명에 시·군명·`전남`이 포함된 주소는 훼손하지 않습니다.
   - 미분류 매장의 원본 업종 판별 시 영문 약어(`IT`, `SRT`) 단어 경계 매칭 및 `도서대여` 복합 예외를 적용합니다.
@@ -80,13 +80,13 @@ data-pipeline/
 │   ├── server.py                       # 공개 HTTP 서버(:18080) 및 메인 엔트리포인트
 │   ├── admin_auth.py                   # PBKDF2 해시, 세션, CSRF, 브루트포스 방어
 │   ├── admin_server.py                 # 내부 관리자 대시보드 HTTP 서버(:18081)
-│   ├── admin_ui/                       # 대시보드 정적 UI (index.html, login.html, styles.css, app.js)
+│   ├── admin_ui/                       # 대시보드 정적 UI (index.html, login.html, styles.css, app.js, login.js, theme-init.js)
 │   ├── logging_config.py               # KST 일자·용량 하이브리드 로테이션 로깅 설정
 │   └── notifier.py                     # notify-server REST API 클라이언트
 ├── scripts/
 │   ├── build_dataset.py                # 수동 수집(jge/file)·지오코딩·번들 생성 CLI
 │   └── generate_seed.py                # 안드로이드 내장용 seed_stores.json 생성 스크립트
-└── tests/                              # pytest 단위·통합 테스트 (54개 테스트)
+└── tests/                              # pytest 단위·통합 테스트 (69개 테스트)
 ```
 
 ---
@@ -100,7 +100,7 @@ data-pipeline/
 | 기본 서버 | `SERVER_HOST`, `SERVER_PORT`, `DATA_DIR` | `0.0.0.0`, `18080`, `/data` | 공개 HTTP 서버 바인딩 및 영속 데이터 루트 |
 | 지오코딩 | `GEOCODER_PROVIDER`, `KAKAO_REST_API_KEY` | `kakao`, `""` | 지오코딩 공급자(`kakao`/`naver`/`none`) 및 API 키 |
 | 지오코딩 | `CHECKPOINT_EVERY`, `GEOCODE_FAILED_RETRY_DAYS` | `100`, `14` | 캐시 체크포인트 주기(건), 실패 캐시 재시도 쿨다운(일) |
-| 스케줄 | `SYNC_INTERVAL_HOURS`, `RUN_ON_STARTUP_IF_EMPTY`, `FETCH_DELAY_SECONDS` | `168`, `true`, `0.4` | 정기 수집 주기(시간), 초기 빈 번들 시 즉시 수집, 요청 간격(초) |
+| 스케줄 | `SYNC_INTERVAL_HOURS`, `RUN_ON_STARTUP_IF_EMPTY`, `FETCH_DELAY_SECONDS`, `MIN_RETENTION_RATIO` | `168`, `true`, `0.4`, `0.70` | 정기 수집 주기(시간), 초기 빈 번들 시 즉시 수집, 요청 간격(초), 급감 보호 최소 유지 비율 |
 | 알림 | `NOTIFY_API_URL`, `NOTIFY_APP_KEY`, `NOTIFY_APPLICATION_ID` | `""`, `""`, `jeonnam-edumap-server` | `notify-server` REST API 연동 설정 |
 | 알림 | `NOTIFY_ON_SUCCESS`, `NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD` | `true`, `0.10` | 갱신 성공 요약 알림 여부, 지오코딩 실패율 경고 임계치 |
 | 로깅 | `LOG_ENABLED`, `LOG_LEVEL`, `LOG_MAX_BYTES`, `LOG_BACKUP_COUNT`, `LOG_MAX_TOTAL_MB` | `true`, (자동), `10485760`, `30`, `256` | 파일 로깅 활성/레벨, 단일 파일 상한, 백업 개수·총 용량 상한(MB) |
@@ -181,6 +181,33 @@ docker exec jeonnam-edumap-server python -m scripts.build_dataset --source file 
 tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.log
 tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.error.log
 ```
+
+### 6. 운영 데이터 완전 초기화 및 처음부터 재수집
+
+지오코딩 로직 변경 등으로 기존 좌표 캐시·번들·이력 DB를 모두 비우고 처음부터 깨끗하게 재수집하려면 아래 순서로 진행합니다.
+
+> **주의**:
+> - `Jenkinsfile`은 `main` 브랜치를 배포하므로, 코드 변경 사항이 있다면 **먼저 `main` 브랜치에 머지**한 뒤 진행하세요.
+> - `/usr/local/docker/jeonnam-edumap` 디렉토리 자체를 삭제·재생성하면 소유자가 `root:root`로 바뀌어 컨테이너(`appuser`, `1000:1000`) 쓰기 오류가 발생합니다. **하위 파일만 삭제**하고 소유권을 `1000:1000`으로 유지하세요.
+> - `docker-entrypoint.sh`가 컨테이너 최초 기동 시 `/docker-entrypoint/dist/...env`를 `mv -f`로 이동하므로, `.env`까지 삭제했다면 반드시 **Jenkins 재배포(새 컨테이너 생성)**로 기동해야 설정 파일이 다시 배치됩니다.
+> - 전체 최초 수집(약 1.1만 건 지오코딩) 완료 전까지(약 15~30분) `/manifest.json`, `/stores.json.gz`는 `503`을 반환하므로 비활성 시간대 진행을 권장합니다.
+
+```bash
+# 1. 기존 컨테이너 중지 (진행 중인 수집·DB 쓰기 충돌 방지)
+docker stop jeonnam-edumap-server
+
+# 2. 영속 데이터 전체 삭제 (cache / public / history / logs / 락 파일)
+sudo rm -rf /usr/local/docker/jeonnam-edumap/cache/* \
+            /usr/local/docker/jeonnam-edumap/public/* \
+            /usr/local/docker/jeonnam-edumap/history/* \
+            /usr/local/docker/jeonnam-edumap/logs/* \
+            /usr/local/docker/jeonnam-edumap/.sync.lock
+
+# 3. 소유권 확인 (비루트 컨테이너 사용자 1000:1000)
+sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
+```
+
+이후 **Jenkins Pipeline 빌드를 실행**하면 새 이미지의 `.env`가 `chmod 600`으로 자동 배치되고, `RUN_ON_STARTUP_IF_EMPTY=true` 설정에 따라 최초 전체 수집이 즉시 시작됩니다. 진행 상황은 관리자 대시보드(`http://<라즈베리파이_내부IP>:18081`) 또는 로그(`tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.log`)에서 실시간 확인할 수 있습니다.
 
 ---
 
