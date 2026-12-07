@@ -268,10 +268,25 @@ fun MainScreen(
 
             // 전체 화면 검색 오버레이
             if (uiState.isSearchActive) {
+                val activeFilters = buildList {
+                    if (uiState.filter.onlyBookmarked) add("즐겨찾기")
+                    uiState.filter.selectedSigungu?.let { add(it) }
+                    if (uiState.filter.selectedCategories.isNotEmpty()) {
+                        val catText = if (uiState.filter.selectedCategories.size == 1) {
+                            uiState.filter.selectedCategories.first().shortLabel
+                        } else {
+                            "업종 ${uiState.filter.selectedCategories.size}개"
+                        }
+                        add(catText)
+                    }
+                }.joinToString(" · ").ifBlank { null }
+
                 SearchOverlayScreen(
                     query = uiState.filter.query,
                     recentSearches = uiState.recentSearches,
                     results = uiState.searchResults,
+                    showResultsWhenBlank = uiState.filter.selectedSigungu == JeonnamSigungu.OUTSIDE_JEONNAM,
+                    activeFilterSummary = activeFilters,
                     onQueryChange = viewModel::onQueryChanged,
                     onSubmitSearch = viewModel::onSearchSubmit,
                     onRecentClick = { term ->

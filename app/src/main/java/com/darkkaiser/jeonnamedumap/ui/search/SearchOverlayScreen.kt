@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.domain.model.Store
@@ -54,6 +56,8 @@ fun SearchOverlayScreen(
     query: String,
     recentSearches: List<String>,
     results: List<Store>,
+    showResultsWhenBlank: Boolean = false,
+    activeFilterSummary: String? = null,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onRecentClick: (String) -> Unit,
@@ -63,6 +67,7 @@ fun SearchOverlayScreen(
     onToggleBookmark: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val shouldShowResults = query.isNotBlank() || showResultsWhenBlank
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -156,48 +161,93 @@ fun SearchOverlayScreen(
                 HorizontalDivider()
             }
 
-            // 결과 요약 헤더
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "전체 검색 결과 ${results.size}곳 (위치 미확인 포함)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (results.isEmpty()) {
+            if (!shouldShowResults) {
+                // 검색어 입력 전: 최근 검색어 아래 깔끔한 검색 안내만 표시
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(32.dp),
+                        .padding(horizontal = 28.dp, vertical = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = "일치하는 사용처가 없습니다.",
-                        style = MaterialTheme.typography.titleSmall,
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(44.dp),
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "검색어나 활성화된 업종·지역 필터를 확인해 보세요.",
+                        text = "사용처를 검색해 보세요",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "상호명, 업종, 도로명 주소 또는 시·군 이름으로\n전남 전체 사용처를 빠르게 찾을 수 있습니다.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!activeFilterSummary.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = "적용 중인 필터: $activeFilterSummary",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 결과 요약 헤더
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "검색 결과 ${results.size}곳 (위치 미확인 포함)",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(results, key = { it.id }) { store ->
-                        SearchResultRow(
-                            store = store,
-                            onClick = { onStoreClick(store) },
-                            onToggleBookmark = { onToggleBookmark(store.id) },
+
+                if (results.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "일치하는 사용처가 없습니다.",
+                            style = MaterialTheme.typography.titleSmall,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "검색어나 활성화된 업종·지역 필터를 확인해 보세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(results, key = { it.id }) { store ->
+                            SearchResultRow(
+                                store = store,
+                                onClick = { onStoreClick(store) },
+                                onToggleBookmark = { onToggleBookmark(store.id) },
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        }
                     }
                 }
             }
