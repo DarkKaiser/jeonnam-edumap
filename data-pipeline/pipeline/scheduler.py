@@ -200,6 +200,8 @@ class SyncState:
         self._sync_processed: int = 0
         self._sync_total: int = 0
         self._sync_progress_detail: Optional[str] = None
+        self._sync_started_monotonic: Optional[float] = None
+        self._sync_phase_started_monotonic: Optional[float] = None
         self._refresh_from_disk_locked(initial=True)
 
     def _current_manifest_mtime_ns(self) -> Optional[int]:
@@ -308,6 +310,9 @@ class SyncState:
             self._sync_processed = 0
             self._sync_total = 0
             self._sync_progress_detail = None
+            now = time.monotonic()
+            self._sync_started_monotonic = now
+            self._sync_phase_started_monotonic = now
 
     def set_progress(
         self,
@@ -318,6 +323,8 @@ class SyncState:
     ) -> None:
         """현재 진행 중인 수집·지오코딩 단계와 처리 건수를 스레드 안전하게 갱신한다."""
         with self._lock:
+            if phase != self._sync_phase or self._sync_phase_started_monotonic is None:
+                self._sync_phase_started_monotonic = time.monotonic()
             self._sync_phase = phase
             self._sync_processed = max(0, int(processed))
             self._sync_total = max(0, int(total))
@@ -331,6 +338,8 @@ class SyncState:
             self._sync_processed = 0
             self._sync_total = 0
             self._sync_progress_detail = None
+            self._sync_started_monotonic = None
+            self._sync_phase_started_monotonic = None
 
     def mark_succeeded(
         self,
@@ -343,6 +352,8 @@ class SyncState:
             self._sync_processed = 0
             self._sync_total = 0
             self._sync_progress_detail = None
+            self._sync_started_monotonic = None
+            self._sync_phase_started_monotonic = None
             self._last_sync_at = datetime.now(KST).isoformat(timespec="seconds")
             self._last_sync_status = "success"
             self._last_error = None
@@ -392,6 +403,8 @@ class SyncState:
             self._sync_processed = 0
             self._sync_total = 0
             self._sync_progress_detail = None
+            self._sync_started_monotonic = None
+            self._sync_phase_started_monotonic = None
             self._last_sync_at = datetime.now(KST).isoformat(timespec="seconds")
             self._last_sync_status = "failed"
             self._last_error = error_message
@@ -437,6 +450,16 @@ class SyncState:
                 "syncProcessed": self._sync_processed,
                 "syncTotal": self._sync_total,
                 "syncProgressDetail": self._sync_progress_detail,
+                "syncElapsedSeconds": (
+                    round(time.monotonic() - self._sync_started_monotonic, 1)
+                    if self._sync_in_progress and self._sync_started_monotonic is not None
+                    else None
+                ),
+                "syncPhaseElapsedSeconds": (
+                    round(time.monotonic() - self._sync_phase_started_monotonic, 1)
+                    if self._sync_in_progress and self._sync_phase_started_monotonic is not None
+                    else None
+                ),
             }
 
 

@@ -58,6 +58,12 @@
       <div class="sync-banner-bar">
         <div class="sync-banner-fill indeterminate" id="sync-progress-fill"></div>
       </div>
+      <div class="sync-banner-steps" id="sync-progress-steps" aria-label="수집 단계"></div>
+      <div class="sync-banner-meta">
+        <span id="sync-progress-elapsed">전체 경과 0초</span>
+        <span id="sync-progress-phase-elapsed"></span>
+        <span id="sync-progress-eta"></span>
+      </div>
     </section>
 
     <!-- 공통 상단 KPI 상태 바 -->
@@ -100,7 +106,8 @@
     <!-- 시·군별 / 업종별 분포 요약 (접이식, 클릭 시 전체 사용처 필터 점프) -->
     <section class="panel-card dist-card" id="distribution-section" aria-label="사용처 분포 요약">
       <div class="dist-header">
-        <div class="dist-header-left">
+        <div class="dist-header-left dist-toggle" id="btn-toggle-distribution" role="button" tabindex="0" aria-expanded="false" title="클릭하여 접기/펼치기">
+          <span class="dist-chevron" aria-hidden="true">▾</span>
           <h2 class="dist-title">사용처 분포 현황</h2>
           <span class="muted-count" id="dist-summary-meta">활성 사용처 기준 · 항목 클릭 시 해당 필터로 이동</span>
         </div>
@@ -109,9 +116,6 @@
             <button type="button" class="seg-btn active" data-dist-mode="sigungu">시·군별</button>
             <button type="button" class="seg-btn" data-dist-mode="category">업종별</button>
           </div>
-          <button id="btn-toggle-distribution" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">
-            펼치기 ▾
-          </button>
         </div>
       </div>
       <div id="distribution-body" class="dist-body hidden">

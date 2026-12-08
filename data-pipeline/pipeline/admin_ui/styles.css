@@ -1695,3 +1695,82 @@ a {
   opacity: 0.55;
   pointer-events: none;
 }
+
+.sync-banner-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.sync-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.sync-step b {
+  font-size: 10.5px;
+}
+
+.sync-step.done {
+  color: var(--green);
+}
+
+.sync-step.active {
+  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  font-weight: 700;
+}
+
+.sync-banner-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.sync-banner-meta span:empty {
+  display: none;
+}
+
+/* 분포 현황: 제목 영역 전체가 접기/펼치기 토글 */
+.dist-header-left.dist-toggle {
+  cursor: pointer;
+  user-select: none;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  border-radius: 6px;
+}
+
+.dist-header-left.dist-toggle:hover .dist-title {
+  color: var(--primary);
+}
+
+.dist-header-left.dist-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.dist-chevron {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  transform: rotate(-90deg);
+}
+
+.dist-toggle[aria-expanded="true"] .dist-chevron {
+  transform: rotate(0deg);
+}

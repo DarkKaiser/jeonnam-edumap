@@ -72,6 +72,61 @@
     } catch (_e) {}
   }
 
+  const SYNC_PHASE_ORDER = ["starting", "fetching", "normalizing", "geocoding", "building"];
+
+  function fmtDuration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds || 0)));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}시간 ${m}분 ${s}초`;
+    if (m > 0) return `${m}분 ${s}초`;
+    return `${s}초`;
+  }
+
+  function renderSyncSteps(activeIdx, labelMap) {
+    const el = document.getElementById("sync-progress-steps");
+    if (!el) return;
+    el.innerHTML = SYNC_PHASE_ORDER.map((p, i) => {
+      const cls = i < activeIdx ? "done" : i === activeIdx ? "active" : "";
+      const mark = i < activeIdx ? "✓" : String(i + 1);
+      return `<span class="sync-step ${cls}"><b>${mark}</b>${esc(labelMap[p] || p)}</span>`;
+    }).join("");
+  }
+
+  // 서버가 내려준 경과 시간에 클라이언트 경과분을 더해 1초 단위로 갱신(폴링 주기와 무관하게 흐르도록)
+  function tickSyncTiming() {
+    const t = state.syncTiming;
+    if (!t) return;
+    const drift = (Date.now() - t.receivedAt) / 1000;
+    const total = t.elapsed + drift;
+    const phase = t.phaseElapsed + drift;
+    const elapsedEl = document.getElementById("sync-progress-elapsed");
+    const phaseEl = document.getElementById("sync-progress-phase-elapsed");
+    const etaEl = document.getElementById("sync-progress-eta");
+    if (elapsedEl) elapsedEl.textContent = `전체 경과 ${fmtDuration(total)}`;
+    if (phaseEl) phaseEl.textContent = `현재 단계 ${fmtDuration(phase)}째`;
+    if (etaEl) {
+      if (t.total > 0 && t.processed > 0 && t.processed < t.total && phase >= 5) {
+        const remain = (phase / t.processed) * (t.total - t.processed);
+        etaEl.textContent = `예상 남은 시간 약 ${fmtDuration(remain)}`;
+      } else {
+        etaEl.textContent = "";
+      }
+    }
+  }
+
+  let syncTimingTimer = null;
+  function startSyncTimingTicker() {
+    if (syncTimingTimer) return;
+    syncTimingTimer = setInterval(tickSyncTiming, 1000);
+  }
+  function stopSyncTimingTicker() {
+    if (!syncTimingTimer) return;
+    clearInterval(syncTimingTimer);
+    syncTimingTimer = null;
+  }
+
   function fmtElapsed(seconds) {
     const sec = Number(seconds || 0);
     if (sec < 60) return `${sec.toFixed(1)}초`;
@@ -407,7 +462,7 @@
         fetching: "교육청 목록 수집 중",
         normalizing: "데이터 정규화 중",
         geocoding: "좌표 변환(지오코딩) 중",
-        building: "번들 및 이력 DB 반영 중",
+        building: "앱 배포 데이터·이력 DB 반영 중",
       };
       const phaseText = data.sync?.syncProgressDetail || phaseLabelMap[syncPhase] || "현재 백그라운드 수집 진행 중";
       const pct = syncTotal > 0 ? Math.min(100, (syncProcessed / syncTotal) * 100) : null;
@@ -436,7 +491,20 @@
       if (bannerEl) {
         if (inProgress) {
           bannerEl.classList.remove("hidden");
-          const stageTitle = phaseLabelMap[syncPhase] || "데이터 수집 진행 중";
+          const phaseIdx = SYNC_PHASE_ORDER.indexOf(syncPhase);
+          const stageName = phaseLabelMap[syncPhase] || "데이터 수집 진행 중";
+          const stageTitle = phaseIdx >= 0 ? `단계 ${phaseIdx + 1}/${SYNC_PHASE_ORDER.length} · ${stageName}` : stageName;
+          renderSyncSteps(phaseIdx, phaseLabelMap);
+          state.syncTiming = {
+            elapsed: Number(data.sync?.syncElapsedSeconds ?? 0),
+            phaseElapsed: Number(data.sync?.syncPhaseElapsedSeconds ?? 0),
+            receivedAt: Date.now(),
+            phase: syncPhase,
+            processed: syncProcessed,
+            total: syncTotal,
+          };
+          tickSyncTiming();
+          startSyncTimingTicker();
           document.getElementById("sync-progress-title").textContent = stageTitle;
           document.getElementById("sync-progress-detail").textContent =
             data.sync?.syncProgressDetail || "백그라운드에서 공식 사용처 데이터를 수집·반영하고 있습니다.";
@@ -447,12 +515,14 @@
             fillEl.classList.remove("indeterminate");
             fillEl.style.width = `${pct.toFixed(1)}%`;
           } else {
-            countEl.textContent = "진행 중...";
+            countEl.textContent = "처리 중 · 건수 집계 전";
             fillEl.classList.add("indeterminate");
             fillEl.style.width = "";
           }
         } else {
           bannerEl.classList.add("hidden");
+          state.syncTiming = null;
+          stopSyncTimingTicker();
         }
       }
 
@@ -609,7 +679,7 @@
     if (!bodyEl || !toggleBtn) return;
     bodyEl.classList.toggle("hidden", !state.distExpanded);
     toggleBtn.setAttribute("aria-expanded", state.distExpanded ? "true" : "false");
-    toggleBtn.textContent = state.distExpanded ? "접기 ▴" : "펼치기 ▾";
+    toggleBtn.title = state.distExpanded ? "클릭하여 접기" : "클릭하여 펼치기";
   }
 
   function renderDistribution() {
@@ -866,7 +936,7 @@
     if (!data.items.length) {
       const emptyMsg =
         run.status === "no_change"
-          ? "이번 수집 회차에서는 변동된 사용처가 없습니다 (기존 번들 유지)."
+          ? "이번 수집 회차에서는 변동된 사용처가 없습니다 (기존 앱 배포 데이터 유지)."
           : run.status === "failed"
           ? "수집 중 오류가 발생하여 반영된 변동 사용처가 없습니다."
           : "조건에 해당하는 변동 사용처가 없습니다.";
@@ -1513,7 +1583,7 @@
 
     const manualMetaHtml = manual
       ? `<div class="drawer-hint" style="margin-bottom:8px;">현재 수동 좌표 고정 중 · 수정자 <strong>${esc(manual.updatedBy)}</strong> · ${esc(fmtDateTime(manual.updatedAt))}${manual.memo ? ` · 메모: ${esc(manual.memo)}` : ""}</div>`
-      : `<div class="drawer-hint" style="margin-bottom:8px;">수동 좌표를 등록하면 매주 자동 수집 시에도 덮어쓰지 않고 최우선 유지되며 앱 번들에 즉시 반영됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>`;
+      : `<div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 저장 즉시 앱 배포 데이터(앱이 내려받는 사용처 파일)에도 반영됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>`;
 
     const timelineHtml = timeline.length
       ? timeline
@@ -1570,7 +1640,7 @@
 
       <div class="drawer-section">
         <h4>단건 지오코딩 재시도 / 커스텀 검색</h4>
-        <div class="drawer-hint">전체 수집을 기다리지 않고 이 매장 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 반영할 수 있습니다.</div>
+        <div class="drawer-hint">전체 수집을 기다리지 않고 이 매장 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장도 앱 배포 데이터에 즉시 반영되지만 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
         <div class="drawer-form-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${canRetry ? "" : "disabled"}>
             자동 지오코딩 재시도
@@ -1580,11 +1650,11 @@
           <input id="custom-geo-query" class="input" type="text" placeholder="수정할 주소 또는 상호 (예: ${esc(suggestedQuery)})" value="${esc(suggestedQuery)}" ${canRetry ? "" : "disabled"} />
         </div>
         <div class="drawer-form-actions">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="번들에 반영하지 않고 좌표만 먼저 조회해 지도에서 확인합니다">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="저장하지 않고 좌표만 먼저 조회해 지도에서 확인합니다">
             좌표 미리 조회
           </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-search" ${canRetry ? "" : "disabled"}>
-            쿼리로 검색·바로 반영
+            검색 후 바로 저장 (앱에 즉시 반영)
           </button>
         </div>
         ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다.</div>`}
@@ -1610,7 +1680,7 @@
             <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
           </div>
           <div class="drawer-form-actions">
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords">수동 좌표 저장 및 번들 반영</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords">수동 좌표로 고정 (앱에 즉시 반영)</button>
             ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords">수동 좌표 해제</button>` : ""}
           </div>
         </form>
@@ -1671,7 +1741,7 @@
       }
       const saveBtn = document.getElementById("btn-save-manual-coords");
       saveBtn.disabled = true;
-      saveBtn.textContent = "저장 및 번들 반영 중...";
+      saveBtn.textContent = "저장 및 앱 반영 중...";
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(s.id)}/manual-coords`, {
           method: "POST",
@@ -1685,13 +1755,13 @@
         if (err && err.message === "unauthorized") return;
         showToast(err?.message || "수동 좌표 저장에 실패했습니다.", true);
         saveBtn.disabled = false;
-        saveBtn.textContent = "수동 좌표 저장 및 번들 반영";
+        saveBtn.textContent = "수동 좌표로 고정 (앱에 즉시 반영)";
       }
     });
 
     // 수동 좌표 해제
     document.getElementById("btn-clear-manual-coords")?.addEventListener("click", async () => {
-      if (!window.confirm("수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 번들이 즉시 갱신됩니다.")) {
+      if (!window.confirm("수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.")) {
         return;
       }
       const delBtn = document.getElementById("btn-clear-manual-coords");
@@ -1745,7 +1815,7 @@
           }
           await refreshAfterStoreMutation();
         } else if (res.matched && !res.applied) {
-          // 미리 조회 성공: 수동 입력란에 좌표를 채우고 지도 미리보기 링크 제공 (번들 미변경)
+          // 미리 조회 성공: 수동 입력란에 좌표를 채우고 지도 미리보기 링크 제공 (저장 전)
           if (latInput) latInput.value = Number(res.latitude).toFixed(6);
           if (lngInput) lngInput.value = Number(res.longitude).toFixed(6);
           const previewItem = {
@@ -1760,10 +1830,14 @@
               <strong>좌표 미리 조회 성공 (아직 미반영)</strong>
               <div class="cell-mono" style="margin:4px 0;">${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} · ${esc(res.matchedQuery || customQuery)}</div>
               <div style="margin:6px 0;">${buildMapLinks(previewItem, { extended: true })}</div>
-              <div class="drawer-hint">위 지도 링크로 위치가 맞는지 확인한 뒤, 위의 <strong>수동 좌표 저장 및 번들 반영</strong>을 눌러 확정하세요.</div>
+              <div class="drawer-hint">위 지도 링크로 위치가 맞는지 확인한 뒤, 아래 버튼으로 확정하세요. (확정 전까지는 앱에 반영되지 않습니다)</div>
+              <div class="drawer-form-actions"><button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords">이 좌표를 수동 좌표로 확정</button></div>
             `;
           }
-          showToast("좌표를 미리 조회했습니다. 지도로 확인 후 저장해 주세요.");
+          document.getElementById("btn-apply-preview-coords")?.addEventListener("click", () => {
+            document.getElementById("manual-coords-form")?.requestSubmit();
+          });
+          showToast("좌표를 미리 조회했습니다. 지도로 확인 후 확정해 주세요.");
           if (retryBtn) retryBtn.disabled = false;
           if (previewBtn) previewBtn.disabled = false;
           if (customBtn) customBtn.disabled = false;
@@ -1978,12 +2052,20 @@
     });
 
     // 분포 현황 토글 & 모드 전환
-    document.getElementById("btn-toggle-distribution")?.addEventListener("click", () => {
+    const toggleDist = () => {
       state.distExpanded = !state.distExpanded;
       try {
         localStorage.setItem(DIST_EXPANDED_STORAGE_KEY, state.distExpanded ? "1" : "0");
       } catch (_e) {}
       applyDistExpandUi();
+    };
+    const distToggleEl = document.getElementById("btn-toggle-distribution");
+    distToggleEl?.addEventListener("click", toggleDist);
+    distToggleEl?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleDist();
+      }
     });
     document.querySelectorAll("#dist-mode-switch .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {

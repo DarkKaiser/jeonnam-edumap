@@ -1134,7 +1134,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             rebuilt,
         )
         msg = (
-            f"수동 좌표를 저장하고 앱 배포 번들({version})에 즉시 반영했습니다."
+            f"수동 좌표를 저장하고 앱 배포 데이터({version})에 즉시 반영했습니다."
             if rebuilt
             else "수동 좌표를 저장했습니다."
         )
@@ -1178,7 +1178,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             rebuilt,
         )
         msg = (
-            f"수동 좌표 지정을 해제하고 앱 배포 번들({version})을 갱신했습니다."
+            f"수동 좌표 지정을 해제하고 앱 배포 데이터({version})을 갱신했습니다."
             if rebuilt
             else "수동 좌표 지정을 해제했습니다."
         )
@@ -1312,7 +1312,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 "datasetVersion": version,
                 "message": (
                     (
-                        f"좌표를 찾아 앱 배포 번들({version})에 즉시 반영했습니다."
+                        f"좌표를 찾아 앱 배포 데이터({version})에 즉시 반영했습니다."
                         if rebuilt
                         else "좌표를 찾아 즉시 반영했습니다."
                     )
