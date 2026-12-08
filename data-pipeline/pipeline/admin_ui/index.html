@@ -84,13 +84,15 @@
         <div class="kpi-label-row">
           <span class="kpi-label">지오코딩 현황</span>
           <div class="kpi-label-badges">
-            <button type="button" class="kpi-manual-chip hidden" id="kpi-manual-badge" title="클릭하여 수동 지정 사용처만 모아보기">수동 0건</button>
             <span class="kpi-provider" id="kpi-geo-provider">-</span>
           </div>
         </div>
         <div class="kpi-value" id="kpi-geo-rate">-</div>
         <div class="progress-bar"><div class="progress-fill" id="kpi-geo-bar"></div></div>
-        <div class="kpi-sub" id="kpi-geo-sub">전체 0건 중 성공 0 · 실패 0</div>
+        <div class="kpi-sub-row">
+          <div class="kpi-sub" id="kpi-geo-sub">전체 0 · 성공 0 · 실패 0</div>
+          <button type="button" class="kpi-manual-chip hidden" id="kpi-manual-badge" title="클릭하여 수동 지정 사용처만 모아보기">수동 0건</button>
+        </div>
         <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 수집 이력 없음</div>
       </article>
     </section>

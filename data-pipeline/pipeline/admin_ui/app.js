@@ -497,13 +497,16 @@
       const failCount = Number(hist.activeUngeocodedCount || 0);
       const onlineUrlCount = Number(hist.activeOnlineUrlCount || 0);
       const manualCount = Number(hist.manualCoordinateCount || 0);
-      const onlineNote = onlineUrlCount > 0 ? ` (온라인 URL ${fmtNum(onlineUrlCount)}건 포함)` : "";
-      const manualNote = manualCount > 0 ? ` · 수동 지정 ${fmtNum(manualCount)}건` : "";
+      const onlineNote = onlineUrlCount > 0 ? ` (온라인 ${fmtNum(onlineUrlCount)})` : "";
       document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
       document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
       document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
-      document.getElementById("kpi-geo-sub").textContent =
-        `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}${onlineNote}${manualNote}`;
+      const geoSubEl = document.getElementById("kpi-geo-sub");
+      geoSubEl.textContent = `전체 ${fmtNum(hist.activeStoreCount)} · 성공 ${fmtNum(hist.activeGeocodedCount)}${onlineNote} · 실패 ${fmtNum(failCount)}`;
+      geoSubEl.title =
+        `전체 ${fmtNum(hist.activeStoreCount)}건 중 성공 ${fmtNum(hist.activeGeocodedCount)} · 실패 ${fmtNum(failCount)}` +
+        (onlineUrlCount > 0 ? ` (온라인 URL ${fmtNum(onlineUrlCount)}건 포함)` : "") +
+        (manualCount > 0 ? ` · 수동 지정 ${fmtNum(manualCount)}건` : "");
       const latestCompletedForMeta = hist.latestCompletedRun;
       document.getElementById("kpi-geo-sub-meta").textContent = latestCompletedForMeta
         ? `최근 수집: API ${fmtNum(latestCompletedForMeta.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompletedForMeta.geocodeCacheHits)}건`
@@ -1402,20 +1405,30 @@
     syncSelectedTableRow(storeId);
     updateDrawerNavUi();
 
+    const wasOpen = drawer.classList.contains("open");
     drawer.classList.add("open");
     drawer.setAttribute("aria-hidden", "false");
     backdrop.classList.add("open");
     backdrop.setAttribute("aria-hidden", "false");
-    document.getElementById("drawer-title").textContent = "불러오는 중...";
-    document.getElementById("drawer-badges").innerHTML = "";
-    document.getElementById("drawer-subtitle").textContent = storeId;
-    body.innerHTML = `<div class="empty-state">상세 정보를 불러오는 중입니다...</div>`;
+    // 이미 상세가 표시된 상태(이전/다음 이동)에서는 내용을 비우지 않고 흐리게만 표시해 깜빡임을 없앤다.
+    const keepContent = wasOpen && body.dataset.loaded === "1";
+    if (keepContent) {
+      body.classList.add("is-refreshing");
+    } else {
+      body.dataset.loaded = "0";
+      document.getElementById("drawer-title").textContent = "불러오는 중...";
+      document.getElementById("drawer-badges").innerHTML = "";
+      document.getElementById("drawer-subtitle").textContent = storeId;
+      body.innerHTML = `<div class="empty-state">상세 정보를 불러오는 중입니다...</div>`;
+    }
 
     let data;
     try {
       const resp = await apiFetch(`/api/stores/${encodeURIComponent(storeId)}`);
       if (mySeq !== drawerRequestSeq) return;
       if (!resp.ok) {
+        body.classList.remove("is-refreshing");
+        body.dataset.loaded = "0";
         body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
         return;
       }
@@ -1423,6 +1436,8 @@
     } catch (err) {
       if (err && err.message === "unauthorized") return;
       if (mySeq !== drawerRequestSeq) return;
+      body.classList.remove("is-refreshing");
+      body.dataset.loaded = "0";
       body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 불러오는 중 오류가 발생했습니다.</div>`;
       return;
     }
@@ -1456,6 +1471,9 @@
     const manual = data.manualCoordinate || null;
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
 
+    body.classList.remove("is-refreshing");
+    body.dataset.loaded = "1";
+    body.scrollTop = 0;
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").textContent = `ID: ${s.id} · 원본번호: #${s.sourceSeqNo}`;
     document.getElementById("drawer-badges").innerHTML = `

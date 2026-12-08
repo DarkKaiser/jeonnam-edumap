@@ -1658,3 +1658,32 @@ a {
   border: 1px solid var(--border);
   border-radius: 4px;
 }
+
+.kpi-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kpi-sub-row .kpi-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.kpi-sub-row .kpi-manual-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.drawer-body {
+  transition: opacity 0.12s ease;
+}
+
+.drawer-body.is-refreshing {
+  opacity: 0.55;
+  pointer-events: none;
+}
