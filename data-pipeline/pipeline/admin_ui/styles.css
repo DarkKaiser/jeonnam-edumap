@@ -1794,12 +1794,24 @@ a {
   background: #fbbf24;
   border-color: #fbbf24;
 }
-/* 툴바 내 입력·콤보박스·버튼 높이 통일 */
+/* 툴바 내 입력·콤보박스·체크박스 칩·버튼 높이 통일 */
 .toolbar .input,
 .toolbar .select,
+.toolbar .filter-check-chip,
 .toolbar .btn:not(.btn-sm) {
   box-sizing: border-box;
   height: 38px;
   padding-top: 0;
   padding-bottom: 0;
+}
+
+.toolbar .filter-check-chip {
+  padding-left: 12px;
+  padding-right: 12px;
+  font-size: 13px;
+}
+
+.toolbar .filter-check-chip input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
 }
