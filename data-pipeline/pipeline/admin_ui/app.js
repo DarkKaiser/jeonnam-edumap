@@ -168,6 +168,7 @@
   function showToast(msg, isError = false) {
     const el = document.getElementById("toast-banner");
     el.textContent = msg;
+    el.setAttribute("role", isError ? "alert" : "status");
     el.classList.toggle("toast-error", isError);
     el.classList.remove("hidden");
     clearTimeout(el._timer);
@@ -497,7 +498,7 @@
       const failCount = Number(hist.activeUngeocodedCount || 0);
       const onlineUrlCount = Number(hist.activeOnlineUrlCount || 0);
       const manualCount = Number(hist.manualCoordinateCount || 0);
-      const onlineNote = onlineUrlCount > 0 ? ` (온라인 ${fmtNum(onlineUrlCount)})` : "";
+      const onlineNote = onlineUrlCount > 0 ? ` (온라인 URL ${fmtNum(onlineUrlCount)})` : "";
       document.getElementById("kpi-geo-provider").textContent = data.sync?.geocoderProvider || "kakao";
       document.getElementById("kpi-geo-rate").textContent = `${rate.toFixed(1)}%`;
       document.getElementById("kpi-geo-bar").style.width = `${Math.min(100, Math.max(0, rate))}%`;
