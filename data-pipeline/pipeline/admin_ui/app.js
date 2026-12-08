@@ -1500,7 +1500,7 @@
       if (!resp.ok) {
         body.classList.remove("is-refreshing");
         body.dataset.loaded = "0";
-        body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 찾을 수 없습니다.</div>`;
+        body.innerHTML = `<div class="alert alert-error">사용처 상세 정보를 찾을 수 없습니다.</div>`;
         return;
       }
       data = await resp.json();
@@ -1509,7 +1509,7 @@
       if (mySeq !== drawerRequestSeq) return;
       body.classList.remove("is-refreshing");
       body.dataset.loaded = "0";
-      body.innerHTML = `<div class="alert alert-error">매장 상세 정보를 불러오는 중 오류가 발생했습니다.</div>`;
+      body.innerHTML = `<div class="alert alert-error">사용처 상세 정보를 불러오는 중 오류가 발생했습니다.</div>`;
       return;
     }
     if (mySeq !== drawerRequestSeq) return;
@@ -1640,7 +1640,7 @@
 
       <div class="drawer-section">
         <h4>단건 지오코딩 재시도 / 커스텀 검색</h4>
-        <div class="drawer-hint">전체 수집을 기다리지 않고 이 매장 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장도 앱 배포 데이터에 즉시 반영되지만 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
+        <div class="drawer-hint">전체 수집을 기다리지 않고 이 사용처 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장도 앱 배포 데이터에 즉시 반영되지만 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
         <div class="drawer-form-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${canRetry ? "" : "disabled"}>
             자동 지오코딩 재시도

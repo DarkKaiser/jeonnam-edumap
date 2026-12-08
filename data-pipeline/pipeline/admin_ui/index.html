@@ -36,6 +36,7 @@
       <button id="btn-theme-toggle" class="btn btn-ghost" type="button" title="다크/라이트 테마 전환">
         ☀️ 라이트
       </button>
+      <span class="topbar-divider" aria-hidden="true"></span>
       <span class="user-chip" id="user-chip">admin</span>
       <button id="btn-logout" class="btn btn-ghost" type="button">로그아웃</button>
     </div>
@@ -258,7 +259,7 @@
             <option value="first_seen">정렬: 최초 등록순</option>
             <option value="name">정렬: 상호 가나다순</option>
           </select>
-          <button id="stores-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+          <button id="stores-filter-reset" class="btn btn-reset" type="button">초기화</button>
           <div class="toolbar-page-size">
             <select id="stores-page-size" class="select page-size-select" data-page-size-select="stores" aria-label="페이지당 출력 개수">
               <option value="20">20개씩 보기</option>
@@ -331,7 +332,7 @@
             <input id="failures-exclude-online" type="checkbox" />
             <span>온라인 URL 제외</span>
           </label>
-          <button id="failures-filter-reset" class="btn btn-ghost" type="button">초기화</button>
+          <button id="failures-filter-reset" class="btn btn-reset" type="button">초기화</button>
           <div class="toolbar-page-size">
             <select id="failures-page-size" class="select page-size-select" data-page-size-select="failures" aria-label="페이지당 출력 개수">
               <option value="20">20개씩 보기</option>

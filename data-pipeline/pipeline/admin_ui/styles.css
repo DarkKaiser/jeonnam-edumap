@@ -1774,3 +1774,23 @@ a {
 .dist-toggle[aria-expanded="true"] .dist-chevron {
   transform: rotate(0deg);
 }
+.topbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* 필터 초기화 버튼: 눈에 띄는 앰버 계열 (primary 보라 / danger 빨강과 구분) */
+.btn-reset {
+  background: #f59e0b;
+  color: #1f1300;
+  border-color: #f59e0b;
+  font-weight: 700;
+}
+
+.btn-reset:hover:not(:disabled) {
+  background: #fbbf24;
+  border-color: #fbbf24;
+}
