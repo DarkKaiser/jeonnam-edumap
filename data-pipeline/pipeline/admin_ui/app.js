@@ -1356,11 +1356,13 @@
     const idx = state.drawerListIndex;
     if (total > 1 && idx >= 0 && idx < total) {
       navEl.classList.remove("hidden");
+      document.getElementById("drawer-shortcut-hint")?.classList.remove("hidden");
       posEl.textContent = `${idx + 1}/${total}`;
       prevBtn.disabled = idx <= 0;
       nextBtn.disabled = idx >= total - 1;
     } else {
       navEl.classList.add("hidden");
+      document.getElementById("drawer-shortcut-hint")?.classList.add("hidden");
     }
   }
 
@@ -1517,37 +1519,34 @@
 
     body.innerHTML = `
       <div class="drawer-section">
+        <h4>기본 정보</h4>
+        <div class="kv-list">
+          <div class="kv-k">시·군</div><div class="kv-v">${esc(s.sigungu)}</div>
+          <div class="kv-k">주소</div><div class="kv-v">${esc(s.address || "-")}</div>
+          <div class="kv-k">업종</div><div class="kv-v">${esc(s.categoryName)} (${esc(s.category)})</div>
+          <div class="kv-k">원본 업종</div><div class="kv-v">${esc(s.rawCategory || "-")}</div>
+          <div class="kv-k">전화번호</div><div class="kv-v">${esc(s.phone || "-")}</div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h4>지오코딩 상세</h4>
+        <div class="kv-list">
+          <div class="kv-k">상태</div><div class="kv-v">${renderGeocodeBadge(s, { badgeOnly: true })}</div>
+          <div class="kv-k">좌표</div><div class="kv-v cell-mono">${esc(coordsText)}</div>
+          <div class="kv-k">매칭 단계</div><div class="kv-v cell-mono">${esc(s.geocodeStage || "-")}</div>
+          <div class="kv-k">매칭 쿼리</div><div class="kv-v">${esc(s.geocodeMatchedQuery || "-")}</div>
+          ${failDetailHtml}
+        </div>
+      </div>
+
+      <div class="drawer-section">
         <h4>외부 지도 & 빠른 복사</h4>
         <div class="toolbar wrap" style="margin-bottom:0;">
           ${buildMapLinks(s, { extended: true })}
           <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-addr">주소 복사</button>
           ${s.latitude !== null && s.longitude !== null ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-copy-coords">좌표 복사</button>` : ""}
         </div>
-      </div>
-
-      <div class="drawer-section">
-        <h4>수동 좌표 지정 (자동 수집 시 유지)</h4>
-        ${manualMetaHtml}
-        <form id="manual-coords-form">
-          <div class="drawer-form-grid">
-            <div class="drawer-field">
-              <label for="manual-lat">위도 (Latitude)</label>
-              <input id="manual-lat" class="input" type="text" inputmode="decimal" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
-            </div>
-            <div class="drawer-field">
-              <label for="manual-lng">경도 (Longitude)</label>
-              <input id="manual-lng" class="input" type="text" inputmode="decimal" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
-            </div>
-          </div>
-          <div class="drawer-field">
-            <label for="manual-memo">메모 (선택)</label>
-            <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
-          </div>
-          <div class="drawer-form-actions">
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords">수동 좌표 저장 및 번들 반영</button>
-            ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords">수동 좌표 해제</button>` : ""}
-          </div>
-        </form>
       </div>
 
       <div class="drawer-section">
@@ -1574,25 +1573,28 @@
       </div>
 
       <div class="drawer-section">
-        <h4>기본 정보</h4>
-        <div class="kv-list">
-          <div class="kv-k">시·군</div><div class="kv-v">${esc(s.sigungu)}</div>
-          <div class="kv-k">주소</div><div class="kv-v">${esc(s.address || "-")}</div>
-          <div class="kv-k">업종</div><div class="kv-v">${esc(s.categoryName)} (${esc(s.category)})</div>
-          <div class="kv-k">원본 업종</div><div class="kv-v">${esc(s.rawCategory || "-")}</div>
-          <div class="kv-k">전화번호</div><div class="kv-v">${esc(s.phone || "-")}</div>
-        </div>
-      </div>
-
-      <div class="drawer-section">
-        <h4>지오코딩 상세</h4>
-        <div class="kv-list">
-          <div class="kv-k">상태</div><div class="kv-v">${renderGeocodeBadge(s, { badgeOnly: true })}</div>
-          <div class="kv-k">좌표</div><div class="kv-v cell-mono">${esc(coordsText)}</div>
-          <div class="kv-k">매칭 단계</div><div class="kv-v cell-mono">${esc(s.geocodeStage || "-")}</div>
-          <div class="kv-k">매칭 쿼리</div><div class="kv-v">${esc(s.geocodeMatchedQuery || "-")}</div>
-          ${failDetailHtml}
-        </div>
+        <h4>수동 좌표 지정 (자동 수집 시 유지)</h4>
+        ${manualMetaHtml}
+        <form id="manual-coords-form">
+          <div class="drawer-form-grid">
+            <div class="drawer-field">
+              <label for="manual-lat">위도 (Latitude)</label>
+              <input id="manual-lat" class="input" type="text" inputmode="decimal" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
+            </div>
+            <div class="drawer-field">
+              <label for="manual-lng">경도 (Longitude)</label>
+              <input id="manual-lng" class="input" type="text" inputmode="decimal" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
+            </div>
+          </div>
+          <div class="drawer-field">
+            <label for="manual-memo">메모 (선택)</label>
+            <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
+          </div>
+          <div class="drawer-form-actions">
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords">수동 좌표 저장 및 번들 반영</button>
+            ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords">수동 좌표 해제</button>` : ""}
+          </div>
+        </form>
       </div>
 
       <div class="drawer-section">
