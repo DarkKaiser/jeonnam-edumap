@@ -122,22 +122,22 @@ fun BookmarksSheet(
 
             PrimaryTabRow(
                 selectedTabIndex = selectedTab,
-                modifier = Modifier.padding(horizontal = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("찜 (${stores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("찜 (${stores.size})", maxLines = 1, softWrap = false) },
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("메모 (${notedStores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("메모 (${notedStores.size})", maxLines = 1, softWrap = false) },
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("최근 본 곳 (${recentViewedStores.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("최근 (${recentViewedStores.size})", maxLines = 1, softWrap = false) },
                 )
             }
 

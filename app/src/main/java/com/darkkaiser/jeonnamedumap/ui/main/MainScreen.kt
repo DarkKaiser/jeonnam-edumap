@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -120,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.JeonnamSigungu
@@ -179,7 +179,7 @@ fun MainScreen(
 
     val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val fontScale = LocalConfiguration.current.fontScale.coerceIn(1.0f, 1.4f)
-    val dynamicSheetPeekHeight = (108.dp * fontScale.coerceAtMost(1.22f)) + navBottomDp
+    val dynamicSheetPeekHeight = (86.dp * fontScale.coerceAtMost(1.22f)) + navBottomDp
 
     val showUndoSnackbar: (message: String, onUndo: () -> Unit) -> Unit = { message, onUndo ->
         coroutineScope.launch {
@@ -320,7 +320,6 @@ fun MainScreen(
                         stores = uiState.storesInBounds,
                         storeNotes = uiState.storeNotes,
                         filterResetKey = uiState.filter,
-                        displayMode = uiState.displayMode,
                         sortOptionLabel = uiState.filter.sortOption.label,
                         hasActiveFilters = uiState.filter.hasActiveFilters,
                         hasUserLocation = uiState.userLocation != null,
@@ -495,6 +494,59 @@ fun MainScreen(
                                 }
                             }
                         }
+
+                        // 광역(시·군) 또는 클러스터 단계에서만 지도 상단에 가벼운 확대 안내 배지 노출 (상세 핀 모드에서는 자동 숨김)
+                        val zoomHintText = when (uiState.displayMode) {
+                            MapDisplayMode.SIGUNGU_BADGE -> "시·군을 누르거나 확대하면 사용처가 표시돼요"
+                            MapDisplayMode.CLUSTER -> "지도를 더 확대하면 사용처 이름이 표시돼요"
+                            MapDisplayMode.INDIVIDUAL_PIN -> null
+                        }
+                        AnimatedVisibility(
+                            visible = zoomHintText != null && !isOffline && !hasPreviewCard,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            if (zoomHintText != null) {
+                                Column {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
+                                            shadowElevation = 2.dp,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.requestZoomIn()
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Add,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = zoomHintText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 하단 플로팅 컨트롤 영역 (프리뷰 카드가 열려 있으면 그 위로 자연스럽게 배치)
@@ -524,7 +576,7 @@ fun MainScreen(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = controlsBottomOffset),
-                        horizontalAlignment = Alignment.End,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         MapViewModeToggle(
@@ -822,8 +874,8 @@ private fun StorePreviewCard(
 ) {
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
     val directionsButtonLabel = when (externalMapPreference) {
-        ExternalMapPreference.KAKAO -> "카카오맵 ${travelMode.label}"
-        ExternalMapPreference.NAVER -> "네이버지도 ${travelMode.label}"
+        ExternalMapPreference.KAKAO -> "카카오맵 길찾기"
+        ExternalMapPreference.NAVER -> "네이버지도 길찾기"
         ExternalMapPreference.BOTH -> "길찾기 (${travelMode.label})"
     }
 
@@ -840,7 +892,7 @@ private fun StorePreviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -928,6 +980,7 @@ private fun StorePreviewCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // 길찾기 + 상세 보기 2개 버튼만 배치해 라벨이 잘리지 않도록 여유 폭 확보
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -938,38 +991,65 @@ private fun StorePreviewCard(
                 if (store.hasLocation) {
                     Button(
                         onClick = onDirections,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 44.dp),
                     ) {
                         Icon(Icons.Outlined.Directions, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(directionsButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 FilledTonalButton(
                     onClick = onOpenDetail,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 ) {
-                    Text("상세 보기", maxLines = 1)
+                    Text("상세 보기", maxLines = 1, softWrap = false)
                 }
+            }
 
-                if (onPrevious != null && onNext != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onPrevious) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "이전 사용처 (${currentIndex + 1}/$totalCount)",
-                            )
-                        }
-                        IconButton(onClick = onNext) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "다음 사용처 (${currentIndex + 1}/$totalCount)",
-                            )
-                        }
+            // 지도 내 사용처가 2곳 이상일 때 하단 별도 줄에서 이전/다음 이동
+            if (onPrevious != null && onNext != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp, top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onPrevious,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text("이전", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Text(
+                        text = "${currentIndex + 1} / $totalCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = onNext,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("다음", style = MaterialTheme.typography.labelMedium)
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
@@ -1064,17 +1144,10 @@ private fun FilterChipBar(
     onOpenCategoryPicker: () -> Unit,
     onCategoryToggle: (StoreCategory) -> Unit,
 ) {
-    val categorySummaryLabel = when (selectedCategories.size) {
-        0 -> "업종 12종"
-        1 -> selectedCategories.first().shortLabel
-        else -> "업종 · ${selectedCategories.size}"
-    }
-
-    // 선택된 업종 칩을 앞쪽으로 우선 배치해 현재 활성 조건을 스크롤 없이 즉시 파악
-    val orderedCategories = remember(selectedCategories) {
-        val selected = StoreCategory.officialCategories.filter { it in selectedCategories }
-        val unselected = StoreCategory.officialCategories.filterNot { it in selectedCategories }
-        selected + unselected
+    val categorySummaryLabel = if (selectedCategories.isEmpty()) {
+        "업종 12종"
+    } else {
+        "업종 · ${selectedCategories.size}"
     }
 
     LazyRow(
@@ -1142,7 +1215,7 @@ private fun FilterChipBar(
                 leadingIcon = Icons.Outlined.Category,
             )
         }
-        items(orderedCategories, key = { it.code }) { category ->
+        items(StoreCategory.officialCategories, key = { it.code }) { category ->
             MapOverlayFilterChip(
                 selected = category in selectedCategories,
                 onClick = { onCategoryToggle(category) },
@@ -1211,7 +1284,6 @@ private fun StoreListBottomSheetContent(
     stores: List<Store>,
     storeNotes: Map<String, String>,
     filterResetKey: Any,
-    displayMode: MapDisplayMode,
     sortOptionLabel: String,
     hasActiveFilters: Boolean,
     hasUserLocation: Boolean,
@@ -1234,11 +1306,6 @@ private fun StoreListBottomSheetContent(
             listState.scrollToItem(0)
         }
     }
-    val subtitleHint = when (displayMode) {
-        MapDisplayMode.SIGUNGU_BADGE -> "시·군을 누르거나 확대하면 사용처가 표시됩니다"
-        MapDisplayMode.CLUSTER -> "지도를 더 확대하면 사용처 이름이 표시됩니다"
-        MapDisplayMode.INDIVIDUAL_PIN -> "지도를 이동·축소하면 자동 갱신됩니다"
-    }
 
     Column(
         modifier = Modifier
@@ -1251,42 +1318,32 @@ private fun StoreListBottomSheetContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggleExpand)
-                .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 0.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "지도 내 사용처 ${stores.size}곳",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = if (isExpanded) {
-                            Icons.Filled.KeyboardArrowDown
-                        } else {
-                            Icons.Filled.KeyboardArrowUp
-                        },
-                        contentDescription = if (isExpanded) "지도 보기" else "목록 펼치기",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
                 Text(
-                    text = subtitleHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "지도 내 사용처 ${stores.size}곳",
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (isExpanded) {
+                        Icons.Filled.KeyboardArrowDown
+                    } else {
+                        Icons.Filled.KeyboardArrowUp
+                    },
+                    contentDescription = if (isExpanded) "지도 보기" else "목록 펼치기",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             TextButton(
@@ -1681,19 +1738,16 @@ private fun MapViewModeToggle(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
         shadowElevation = 4.dp,
-        modifier = Modifier.widthIn(min = 56.dp, max = 88.dp),
+        modifier = Modifier.width(56.dp),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             MapViewModeToggleButton(
                 icon = Icons.Outlined.Map,
                 label = MapVisualStyle.NORMAL.label,
                 selected = selectedStyle == MapVisualStyle.NORMAL,
                 onClick = { onSelectStyle(MapVisualStyle.NORMAL) },
             )
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.widthIn(min = 56.dp, max = 88.dp),
-            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             MapViewModeToggleButton(
                 icon = Icons.Outlined.SatelliteAlt,
                 label = MapVisualStyle.SKYVIEW.label,
@@ -1724,10 +1778,10 @@ private fun MapViewModeToggleButton(
 
     Column(
         modifier = Modifier
-            .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
+            .fillMaxWidth()
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 6.dp),
+            .padding(vertical = 8.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -1740,11 +1794,12 @@ private fun MapViewModeToggleButton(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
             color = contentColor,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
         )
     }
 }

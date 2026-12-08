@@ -267,7 +267,8 @@ fun AllowanceGuideSheet(
             }
             Text(
                 text = "총 ${datasetStats.totalCount}곳 (지도 표시 ${datasetStats.geocodedCount}곳 · 위치 미확인 ${datasetStats.ungeocodedCount}곳)\n" +
-                    "버전: ${syncMetadata.version.ifBlank { "내장 시드" }} (${syncMetadata.dataSource}) · 마지막 확인: $syncedTimeText",
+                    "버전: ${syncMetadata.version.ifBlank { "내장 시드" }} (${syncMetadata.dataSource})\n" +
+                    "마지막 확인: $syncedTimeText",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
