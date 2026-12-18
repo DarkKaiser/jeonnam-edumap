@@ -1,4 +1,4 @@
-name: Build and Deploy (전남교육수당 데이터 서버)
+name: Build and Deploy (전남학생교육수당 데이터 서버)
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PROJECT_NAME: "전남교육수당 데이터 서버"
+  PROJECT_NAME: "전남학생교육수당 데이터 서버"
   REGISTRY: ghcr.io
   IMAGE_NAME: ghcr.io/darkkaiser/jeonnam-edumap-server
 
@@ -106,12 +106,6 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: jeonnam-edumap-server:test
-          build-args: |
-            APP_VERSION=${{ env.APP_VERSION }}
-            GIT_COMMIT_HASH=${{ env.GIT_COMMIT_HASH_SHORT }}
-            GIT_TREE_STATE=${{ env.GIT_TREE_STATE }}
-            BUILD_DATE=${{ env.BUILD_TIMESTAMP }}
-            BUILD_NUMBER=${{ github.run_number }}
           cache-from: type=gha,scope=builder
           cache-to: type=gha,mode=max,scope=builder
 

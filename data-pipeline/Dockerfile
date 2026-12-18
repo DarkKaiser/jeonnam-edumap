@@ -4,20 +4,13 @@
 # ------------------------------------------
 FROM python:3.12-slim AS builder
 
-ARG APP_NAME=jeonnam-edumap-server
-ARG APP_VERSION=unknown
-ARG GIT_COMMIT_HASH=unknown
-ARG GIT_TREE_STATE=clean
-ARG BUILD_DATE=unknown
-ARG BUILD_NUMBER=unknown
-
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-# 의존성 캐싱 최적화
+# 의존성 캐싱 최적화 (requirements 파일 변경 시에만 재설치)
 COPY data-pipeline/requirements.txt data-pipeline/requirements-dev.txt ./
 RUN pip install --upgrade pip && \
     pip install -r requirements-dev.txt
@@ -36,6 +29,34 @@ RUN python -m pytest tests -v --cov=pipeline --cov-report=term-missing --cov-rep
 FROM python:3.12-slim
 
 ARG APP_NAME=jeonnam-edumap-server
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TZ=Asia/Seoul \
+    APP_NAME="${APP_NAME}"
+
+WORKDIR /app
+
+# 필수 패키지 설치 및 비루트 사용자(1000:1000) 생성
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates tzdata curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 1000 appuser && \
+    useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
+    mkdir -p /docker-entrypoint /data/cache /data/public /data/logs /data/history && \
+    chown -R appuser:appuser /app /docker-entrypoint /data
+
+# 런타임 의존성 설치 (requirements.txt 변경 시에만 재설치)
+COPY data-pipeline/requirements.txt ./
+RUN pip install -r requirements.txt
+
+# 애플리케이션 코드 및 엔트리포인트 복사 (동일 커밋 재실행 시에도 캐시 유지)
+COPY --chown=appuser:appuser data-pipeline/pipeline ./pipeline
+COPY --chown=appuser:appuser data-pipeline/scripts ./scripts
+COPY --chown=appuser:appuser --chmod=755 data-pipeline/docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
+
+# 빌드 메타데이터 주입 (매 빌드마다 바뀌므로 파일 복사 이후 마지막에 배치)
 ARG APP_VERSION=unknown
 ARG GIT_COMMIT_HASH=unknown
 ARG GIT_TREE_STATE=clean
@@ -52,36 +73,11 @@ LABEL org.opencontainers.image.created="${BUILD_DATE}" \
     org.opencontainers.image.description="전남학생교육수당 사용처 자동 수집·지오코딩 및 정적 번들 서빙 서버" \
     build.number="${BUILD_NUMBER}"
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    TZ=Asia/Seoul \
-    APP_NAME="${APP_NAME}" \
-    APP_VERSION="${APP_VERSION}" \
+ENV APP_VERSION="${APP_VERSION}" \
     GIT_COMMIT_HASH="${GIT_COMMIT_HASH}" \
     GIT_TREE_STATE="${GIT_TREE_STATE}" \
     BUILD_DATE="${BUILD_DATE}" \
     BUILD_NUMBER="${BUILD_NUMBER}"
-
-WORKDIR /app
-
-# 필수 패키지 설치 및 비루트 사용자(1000:1000) 생성
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates tzdata curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    groupadd -g 1000 appuser && \
-    useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
-    mkdir -p /docker-entrypoint /data/cache /data/public /data/logs /data/history && \
-    chown -R appuser:appuser /app /docker-entrypoint /data
-
-# 런타임 의존성만 설치
-COPY data-pipeline/requirements.txt ./
-RUN pip install -r requirements.txt
-
-# 애플리케이션 코드 및 엔트리포인트 복사
-COPY --chown=appuser:appuser data-pipeline/pipeline ./pipeline
-COPY --chown=appuser:appuser data-pipeline/scripts ./scripts
-COPY --chown=appuser:appuser --chmod=755 data-pipeline/docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
 
 USER appuser
 
