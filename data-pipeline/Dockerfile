@@ -71,18 +71,17 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -g 1000 appuser && \
     useradd -u 1000 -g appuser -m -s /bin/bash appuser && \
-    mkdir -p /docker-entrypoint/dist /data/cache /data/public /data/logs /data/history && \
+    mkdir -p /docker-entrypoint /data/cache /data/public /data/logs /data/history && \
     chown -R appuser:appuser /app /docker-entrypoint /data
 
 # 런타임 의존성만 설치
 COPY data-pipeline/requirements.txt ./
 RUN pip install -r requirements.txt
 
-# 애플리케이션 코드, 엔트리포인트 및 운영 설정(secrets 서브모듈) 복사
+# 애플리케이션 코드 및 엔트리포인트 복사
 COPY --chown=appuser:appuser data-pipeline/pipeline ./pipeline
 COPY --chown=appuser:appuser data-pipeline/scripts ./scripts
 COPY --chown=appuser:appuser --chmod=755 data-pipeline/docker-entrypoint.sh /docker-entrypoint/docker-entrypoint.sh
-COPY --chown=appuser:appuser secrets/${APP_NAME}.운영.env /docker-entrypoint/dist/${APP_NAME}.env
 
 USER appuser
 

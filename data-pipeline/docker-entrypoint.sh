@@ -16,22 +16,8 @@ log_error() {
 APP_NAME="${APP_NAME:-jeonnam-edumap-server}"
 BASE_DATA_DIR="${DATA_DIR:-/data}"
 CONFIG_FILE="${BASE_DATA_DIR}/${APP_NAME}.env"
-LATEST_CONFIG_FILE="/docker-entrypoint/dist/${APP_NAME}.env"
 
 mkdir -p "${BASE_DATA_DIR}"
-
-# secrets 서브모듈에서 패키징된 최신 운영 설정을 ${DATA_DIR}/${APP_NAME}.env 로 자동 배치
-if [ -f "${LATEST_CONFIG_FILE}" ]; then
-    log_info "최신 설정 파일을 ${CONFIG_FILE} 로 배치 중..."
-    mv -f "${LATEST_CONFIG_FILE}" "${CONFIG_FILE}" || {
-        log_error "설정 파일 배치 실패: ${LATEST_CONFIG_FILE} -> ${CONFIG_FILE}"
-        exit 1
-    }
-    chmod 600 "${CONFIG_FILE}" || log_warn "설정 파일 권한(600) 적용 실패: ${CONFIG_FILE}"
-    log_info "설정 파일 배치 완료"
-else
-    log_warn "배포 설정 파일이 없습니다: ${LATEST_CONFIG_FILE} (기존 ${CONFIG_FILE} 또는 환경변수 사용)"
-fi
 
 # ${CONFIG_FILE} 가 존재하면 미설정 환경변수에 안전하게 주입
 if [ -f "${CONFIG_FILE}" ]; then
