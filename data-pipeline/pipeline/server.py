@@ -564,19 +564,21 @@ def main() -> None:
         stop_event: Optional[threading.Event] = None,
         progress_callback=None,
     ):
-        fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
-        geo_client = build_geocoder_client_from_env(stop_event=stop_event)
-        cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
-        geocoder = StoreGeocoder(
-            client=geo_client,
-            cache=cache,
-            failed_csv_path=cache_dir / "failed_geocodes.csv",
-            checkpoint_every=checkpoint_every,
-            retry_failed_cache=True,
-            failed_cache_retry_days=failed_retry_days,
-            stop_event=stop_event,
-        )
+        fetcher: Optional[JgeFetcher] = None
+        geo_client: Optional[BaseGeocoderClient] = None
         try:
+            fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
+            geo_client = build_geocoder_client_from_env(stop_event=stop_event)
+            cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
+            geocoder = StoreGeocoder(
+                client=geo_client,
+                cache=cache,
+                failed_csv_path=cache_dir / "failed_geocodes.csv",
+                checkpoint_every=checkpoint_every,
+                retry_failed_cache=True,
+                failed_cache_retry_days=failed_retry_days,
+                stop_event=stop_event,
+            )
             return execute_sync(
                 fetcher=fetcher,
                 geocoder=geocoder,
@@ -590,8 +592,10 @@ def main() -> None:
                 progress_callback=progress_callback,
             )
         finally:
-            fetcher.close()
-            geo_client.close()
+            if fetcher is not None:
+                fetcher.close()
+            if geo_client is not None:
+                geo_client.close()
 
     scheduler = BackgroundSyncScheduler(
         sync_fn=_run_sync,
@@ -693,6 +697,8 @@ def main() -> None:
         scheduler.stop_event.set()
         if admin_httpd is not None:
             admin_httpd.shutdown()
+            if not admin_httpd.wait_admin_bundle_ops(timeout=10.0):
+                logger.warning("종료 대기 시간(10초) 내에 관리자 DB/번들 작업이 완료되지 않았습니다.")
             admin_httpd.server_close()
         if admin_thread is not None:
             admin_thread.join(timeout=5.0)

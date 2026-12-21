@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
@@ -464,8 +465,29 @@ class HistoryStore:
         self.max_history_runs = max(0, int(max_history_runs))
         self.max_failure_runs = max(0, int(max_failure_runs))
         self._write_lock = threading.Lock()
+        self._overview_cache_lock = threading.Lock()
+        self._overview_cache: Optional[dict] = None
+        self._overview_cache_sig: Optional[tuple] = None
+        self._overview_cache_gen: int = 0
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+
+    def _compute_db_signature(self) -> tuple:
+        """외부 프로세스(CLI 등)의 SQLite 변경까지 감지하기 위한 본체/WAL 파일 시그니처."""
+        parts: list[tuple[int, int]] = []
+        for target in (self.db_path, self.db_path.with_name(f"{self.db_path.name}-wal")):
+            try:
+                st = target.stat()
+                parts.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                parts.append((0, 0))
+        return tuple(parts)
+
+    def _invalidate_overview_cache(self) -> None:
+        with self._overview_cache_lock:
+            self._overview_cache_gen += 1
+            self._overview_cache = None
+            self._overview_cache_sig = None
 
     def _connect(self, *, autocommit: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -770,6 +792,7 @@ class HistoryStore:
                     return cur.rowcount
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
 
     def start_run(
         self,
@@ -793,6 +816,7 @@ class HistoryStore:
                     return int(cur.lastrowid)
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
 
     def complete_run(
         self,
@@ -1401,6 +1425,7 @@ class HistoryStore:
                     pass
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
 
     def fail_run(
         self,
@@ -1437,6 +1462,7 @@ class HistoryStore:
                     self._prune_old_data_locked(conn)
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
 
     # ------------------------------------------------------------------
     # 조회 API (관리자 웹 대시보드용)
@@ -1623,6 +1649,14 @@ class HistoryStore:
             conn.close()
 
     def get_overview_stats(self) -> dict:
+        with self._overview_cache_lock:
+            start_gen = self._overview_cache_gen
+            cached = self._overview_cache
+            cached_sig = self._overview_cache_sig
+        current_sig = self._compute_db_signature()
+        if cached is not None and cached_sig == current_sig:
+            return copy.deepcopy(cached)
+
         conn = self._connect(autocommit=True)
         try:
             with self._read_transaction(conn):
@@ -1634,14 +1668,13 @@ class HistoryStore:
                         SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END) AS deleted_count,
                         SUM(CASE WHEN status = 'active' AND geocode_status = 'geocoded' THEN 1 ELSE 0 END) AS active_geocoded,
                         SUM(CASE WHEN status = 'active' AND geocode_status != 'geocoded' THEN 1 ELSE 0 END) AS active_ungeocoded,
-                        SUM(CASE WHEN status = 'active' AND geocode_status = 'online_url' THEN 1 ELSE 0 END) AS active_online_url
+                        SUM(CASE WHEN status = 'active' AND geocode_status = 'online_url' THEN 1 ELSE 0 END) AS active_online_url,
+                        SUM(CASE WHEN status = 'active' AND geocode_stage = 'manual' THEN 1 ELSE 0 END) AS active_manual_count
                     FROM stores_master
                     """
                 ).fetchone()
 
-                manual_count = int(
-                    conn.execute("SELECT COUNT(*) FROM manual_coordinates").fetchone()[0] or 0
-                )
+                manual_count = int(master_counts["active_manual_count"] or 0)
                 distribution = self._query_distribution_locked(conn)
 
                 run_count = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0]
@@ -1664,7 +1697,7 @@ class HistoryStore:
                     else 0.0
                 )
 
-                return {
+                result = {
                     "totalMasterCount": int(master_counts["total_master"] or 0),
                     "activeStoreCount": active_count,
                     "deletedStoreCount": int(master_counts["deleted_count"] or 0),
@@ -1685,6 +1718,13 @@ class HistoryStore:
                 }
         finally:
             conn.close()
+
+        after_sig = self._compute_db_signature()
+        with self._overview_cache_lock:
+            if self._overview_cache_gen == start_gen and after_sig == current_sig:
+                self._overview_cache = copy.deepcopy(result)
+                self._overview_cache_sig = after_sig
+        return result
 
     def list_runs(
         self,
@@ -2331,6 +2371,7 @@ class HistoryStore:
                     self._refresh_latest_run_geo_counts_locked(conn)
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
 
     @classmethod
     def _resolve_latest_failure_for_store_locked(
@@ -2543,6 +2584,7 @@ class HistoryStore:
                     self._resolve_latest_failure_for_store_locked(conn, store_id)
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
         return self.get_store_detail(store_id)
 
     def clear_manual_coordinate(
@@ -2599,6 +2641,7 @@ class HistoryStore:
                             )
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
         return self.get_store_detail(store_id)
 
     def apply_single_geocode_result(
@@ -2657,6 +2700,7 @@ class HistoryStore:
                     )
             finally:
                 conn.close()
+                self._invalidate_overview_cache()
         return self.get_store_detail(store_id) if return_detail else None
 
     def get_normalized_stores_with_status(

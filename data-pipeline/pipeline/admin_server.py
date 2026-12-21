@@ -147,6 +147,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self._notify_test_lock = threading.Lock()
         self._last_notify_test_monotonic: float = 0.0
         self._bundle_ops_lock = threading.Lock()
+        self._bundle_ops_cond = threading.Condition(self._bundle_ops_lock)
         self._active_bundle_ops = 0
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
@@ -172,12 +173,25 @@ class AdminHTTPServer(ThreadingHTTPServer):
             self._active_bundle_ops += 1
 
     def end_admin_bundle_op(self) -> None:
-        with self._bundle_ops_lock:
+        with self._bundle_ops_cond:
             self._active_bundle_ops = max(0, self._active_bundle_ops - 1)
+            if self._active_bundle_ops == 0:
+                self._bundle_ops_cond.notify_all()
 
     def has_active_admin_bundle_op(self) -> bool:
         with self._bundle_ops_lock:
             return self._active_bundle_ops > 0
+
+    def wait_admin_bundle_ops(self, timeout: float = 10.0) -> bool:
+        """서버 종료 시 진행 중인 관리자 DB/번들 쓰기 작업이 안전하게 완료될 때까지 대기한다."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._bundle_ops_cond:
+            while self._active_bundle_ops > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return False
+                self._bundle_ops_cond.wait(timeout=remaining)
+            return True
 
     def should_close_keepalive(self) -> bool:
         """활성 워커가 절반 이상 점유 중이면 브라우저 유휴 Keep-Alive로 인한 503 고갈을 방지한다."""
@@ -1091,6 +1105,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             active_stores,
             public_dir,
             source_total_count=source_total if isinstance(source_total, int) else None,
+            is_manual_rebuild=True,
         )
         self.server.sync_state.refresh_bundle_manifest(artifact.manifest)
         return True, str(artifact.manifest.get("version") or "")
@@ -1473,16 +1488,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        lock, conflict_msg = self._acquire_bundle_lock()
-        if conflict_msg is not None:
-            self._send_json(
-                HTTPStatus.CONFLICT,
-                {"error": "sync_in_progress", "message": conflict_msg},
-            )
-            return
-
         geocoder: Optional[StoreGeocoder] = None
         items: list[dict] = []
+        matched_results: list[tuple[int, str, object, object]] = []
         succeeded = 0
         failed = 0
         total_api_calls = 0
@@ -1490,13 +1498,15 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         cache_dirty = False
         rebuilt = False
         version: Optional[str] = None
-
+        lock: Optional[SyncProcessLock] = None
         error_response: Optional[tuple[HTTPStatus, dict]] = None
+
         try:
+            # 1단계: 락 없이 대상 매장 스냅샷 조회 및 외부 지오코딩 API 호출 수행
             geocoder = self.server.geocoder_factory()
             manual_coords_map = self.server.history_store.get_manual_coordinates_map()
             stores_map = self.server.history_store.get_normalized_stores_with_status(store_ids)
-            for idx, store_id in enumerate(store_ids):
+            for store_id in store_ids:
                 store_entry = stores_map.get(store_id)
                 if store_entry is None:
                     failed += 1
@@ -1604,19 +1614,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
                 matched = result.latitude is not None and result.longitude is not None
                 if matched:
-                    self.server.history_store.apply_single_geocode_result(
-                        store_id,
-                        result,
-                        return_detail=False,
-                        refresh_run_summary=False,
-                    )
-                    try:
-                        cache_key = geocoder._cache_key(store)
-                        geocoder.cache.put(cache_key, result)
-                        cache_dirty = True
-                    except Exception:
-                        logger.debug("[admin] 일괄 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
-                    succeeded += 1
+                    item_idx = len(items)
                     items.append(
                         {
                             "storeId": store_id,
@@ -1630,6 +1628,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                             "reasonDetail": "",
                         }
                     )
+                    matched_results.append((item_idx, store_id, store, result))
                 else:
                     rcode = result.fail_reason_code
                     failed += 1
@@ -1644,14 +1643,92 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         }
                     )
 
-            if cache_dirty and geocoder is not None:
-                try:
-                    geocoder.cache.save()
-                except Exception:
-                    logger.debug("[admin] 일괄 지오코딩 캐시 저장 중 예외를 무시했습니다.", exc_info=True)
-            if succeeded > 0:
-                self.server.history_store.refresh_latest_run_geo_counts()
-                rebuilt, version = self._rebuild_bundle_if_configured()
+            # 2단계: 성공 건이 있을 때만 번들 락을 짧게 획득해 변경 여부 재검증 후 DB·캐시·번들 1회 반영
+            if matched_results:
+                lock, conflict_msg = self._acquire_bundle_lock()
+                if conflict_msg is not None:
+                    error_response = (
+                        HTTPStatus.CONFLICT,
+                        {"error": "sync_in_progress", "message": conflict_msg},
+                    )
+                else:
+                    latest_manual_map = self.server.history_store.get_manual_coordinates_map()
+                    latest_stores_map = self.server.history_store.get_normalized_stores_with_status(
+                        [sid for _, sid, _, _ in matched_results]
+                    )
+                    for item_idx, store_id, orig_store, result in matched_results:
+                        latest_entry = latest_stores_map.get(store_id)
+                        if latest_entry is None:
+                            failed += 1
+                            items[item_idx] = {
+                                "storeId": store_id,
+                                "name": orig_store.name,
+                                "ok": False,
+                                "reasonCode": "store_not_found",
+                                "reasonLabel": "대상 없음",
+                                "reasonDetail": "지오코딩 도중 해당 사용처가 제거되었습니다.",
+                            }
+                            continue
+                        latest_store, latest_status = latest_entry
+                        if latest_status == "deleted":
+                            failed += 1
+                            items[item_idx] = {
+                                "storeId": store_id,
+                                "name": latest_store.name,
+                                "ok": False,
+                                "reasonCode": "store_deleted",
+                                "reasonLabel": "삭제됨",
+                                "reasonDetail": "지오코딩 도중 삭제 상태로 변경되었습니다.",
+                            }
+                            continue
+                        if store_id in latest_manual_map:
+                            failed += 1
+                            items[item_idx] = {
+                                "storeId": store_id,
+                                "name": latest_store.name,
+                                "ok": False,
+                                "reasonCode": "manual_locked",
+                                "reasonLabel": "수동 지정 보호",
+                                "reasonDetail": "지오코딩 도중 수동 좌표가 지정되어 반영을 건너뛰었습니다.",
+                            }
+                            continue
+                        if (
+                            latest_store.sigungu != orig_store.sigungu
+                            or latest_store.address != orig_store.address
+                        ):
+                            failed += 1
+                            items[item_idx] = {
+                                "storeId": store_id,
+                                "name": latest_store.name,
+                                "ok": False,
+                                "reasonCode": "store_changed",
+                                "reasonLabel": "주소 변경됨",
+                                "reasonDetail": "지오코딩 도중 사용처 주소가 변경되어 반영을 건너뛰었습니다.",
+                            }
+                            continue
+
+                        self.server.history_store.apply_single_geocode_result(
+                            store_id,
+                            result,
+                            return_detail=False,
+                            refresh_run_summary=False,
+                        )
+                        try:
+                            cache_key = geocoder._cache_key(latest_store)
+                            geocoder.cache.put(cache_key, result)
+                            cache_dirty = True
+                        except Exception:
+                            logger.debug("[admin] 일괄 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
+                        succeeded += 1
+
+                    if cache_dirty:
+                        try:
+                            geocoder.cache.save()
+                        except Exception:
+                            logger.debug("[admin] 일괄 지오코딩 캐시 저장 중 예외를 무시했습니다.", exc_info=True)
+                    if succeeded > 0:
+                        self.server.history_store.refresh_latest_run_geo_counts()
+                        rebuilt, version = self._rebuild_bundle_if_configured()
         except GeocoderAuthError as exc:
             error_response = (
                 HTTPStatus.BAD_GATEWAY,

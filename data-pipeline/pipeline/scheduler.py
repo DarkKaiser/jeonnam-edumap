@@ -1229,7 +1229,7 @@ class BackgroundSyncScheduler:
         candidates: list[datetime] = []
 
         manifest = load_existing_manifest(self.public_dir)
-        if manifest and manifest.get("generatedAt"):
+        if manifest and manifest.get("generatedAt") and not manifest.get("manualRebuild"):
             parsed_manifest = self._parse_kst_datetime(str(manifest["generatedAt"]))
             if parsed_manifest is not None:
                 candidates.append(parsed_manifest)

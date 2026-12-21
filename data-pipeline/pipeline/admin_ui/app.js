@@ -82,6 +82,9 @@
   }
 
   function syncUrlHash() {
+    if (!filtersPopulated && (state.activeTab === "stores" || state.activeTab === "failures")) {
+      return;
+    }
     const targetHash = buildCurrentHashUrl(state.activeTab);
     if (window.location.hash !== targetHash) {
       try {
@@ -244,6 +247,7 @@
     drawerInitialForm: null,
     drawerPreviewPending: false,
     drawerGeocodeRunning: false,
+    drawerMutating: false,
     drawerAutoNext: loadSavedBool(DRAWER_AUTO_NEXT_KEY, false),
     drawerListIds: [],
     drawerListIndex: -1,
@@ -618,6 +622,7 @@
   // 상단 상태 바 & 개요 로드
   // ------------------------------------------------------------------
   let filtersPopulated = false;
+  let pendingHashFilter = null;
 
   async function loadOverview() {
     const mySeq = ++reqSeq.overview;
@@ -815,6 +820,15 @@
       if (!filtersPopulated) {
         populateFilterOptions(data);
         filtersPopulated = true;
+        if (pendingHashFilter) {
+          const { tab: pTab, params: pParams } = pendingHashFilter;
+          pendingHashFilter = null;
+          applyHashParamsToState(pTab, pParams);
+          if (state.activeTab === pTab) {
+            if (pTab === "stores") loadStores();
+            else if (pTab === "failures") loadFailures();
+          }
+        }
       }
 
       // 폴링 주기 동적 조정 (수집 중 2.5초, 평상시 30초)
@@ -1972,7 +1986,7 @@
     const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
     const isDeleted = state.currentDrawerData?.store?.status === "deleted";
-    const geoBusy = Boolean(state.drawerGeocodeRunning);
+    const geoBusy = Boolean(state.drawerGeocodeRunning || state.drawerMutating);
     const blockWrite = syncBusy || geoBusy;
 
     const saveBtn = document.getElementById("btn-save-manual-coords");
@@ -2470,6 +2484,7 @@
     // 수동 좌표 저장
     document.getElementById("manual-coords-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (state.drawerMutating) return;
       if (state.overview?.sync?.syncInProgress) {
         showToast("데이터 수집이 진행 중입니다. 수집 완료 후 다시 시도해 주세요.", true);
         return;
@@ -2491,9 +2506,11 @@
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
       const saveBtn = document.getElementById("btn-save-manual-coords");
+      state.drawerMutating = true;
       saveBtn.disabled = true;
       saveBtn.dataset.submitting = "1";
       saveBtn.textContent = "저장 및 앱 반영 중...";
+      syncDrawerMutationAvailability();
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/manual-coords`, {
           method: "POST",
@@ -2513,6 +2530,10 @@
         showToast(err?.message || "수동 좌표 저장에 실패했습니다.", true);
         if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
           delete saveBtn.dataset.submitting;
+        }
+      } finally {
+        state.drawerMutating = false;
+        if (state.currentDrawerStoreId) {
           syncDrawerMutationAvailability();
         }
       }
@@ -2520,6 +2541,7 @@
 
     // 수동 좌표 해제
     document.getElementById("btn-clear-manual-coords")?.addEventListener("click", async () => {
+      if (state.drawerMutating) return;
       const confirmMsg = isDeleted
         ? "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아갑니다."
         : "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.";
@@ -2529,9 +2551,11 @@
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
       const delBtn = document.getElementById("btn-clear-manual-coords");
+      state.drawerMutating = true;
       delBtn.disabled = true;
       delBtn.dataset.submitting = "1";
       delBtn.textContent = "해제 중...";
+      syncDrawerMutationAvailability();
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/manual-coords/delete`, {
           method: "POST",
@@ -2549,6 +2573,10 @@
         if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
           delete delBtn.dataset.submitting;
           delBtn.textContent = "수동 좌표 해제";
+        }
+      } finally {
+        state.drawerMutating = false;
+        if (state.currentDrawerStoreId) {
           syncDrawerMutationAvailability();
         }
       }
@@ -2556,11 +2584,12 @@
 
     // 단건 지오코딩 재시도 / 커스텀 검색(미리 조회 / 바로 반영) 공통 핸들러
     const runSingleGeocode = async (customQuery, apply = true, allowOverwriteManual = false) => {
-      if (state.drawerGeocodeRunning) return;
+      if (state.drawerGeocodeRunning || state.drawerMutating) return;
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
       const resBox = document.getElementById("geocode-retry-result");
       state.drawerGeocodeRunning = true;
+      state.drawerMutating = true;
       syncDrawerMutationAvailability();
       if (resBox) {
         resBox.className = "retry-result-box";
@@ -2648,7 +2677,8 @@
         }
       } finally {
         state.drawerGeocodeRunning = false;
-        if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
+        state.drawerMutating = false;
+        if (state.currentDrawerStoreId) {
           syncDrawerMutationAvailability();
         }
       }
@@ -3214,9 +3244,12 @@
       const { tab: hashTab, params } = parseHashRoute();
       const initialTab = hashTab || "runs";
       if (hashTab) {
+        if (!filtersPopulated && (initialTab === "stores" || initialTab === "failures")) {
+          pendingHashFilter = { tab: initialTab, params };
+        }
         applyHashParamsToState(initialTab, params);
       }
-      switchTab(initialTab, { updateHash: true });
+      switchTab(initialTab, { updateHash: filtersPopulated || initialTab === "runs" || initialTab === "logs" });
     } catch (_err) {
       // 401은 apiFetch에서 /login 이동 처리됨
     }

@@ -617,6 +617,9 @@ class JgeFetcher:
             return self.fetch_all_pages(max_pages=max_pages_per_category)
 
         records_by_key: dict[str, RawStoreRecord] = {}
+        category_raw_total = 0
+        all_categories_have_total = True
+        raw_collected_total = 0
         for opt in options:
             if self.delay_seconds > 0:
                 self._sleep_interruptible(self.delay_seconds)
@@ -644,10 +647,16 @@ class JgeFetcher:
                     search_cate1=opt.value,
                     official_category_label=opt.label,
                 )
+                if curr_page == 1:
+                    if parsed.total_count is not None:
+                        category_raw_total += parsed.total_count
+                    else:
+                        all_categories_have_total = False
                 if total_pages is None and parsed.total_pages:
                     total_pages = parsed.total_pages
                 if not parsed.records:
                     break
+                raw_collected_total += len(parsed.records)
                 page_keys: set[str] = set()
                 page_new_in_cat = 0
                 for rec in parsed.records:
@@ -690,21 +699,36 @@ class JgeFetcher:
             logger.info("공식 카테고리 수집 완료: %s (+%d건, 누적=%d건)", opt.label, cat_count, len(records_by_key))
 
         # 만약 전체 수집 건수 대비 누락(미분류 등)이 있다면 전체 목록에서 누락분 보완
+        # 단, 원본 게시판 내 중복 행이 정규화 병합되어 고유 매장 수만 줄어든 경우에는 불필요한 전체 재크롤링을 생략한다.
         if max_pages_per_category is None and first_all.total_count:
             if len(records_by_key) < first_all.total_count:
-                logger.info(
-                    "분류별 수집(%d건) < 전체(%d건): 전체 목록으로 미분류 누락분 보완",
-                    len(records_by_key),
-                    first_all.total_count,
+                categories_cover_total = (
+                    all_categories_have_total
+                    and category_raw_total >= first_all.total_count
+                    and raw_collected_total >= first_all.total_count
                 )
-                all_records = self.fetch_all_pages()
-                added_missing = 0
-                for rec in all_records:
-                    key = _record_merge_key(rec)
-                    if key not in records_by_key:
-                        records_by_key[key] = rec
-                        added_missing += 1
-                logger.info("미분류 누락분 보완 완료 (+%d건, 최종=%d건)", added_missing, len(records_by_key))
+                if categories_cover_total:
+                    logger.debug(
+                        "분류별 고유 수집(%d건) < 전체(%d건)이지만 원본 행 합계(%d건, 카테고리합=%d건)가 전체를 충족해 중복 제거로 판단하고 보완 수집을 생략합니다.",
+                        len(records_by_key),
+                        first_all.total_count,
+                        raw_collected_total,
+                        category_raw_total,
+                    )
+                else:
+                    logger.info(
+                        "분류별 수집(%d건) < 전체(%d건): 전체 목록으로 미분류 누락분 보완",
+                        len(records_by_key),
+                        first_all.total_count,
+                    )
+                    all_records = self.fetch_all_pages()
+                    added_missing = 0
+                    for rec in all_records:
+                        key = _record_merge_key(rec)
+                        if key not in records_by_key:
+                            records_by_key[key] = rec
+                            added_missing += 1
+                    logger.info("미분류 누락분 보완 완료 (+%d건, 최종=%d건)", added_missing, len(records_by_key))
 
         return sorted(
             records_by_key.values(),

@@ -69,6 +69,7 @@ def build_atomic_bundle(
     output_dir: Path,
     now: Optional[datetime] = None,
     source_total_count: Optional[int] = None,
+    is_manual_rebuild: bool = False,
 ) -> BuildArtifact:
     """stores.json.gz를 검증 후 먼저 교체하고, 마지막에 manifest.json을 원자적으로 교체한다."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -136,6 +137,8 @@ def build_atomic_bundle(
             "sigunguCounts": sigungu_counts,
             "categoryCounts": category_counts,
         }
+        if is_manual_rebuild:
+            manifest["manualRebuild"] = True
 
         manifest_payload = json.dumps(manifest, ensure_ascii=False, indent=2)
         with manifest_tmp.open("w", encoding="utf-8") as mfp:
