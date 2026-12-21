@@ -9,6 +9,7 @@ globs: data-pipeline/**
 
 - 라즈베리파이 단일 컨테이너 경량화를 위해 런타임 의존성은 `requirements.txt`(`requests`, `beautifulsoup4`)만 유지합니다.
 - 공개 HTTP 서버(`server.py`, `:18080`)와 내부 관리자 서버(`admin_server.py`, `:18081`)는 표준 라이브러리 `ThreadingHTTPServer`, 영속 저장소(`edumap_history.db`, `geocode_cache.db`)는 `sqlite3` WAL 모드 기반으로 구현되어 있습니다. Flask/FastAPI 등 외부 프레임워크를 임의로 도입하지 않습니다.
+- 동시 워커 상한(공개 32 / 관리자 16)·Keep-Alive 고갈 방지·비동기 `503` 거절 정책과 관리자 서버의 번들 동시성 락(`_bundle_ops_lock`)을 유지합니다.
 
 ## 포트 분리 및 관리자 대시보드 보안
 

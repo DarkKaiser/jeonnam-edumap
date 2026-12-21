@@ -24,7 +24,7 @@
 
 ### 2. 공개 정적 번들 서버 (`:18080`)
 - **무중단 원자적 교체 & 초경량 서빙**: `stores.json.gz`(복원 무결성 검증·결정적 gzip `mtime=0`·`fsync`) → `manifest.json` 순으로 `os.replace` 교체
-- **ETag 캐싱 & 프로토콜 안정성**: `(mtime_ns, size)` 기준 ETag 캐싱(304 응답 시 디스크 읽기/해싱 생략, Weak ETag 및 RFC 9110 `304` 준수), `daemon_threads=True` 및 소켓 타임아웃(15초) 적용
+- **ETag 캐싱 & 프로토콜 안정성**: `(st_ino, mtime_ns, size)` 기준 ETag 캐싱(304 응답 시 디스크 읽기/해싱 생략, Weak ETag 및 RFC 9110 `304` 준수), 동시 워커 상한(공개 32 / 관리자 16)·Keep-Alive 고갈 방지·비동기 `503` 거절, `daemon_threads=True` 및 소켓 타임아웃(15초) 적용
 - **공개 엔드포인트**:
   - `GET /manifest.json` (`Cache-Control: no-cache`, `ETag` / `304`)
   - `GET /stores.json.gz` (`Content-Type: application/gzip`, `Cache-Control: no-cache`, `ETag` / `304`)
@@ -35,12 +35,12 @@
   - PBKDF2-SHA256(26만 회 반복, 비밀번호 1024바이트 상한) + `HttpOnly`/`SameSite=Strict` 세션 쿠키(최대 100세션) + `X-CSRF-Token` 검증
   - 로그인 엔드포인트 `Content-Type: application/json` 강제(415) 및 IP별 5회 연속 실패 잠금(15분 윈도우 TTL + 동시 요청 TOCTOU 슬롯 차단)
 - **대시보드 UI 및 4개 화면**:
-  - **공통 UI**: 다크/라이트 모드(`localStorage` 유지), 로그인 아이디 저장, 상단 상태 바(정상/수집중/오류, 이전·다음 수집 시각, 누적 사용처, 지오코딩 성공률·최근 API 호출/재사용, 즉시 수집 실행 버튼), 공통 `N개씩 보기` 드롭다운, `[처음][이전][다음][마지막]` 페이지네이션, 자동 폴링(수집 중 5초 / 평상시 30초, 오류 시에도 자동 재시도)
+  - **공통 UI**: 다크/라이트 모드(`localStorage` 유지), 로그인 아이디 저장, 상단 상태 바(정상/수집중/오류, 이전·다음 수집 시각, 누적 사용처, 지오코딩 성공률·최근 API 호출/재사용·`수동 N건` 배지, 즉시 수집 실행·알림 테스트 버튼), 수집 진행 중 실시간 프로그레스 배너, 접이식 시·군별/업종별 분포 요약(클릭 시 필터 이동), 공통 `N개씩 보기` 드롭다운, `[처음][이전][다음][마지막]` 페이지네이션, 자동 폴링(수집 중 5초 / 평상시 30초, 오류 시에도 자동 재시도)
   - **1. 수집 이력**: 좌측 수집 회차 목록 / 우측 변동 사용처(`추가`·`수정`·`삭제`) 목록 및 해당 회차 지오코딩 실패 바로가기
-  - **2. 전체 사용처**: `등록`/`삭제` 포함 누적 전체 검색·필터(시·군, 업종, 계층형 지오코딩 상태), 생애주기 날짜, 카카오맵 바로가기
-  - **3. 지오코딩 실패 추적**: 최신 회차 기본 조회 및 과거 회차 조회·최신 복귀 버튼, 실패 사유별 요약 칩, 시도한 폴백 쿼리 상세, 인증 기반 CSV 다운로드(수식 인젝션 방어)
-  - **4. 서버 로그**: `jeonnam-edumap-server.log` → `error.log` → CLI 로그 → 로테이션 백업 순 실시간 조회·키워드 필터·안전 다운로드(`.log` 계열 화이트리스트, 경로 탐색 차단, 활성 로그 `Content-Length` 초과 방지)
-  - **공통 우측 슬라이드 상세 드로어**: 슬라이드·페이드 애니메이션, 생애주기 타임라인, 지오코딩 상태 배지·좌표·매칭 단계/쿼리(현재 `변환성공` 상태면 과거 실패 이력 숨김), 카카오맵 이동 및 주소/좌표 복사
+  - **2. 전체 사용처**: `등록`/`삭제` 포함 누적 전체 검색·필터(시·군, 업종, 계층형 지오코딩 상태/`수동 지정` 포함), 생애주기 날짜, 카카오맵 바로가기, 인증 기반 CSV 다운로드
+  - **3. 지오코딩 실패 추적**: 최신 회차 기본 조회 및 과거 회차 조회·최신 복귀 버튼, `온라인 URL 제외` 필터, 실패 사유별 요약 칩, 시도한 폴백 쿼리 상세, 선택 항목 지오코딩 일괄 재시도(최대 50건), 인증 기반 CSV 다운로드(수식 인젝션 방어)
+  - **4. 서버 로그**: `jeonnam-edumap-server.log` → `error.log` → CLI 로그 → 로테이션 백업 순 조회·실시간 추적(3초 폴링)·레벨 필터(`WARN+`/`ERROR`, Traceback 멀티라인 유지)·키워드 필터·안전 다운로드(`.log` 계열 화이트리스트, 경로 탐색 차단, 활성 로그 `Content-Length` 초과 방지)
+  - **공통 우측 슬라이드 상세 드로어**: 슬라이드·페이드 애니메이션, 연속 탐색(`Alt+←/→`, 저장 후 자동 다음), 수동 좌표 보정·삭제 및 단건 지오코딩 재시도(즉시 번들 반영), 생애주기 타임라인, 지오코딩 상태 배지·좌표·매칭 단계/쿼리(현재 `변환성공` 상태면 과거 실패 이력 숨김), 카카오맵 이동 및 주소/좌표 복사
 - **SQLite WAL 이력 저장소 (`/data/history/edumap_history.db`)**:
   - `no_change` 회차 경량 갱신으로 라즈베리파이 SD카드 쓰기 절감
   - 오래된 이력 자동 정리(최근 200회차 이력 / 최근 30회차 실패 상세) 및 `PRAGMA wal_checkpoint(TRUNCATE)` 적용
@@ -79,13 +79,13 @@ data-pipeline/
 │   ├── server.py                       # 공개 HTTP 서버(:18080) 및 메인 엔트리포인트
 │   ├── admin_auth.py                   # PBKDF2 해시, 세션, CSRF, 브루트포스 방어
 │   ├── admin_server.py                 # 내부 관리자 대시보드 HTTP 서버(:18081)
-│   ├── admin_ui/                       # 대시보드 정적 UI (index.html, login.html, styles.css, app.js, login.js, theme-init.js)
+│   ├── admin_ui/                       # 대시보드 정적 UI (index.html, login.html, styles.css, app.js, login.js, theme-init.js, logo.svg)
 │   ├── logging_config.py               # KST 일자·용량 하이브리드 로테이션 로깅 설정
 │   └── notifier.py                     # notify-server REST API 클라이언트
 ├── scripts/
 │   ├── build_dataset.py                # 수동 수집(jge/file)·지오코딩·번들 생성 CLI
 │   └── generate_seed.py                # 안드로이드 내장용 seed_stores.json 생성 스크립트
-└── tests/                              # pytest 단위·통합 테스트 (108개 테스트)
+└── tests/                              # pytest 단위·통합 테스트
 ```
 
 ---
