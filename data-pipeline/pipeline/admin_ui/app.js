@@ -1352,19 +1352,28 @@
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
     const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
 
+    const MAX_FAILURES_BATCH = 50;
+    const trimBtn = document.getElementById("btn-failures-bulk-trim");
+    const overLimit = selectedCount > MAX_FAILURES_BATCH;
+
     if (bar && countEl) {
       bar.classList.toggle("hidden", selectedCount === 0);
       countEl.textContent = `선택 ${fmtNum(selectedCount)}건`;
     }
+    if (trimBtn) {
+      trimBtn.classList.toggle("hidden", !overLimit);
+    }
     if (retryBtn) {
       retryBtn.disabled =
-        selectedCount === 0 || !canRetry || syncBusy || state.failuresBulkRunning;
+        selectedCount === 0 || overLimit || !canRetry || syncBusy || state.failuresBulkRunning;
       if (state.failuresBulkRunning) {
         retryBtn.textContent = "일괄 재시도 중...";
       } else if (!canRetry) {
         retryBtn.textContent = "일괄 재시도 (공급자 미설정)";
       } else if (syncBusy) {
         retryBtn.textContent = "일괄 재시도 (수집 진행 중)";
+      } else if (overLimit) {
+        retryBtn.textContent = `최대 ${MAX_FAILURES_BATCH}건까지 가능 (현재 ${fmtNum(selectedCount)}건 선택)`;
       } else {
         retryBtn.textContent = `선택 ${fmtNum(selectedCount)}건 지오코딩 일괄 재시도`;
       }
@@ -1483,6 +1492,9 @@
     latestBtn?.classList.toggle("hidden", !viewingPastRun);
 
     if (data.run) {
+      if (state.failuresRunId) {
+        ensureFailureRunOption(data.run);
+      }
       const tag = viewingPastRun ? "과거 회차" : "최신 회차";
       sub.textContent = `[${tag}] 회차 #${data.run.id} (${fmtDateTime(data.run.startedAt)}) · 검색 결과 ${fmtNum(data.total)}건`;
     } else {
@@ -1596,8 +1608,6 @@
       syncSelectedTableRow(state.currentDrawerStoreId);
     }
     updateFailuresBulkBar();
-    return visibleFailureIds;
-
     renderPagination(
       document.getElementById("failures-pagination"),
       data.total,
@@ -1608,6 +1618,7 @@
         loadFailures();
       }
     );
+    return visibleFailureIds;
   }
 
   // ------------------------------------------------------------------
@@ -1871,6 +1882,7 @@
     const retryBtn = document.getElementById("btn-single-geocode-retry");
     const previewBtn = document.getElementById("btn-custom-geocode-preview");
     const customBtn = document.getElementById("btn-custom-geocode-search");
+    const applyPreviewBtn = document.getElementById("btn-apply-preview-coords");
     const syncWarnEl = document.getElementById("drawer-sync-warning");
 
     if (syncWarnEl) {
@@ -1888,6 +1900,12 @@
     if (retryBtn) retryBtn.disabled = !canRetry || blockWrite;
     if (customBtn) customBtn.disabled = !canRetry || blockWrite;
     if (previewBtn) previewBtn.disabled = !canRetry;
+    if (applyPreviewBtn) {
+      applyPreviewBtn.disabled = blockWrite;
+      applyPreviewBtn.title = blockWrite
+        ? "데이터 수집이 진행 중이므로 완료 후 확정할 수 있습니다."
+        : "";
+    }
     if (customBtn) {
       customBtn.textContent = isDeleted
         ? "검색 후 바로 저장 (앱 배포 제외)"
@@ -2035,9 +2053,7 @@
 
   async function refreshAfterStoreMutation({ resolvedStoreId = null } = {}) {
     await loadOverview().catch(() => {});
-    if (state.activeTab === "stores") {
-      await loadStores();
-    } else if (state.activeTab === "failures") {
+    if (state.activeTab === "failures") {
       const prevIdx = state.drawerListIndex;
       const prevList = state.drawerListIds.slice();
       const nextVisibleIds = await loadFailures();
@@ -2067,8 +2083,27 @@
         }
         updateDrawerNavUi();
       }
-    } else if (state.activeTab === "runs") {
-      await loadSelectedRunChanges();
+    } else if (state.activeTab === "stores" || state.activeTab === "runs") {
+      const prevIdx = state.drawerListIndex;
+      const prevList = state.drawerListIds.slice();
+      if (state.activeTab === "stores") {
+        await loadStores();
+      } else {
+        await loadSelectedRunChanges();
+      }
+      if (
+        resolvedStoreId &&
+        state.currentDrawerStoreId === resolvedStoreId &&
+        state.drawerAutoNext &&
+        prevList.length > 1
+      ) {
+        const nextIdx = prevIdx >= 0 ? prevIdx + 1 : -1;
+        const nextCandidate = nextIdx >= 0 && nextIdx < prevList.length ? prevList[nextIdx] : null;
+        if (nextCandidate) {
+          await openStoreDrawer(nextCandidate, prevList, { skipDirtyCheck: true });
+          showToast("저장 후 다음 사용처로 이동했습니다.");
+        }
+      }
     }
   }
 
@@ -2329,9 +2364,19 @@
     // 수동 좌표 저장
     document.getElementById("manual-coords-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (state.overview?.sync?.syncInProgress) {
+        showToast("데이터 수집이 진행 중입니다. 수집 완료 후 다시 시도해 주세요.", true);
+        return;
+      }
       autoSplitCoords(latInput.value);
-      const lat = Number(latInput.value.trim());
-      const lng = Number(lngInput.value.trim());
+      const rawLat = latInput.value.trim();
+      const rawLng = lngInput.value.trim();
+      if (!rawLat || !rawLng) {
+        showToast("위도와 경도를 모두 입력해 주세요.", true);
+        return;
+      }
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
       const memo = memoInput.value.trim();
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
         showToast("위도와 경도를 올바른 숫자로 입력해 주세요.", true);
@@ -2432,6 +2477,7 @@
             latitude: res.latitude,
             longitude: res.longitude,
           };
+          const syncBusyNow = Boolean(state.overview?.sync?.syncInProgress);
           if (resBox) {
             resBox.className = "retry-result-box is-success";
             resBox.innerHTML = `
@@ -2439,10 +2485,14 @@
               <div class="cell-mono" style="margin:4px 0;">${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} · ${esc(res.matchedQuery || customQuery)}</div>
               <div style="margin:6px 0;">${buildMapLinks(previewItem, { extended: true })}</div>
               <div class="drawer-hint">위 지도 링크로 위치가 맞는지 확인한 뒤, 아래 버튼으로 확정하세요. (확정 전까지는 앱에 반영되지 않습니다)</div>
-              <div class="drawer-form-actions"><button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords">이 좌표를 수동 좌표로 확정</button></div>
+              <div class="drawer-form-actions"><button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords" ${syncBusyNow ? "disabled" : ""}>이 좌표를 수동 좌표로 확정</button></div>
             `;
           }
           document.getElementById("btn-apply-preview-coords")?.addEventListener("click", () => {
+            if (state.overview?.sync?.syncInProgress) {
+              showToast("데이터 수집이 진행 중입니다. 수집 완료 후 확정해 주세요.", true);
+              return;
+            }
             document.getElementById("manual-coords-form")?.requestSubmit();
           });
           showToast("좌표를 미리 조회했습니다. 지도로 확인 후 확정해 주세요.");
@@ -2829,6 +2879,16 @@
       });
       updateFailuresBulkBar();
     });
+    document.getElementById("btn-failures-bulk-trim")?.addEventListener("click", () => {
+      const keepIds = new Set(Array.from(state.selectedFailureIds).slice(0, 50));
+      state.selectedFailureIds = keepIds;
+      document.querySelectorAll(".failure-row-check").forEach((chk) => {
+        const sid = chk.getAttribute("data-store-id");
+        chk.checked = Boolean(sid && keepIds.has(sid));
+      });
+      updateFailuresBulkBar();
+      showToast("상위 50건만 선택했습니다.");
+    });
     document.getElementById("btn-failures-bulk-clear")?.addEventListener("click", () => {
       state.selectedFailureIds.clear();
       document.querySelectorAll(".failure-row-check").forEach((chk) => {
@@ -3008,6 +3068,7 @@
     bindEvents();
     try {
       await loadOverview();
+      loadFailureRunOptions().catch(() => {});
       const { tab: hashTab, params } = parseHashRoute();
       const initialTab = hashTab || "runs";
       if (hashTab) {
