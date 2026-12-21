@@ -484,6 +484,29 @@
     logContent: 0,
   };
 
+  const reqControllers = {
+    runs: null,
+    runChanges: null,
+    stores: null,
+    failures: null,
+    logContent: null,
+  };
+
+  function beginAbortableRequest(key) {
+    if (reqControllers[key]) {
+      try {
+        reqControllers[key].abort();
+      } catch (_e) {}
+    }
+    const ctrl = new AbortController();
+    reqControllers[key] = ctrl;
+    return ctrl;
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && err.name === "AbortError");
+  }
+
   function buildMapLinks(item, { extended = false } = {}) {
     const name = item.name || "";
     const sigungu = item.sigungu || "";
@@ -986,6 +1009,7 @@
   // ------------------------------------------------------------------
   async function loadRuns() {
     const mySeq = ++reqSeq.runs;
+    const ctrl = beginAbortableRequest("runs");
     const qs = new URLSearchParams({
       page: String(state.runsPage),
       page_size: "25",
@@ -994,9 +1018,9 @@
     syncUrlHash();
     let data;
     try {
-      data = await apiJson(`/api/runs?${qs.toString()}`);
+      data = await apiJson(`/api/runs?${qs.toString()}`, { signal: ctrl.signal });
     } catch (err) {
-      if (err && err.message === "unauthorized") return;
+      if (isAbortError(err) || (err && err.message === "unauthorized")) return;
       if (mySeq !== reqSeq.runs) return;
       document.getElementById("runs-list").innerHTML =
         `<div class="empty-state">수집 이력을 불러오지 못했습니다.</div>`;
@@ -1146,6 +1170,7 @@
   async function loadSelectedRunChanges() {
     if (!state.selectedRunId) return;
     const mySeq = ++reqSeq.runChanges;
+    const ctrl = beginAbortableRequest("runChanges");
     const qs = new URLSearchParams({
       page: String(state.runChangesPage),
       page_size: String(state.pageSize),
@@ -1157,9 +1182,11 @@
 
     let data;
     try {
-      data = await apiJson(`/api/runs/${state.selectedRunId}/changes?${qs.toString()}`);
+      data = await apiJson(`/api/runs/${state.selectedRunId}/changes?${qs.toString()}`, {
+        signal: ctrl.signal,
+      });
     } catch (err) {
-      if (err && err.message === "unauthorized") return;
+      if (isAbortError(err) || (err && err.message === "unauthorized")) return;
       if (mySeq !== reqSeq.runChanges) return;
       setTableLoading("run-changes-tbody", false);
       document.getElementById("run-changes-tbody").innerHTML =
@@ -1287,6 +1314,7 @@
 
   async function loadStores() {
     const mySeq = ++reqSeq.stores;
+    const ctrl = beginAbortableRequest("stores");
     const qs = buildStoreQueryParams(true);
     updateResetButtonState("stores");
     syncUrlHash();
@@ -1294,9 +1322,9 @@
 
     let data;
     try {
-      data = await apiJson(`/api/stores?${qs.toString()}`);
+      data = await apiJson(`/api/stores?${qs.toString()}`, { signal: ctrl.signal });
     } catch (err) {
-      if (err && err.message === "unauthorized") return;
+      if (isAbortError(err) || (err && err.message === "unauthorized")) return;
       if (mySeq !== reqSeq.stores) return;
       setTableLoading("stores-tbody", false);
       document.getElementById("stores-tbody").innerHTML =
@@ -1305,6 +1333,10 @@
       return;
     }
     if (mySeq !== reqSeq.stores) return;
+    if (data.total > 0 && !(data.items || []).length && state.storesPage > 1) {
+      state.storesPage = Math.max(1, Math.ceil(data.total / (data.pageSize || state.pageSize)));
+      return loadStores();
+    }
     setTableLoading("stores-tbody", false);
 
     document.getElementById("stores-total-label").textContent = `검색 결과 ${fmtNum(data.total)}건`;
@@ -1569,15 +1601,16 @@
 
   async function loadFailures() {
     const mySeq = ++reqSeq.failures;
+    const ctrl = beginAbortableRequest("failures");
     const qs = buildFailureQueryParams(true);
     updateResetButtonState("failures");
     syncUrlHash();
     setTableLoading("failures-tbody", true);
     let data;
     try {
-      data = await apiJson(`/api/geocode-failures?${qs.toString()}`);
+      data = await apiJson(`/api/geocode-failures?${qs.toString()}`, { signal: ctrl.signal });
     } catch (err) {
-      if (err && err.message === "unauthorized") return;
+      if (isAbortError(err) || (err && err.message === "unauthorized")) return;
       if (mySeq !== reqSeq.failures) return;
       setTableLoading("failures-tbody", false);
       document.getElementById("failures-tbody").innerHTML =
@@ -1586,6 +1619,10 @@
       return;
     }
     if (mySeq !== reqSeq.failures) return;
+    if (!data.failuresPruned && data.total > 0 && !(data.items || []).length && state.failuresPage > 1) {
+      state.failuresPage = Math.max(1, Math.ceil(data.total / (data.pageSize || state.pageSize)));
+      return loadFailures();
+    }
     setTableLoading("failures-tbody", false);
 
     const sub = document.getElementById("failures-subtitle");
@@ -1803,7 +1840,7 @@
   function stopLogFollow() {
     state.logFollow = false;
     if (state.logFollowTimer) {
-      clearInterval(state.logFollowTimer);
+      clearTimeout(state.logFollowTimer);
       state.logFollowTimer = null;
     }
     const btn = document.getElementById("btn-log-follow");
@@ -1811,6 +1848,24 @@
       btn.classList.remove("btn-follow-active");
       btn.setAttribute("aria-pressed", "false");
     }
+  }
+
+  function scheduleNextLogFollowPoll() {
+    if (!state.logFollow) return;
+    if (state.logFollowTimer) {
+      clearTimeout(state.logFollowTimer);
+    }
+    state.logFollowTimer = setTimeout(async () => {
+      state.logFollowTimer = null;
+      if (state.activeTab !== "logs" || !state.logFollow) {
+        stopLogFollow();
+        return;
+      }
+      if (!document.hidden) {
+        await loadLogContent({ silent: true }).catch(() => {});
+      }
+      scheduleNextLogFollowPoll();
+    }, 3000);
   }
 
   function startLogFollow() {
@@ -1821,18 +1876,13 @@
       btn.classList.add("btn-follow-active");
       btn.setAttribute("aria-pressed", "true");
     }
-    state.logFollowTimer = setInterval(() => {
-      if (state.activeTab !== "logs" || !state.logFollow) {
-        stopLogFollow();
-        return;
-      }
-      loadLogContent({ silent: true }).catch(() => {});
-    }, 3000);
+    scheduleNextLogFollowPoll();
   }
 
   async function loadLogContent({ silent = false } = {}) {
     if (!state.selectedLogFile) return;
     const mySeq = ++reqSeq.logContent;
+    const ctrl = beginAbortableRequest("logContent");
     const lines = document.getElementById("log-lines-select").value;
     const q = document.getElementById("log-search").value.trim();
     const qs = new URLSearchParams({ file: state.selectedLogFile, lines });
@@ -1845,8 +1895,9 @@
 
     let data;
     try {
-      data = await apiJson(`/api/logs/content?${qs.toString()}`);
+      data = await apiJson(`/api/logs/content?${qs.toString()}`, { signal: ctrl.signal });
     } catch (err) {
+      if (isAbortError(err)) return;
       if (err && err.message === "unauthorized") {
         stopLogFollow();
         return;
@@ -1912,6 +1963,7 @@
   // 공통 우측 슬라이드 상세 드로어
   // ------------------------------------------------------------------
   let drawerRequestSeq = 0;
+  let drawerMutationSeq = 0;
 
   function syncSelectedTableRow(storeId) {
     document.querySelectorAll(".data-table tbody tr.selected-row").forEach((tr) => {
@@ -2505,6 +2557,7 @@
       }
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
+      const myMutationToken = ++drawerMutationSeq;
       const saveBtn = document.getElementById("btn-save-manual-coords");
       state.drawerMutating = true;
       saveBtn.disabled = true;
@@ -2532,9 +2585,11 @@
           delete saveBtn.dataset.submitting;
         }
       } finally {
-        state.drawerMutating = false;
-        if (state.currentDrawerStoreId) {
-          syncDrawerMutationAvailability();
+        if (myMutationToken === drawerMutationSeq) {
+          state.drawerMutating = false;
+          if (state.currentDrawerStoreId) {
+            syncDrawerMutationAvailability();
+          }
         }
       }
     });
@@ -2550,6 +2605,7 @@
       }
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
+      const myMutationToken = ++drawerMutationSeq;
       const delBtn = document.getElementById("btn-clear-manual-coords");
       state.drawerMutating = true;
       delBtn.disabled = true;
@@ -2575,9 +2631,11 @@
           delBtn.textContent = "수동 좌표 해제";
         }
       } finally {
-        state.drawerMutating = false;
-        if (state.currentDrawerStoreId) {
-          syncDrawerMutationAvailability();
+        if (myMutationToken === drawerMutationSeq) {
+          state.drawerMutating = false;
+          if (state.currentDrawerStoreId) {
+            syncDrawerMutationAvailability();
+          }
         }
       }
     });
@@ -2587,6 +2645,7 @@
       if (state.drawerGeocodeRunning || state.drawerMutating) return;
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
+      const myMutationToken = ++drawerMutationSeq;
       const resBox = document.getElementById("geocode-retry-result");
       state.drawerGeocodeRunning = true;
       state.drawerMutating = true;
@@ -2676,10 +2735,12 @@
           }
         }
       } finally {
-        state.drawerGeocodeRunning = false;
-        state.drawerMutating = false;
-        if (state.currentDrawerStoreId) {
-          syncDrawerMutationAvailability();
+        if (myMutationToken === drawerMutationSeq) {
+          state.drawerGeocodeRunning = false;
+          state.drawerMutating = false;
+          if (state.currentDrawerStoreId) {
+            syncDrawerMutationAvailability();
+          }
         }
       }
     };
@@ -2720,16 +2781,19 @@
         document.getElementById("btn-custom-geocode-preview")?.click();
       }
     });
+    syncDrawerMutationAvailability();
   }
 
   function closeStoreDrawer({ force = false } = {}) {
     if (!force && !confirmDiscardIfDirty("닫기")) return;
     drawerRequestSeq++;
+    drawerMutationSeq++;
     state.currentDrawerStoreId = null;
     state.currentDrawerData = null;
     state.drawerInitialForm = null;
     state.drawerPreviewPending = false;
     state.drawerGeocodeRunning = false;
+    state.drawerMutating = false;
     state.drawerListIds = [];
     state.drawerListIndex = -1;
     syncSelectedTableRow(null);

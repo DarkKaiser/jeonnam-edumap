@@ -532,11 +532,13 @@ def _complete_history_run_safely(
 ) -> bool:
     """이력 DB 완료 기록을 SQLite 일시 잠금 재시도와 함께 수행하고, 이미 배포된 번들을 실패로 덮어쓰지 않도록 격리한다."""
     attempts = max(1, int(max_attempts))
+    final_exc: Optional[Exception] = None
     for attempt in range(1, attempts + 1):
         try:
             history_store.complete_run(run_id, version=version, **kwargs)
             return True
         except sqlite3.OperationalError as exc:
+            final_exc = exc
             if attempt < attempts:
                 delay = retry_delay_seconds * (2 ** (attempt - 1))
                 logger.warning(
@@ -555,33 +557,42 @@ def _complete_history_run_safely(
                 version,
                 exc,
             )
-            try:
-                notifier.notify_error(
-                    f"[전남학생교육수당 이력 DB 기록 경고]\n"
-                    f"모드: {_mode_label(mode)}\n"
-                    f"번들 버전: {version}\n"
-                    f"오류: {type(exc).__name__}: {exc}"
-                )
-            except Exception:
-                logger.exception("이력 DB 기록 경고 알림 발송 중 추가 오류가 발생했습니다.")
-            return False
+            break
         except Exception as exc:
+            final_exc = exc
             logger.exception(
                 "번들 반영은 완료되었으나 이력 DB 완료 기록 중 예외가 발생했습니다 (run_id=%d, version=%s): %s",
                 run_id,
                 version,
                 exc,
             )
-            try:
-                notifier.notify_error(
-                    f"[전남학생교육수당 이력 DB 기록 경고]\n"
-                    f"모드: {_mode_label(mode)}\n"
-                    f"번들 버전: {version}\n"
-                    f"오류: {type(exc).__name__}: {exc}"
-                )
-            except Exception:
-                logger.exception("이력 DB 기록 경고 알림 발송 중 추가 오류가 발생했습니다.")
-            return False
+            break
+
+    if final_exc is not None:
+        # running 고아 회차로 남아 10초 뒤 외부 비정상 종료로 오표시되는 것을 막기 위해 단건 폴백 기록을 시도한다.
+        try:
+            history_store.fail_run(
+                run_id,
+                error_type=type(final_exc).__name__,
+                error_message=(
+                    f"번들({version}) 배포는 완료되었으나 이력 DB 완료 기록에 실패했습니다: {final_exc}"
+                ),
+                elapsed_seconds=float(kwargs.get("elapsed_seconds", 0.0) or 0.0),
+            )
+        except Exception:
+            logger.exception(
+                "이력 DB 완료 기록 실패 후 폴백 fail_run 기록에도 실패했습니다 (run_id=%d).",
+                run_id,
+            )
+        try:
+            notifier.notify_error(
+                f"[전남학생교육수당 이력 DB 기록 경고]\n"
+                f"모드: {_mode_label(mode)}\n"
+                f"번들 버전: {version}\n"
+                f"오류: {type(final_exc).__name__}: {final_exc}"
+            )
+        except Exception:
+            logger.exception("이력 DB 기록 경고 알림 발송 중 추가 오류가 발생했습니다.")
     return False
 
 

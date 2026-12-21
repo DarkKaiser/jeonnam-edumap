@@ -538,6 +538,12 @@ class JgeFetcher:
             if max_pages is not None and curr_page > max_pages:
                 break
             if curr_page > MAX_SAFETY_PAGES:
+                if total_pages is not None and curr_page <= total_pages:
+                    raise JgeFetchError(
+                        f"jge.go.kr 전체 목록 안전 페이지 상한({MAX_SAFETY_PAGES}) 도달 "
+                        f"(page={curr_page}/{total_pages}, cate=ALL). "
+                        f"불완전 수집을 방지하기 위해 중단합니다."
+                    )
                 logger.warning(
                     "jge.go.kr 전체 목록 안전 페이지 상한(%d) 도달 — 무한 루프 방지를 위해 순회를 중단합니다.",
                     MAX_SAFETY_PAGES,
@@ -568,6 +574,12 @@ class JgeFetcher:
                 page_added += 1
 
             if prev_page_keys and page_keys == prev_page_keys:
+                if total_pages is not None and curr_page < total_pages:
+                    raise JgeFetchError(
+                        f"jge.go.kr 중간 페이지에서 동일 페이지 반복 응답이 감지되었습니다 "
+                        f"(page={curr_page}/{total_pages}, cate=ALL). "
+                        f"불완전 수집을 방지하기 위해 중단합니다."
+                    )
                 logger.warning(
                     "jge.go.kr 동일 페이지 반복 응답 감지 (page=%d, cate=ALL) — 무한 루프 방지를 위해 순회를 중단합니다.",
                     curr_page,
@@ -578,6 +590,12 @@ class JgeFetcher:
             if page_added == 0:
                 consecutive_no_new_pages += 1
                 if consecutive_no_new_pages >= MAX_CONSECUTIVE_EMPTY_NEW_PAGES:
+                    if total_pages is not None and curr_page < total_pages:
+                        raise JgeFetchError(
+                            f"jge.go.kr 중간 페이지에서 연속 {consecutive_no_new_pages}페이지 신규 레코드 0건이 감지되었습니다 "
+                            f"(page={curr_page}/{total_pages}, cate=ALL). "
+                            f"불완전 수집을 방지하기 위해 중단합니다."
+                        )
                     logger.warning(
                         "jge.go.kr 연속 %d페이지 신규 레코드 0건 (page=%d, cate=ALL) — 순회를 중단합니다.",
                         consecutive_no_new_pages,
@@ -635,6 +653,12 @@ class JgeFetcher:
                 if max_pages_per_category is not None and curr_page > max_pages_per_category:
                     break
                 if curr_page > MAX_SAFETY_PAGES:
+                    if total_pages is not None and curr_page <= total_pages:
+                        raise JgeFetchError(
+                            f"jge.go.kr 안전 페이지 상한({MAX_SAFETY_PAGES}) 도달 "
+                            f"(page={curr_page}/{total_pages}, cate={opt.value}). "
+                            f"불완전 수집을 방지하기 위해 중단합니다."
+                        )
                     logger.warning(
                         "jge.go.kr 안전 페이지 상한(%d) 도달 (cate=%s) — 무한 루프 방지를 위해 순회를 중단합니다.",
                         MAX_SAFETY_PAGES,
@@ -669,6 +693,12 @@ class JgeFetcher:
                         records_by_key[key] = rec
                         cat_count += 1
                 if prev_page_keys and page_keys == prev_page_keys:
+                    if total_pages is not None and curr_page < total_pages:
+                        raise JgeFetchError(
+                            f"jge.go.kr 중간 페이지에서 동일 페이지 반복 응답이 감지되었습니다 "
+                            f"(page={curr_page}/{total_pages}, cate={opt.value}). "
+                            f"불완전 수집을 방지하기 위해 중단합니다."
+                        )
                     logger.warning(
                         "jge.go.kr 동일 페이지 반복 응답 감지 (page=%d, cate=%s) — 무한 루프 방지를 위해 순회를 중단합니다.",
                         curr_page,
@@ -679,6 +709,12 @@ class JgeFetcher:
                 if page_new_in_cat == 0:
                     consecutive_no_new_pages += 1
                     if consecutive_no_new_pages >= MAX_CONSECUTIVE_EMPTY_NEW_PAGES:
+                        if total_pages is not None and curr_page < total_pages:
+                            raise JgeFetchError(
+                                f"jge.go.kr 중간 페이지에서 연속 {consecutive_no_new_pages}페이지 신규 레코드 0건이 감지되었습니다 "
+                                f"(page={curr_page}/{total_pages}, cate={opt.value}). "
+                                f"불완전 수집을 방지하기 위해 중단합니다."
+                            )
                         logger.warning(
                             "jge.go.kr 연속 %d페이지 신규 레코드 0건 (page=%d, cate=%s) — 순회를 중단합니다.",
                             consecutive_no_new_pages,

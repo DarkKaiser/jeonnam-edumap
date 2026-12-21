@@ -194,3 +194,32 @@ def test_session_and_rate_limiter_default_to_monotonic_clock():
     rl = LoginRateLimiter()
     assert sm._now is time.monotonic
     assert rl._now is time.monotonic
+
+
+def test_rate_limiter_finish_attempt_is_atomic():
+    """동시 시도 슬롯 해제와 실패 카운트/성공 초기화가 단일 락에서 원자적으로 반영되는지 검증한다."""
+    from pipeline.admin_auth import LoginRateLimiter
+
+    now = [1000.0]
+    limiter = LoginRateLimiter(max_attempts=2, lockout_seconds=60, time_provider=lambda: now[0])
+    assert limiter.try_begin_attempt("10.0.0.9") == 0
+    assert limiter.try_begin_attempt("10.0.0.9") == 0
+    assert limiter.try_begin_attempt("10.0.0.9") > 0
+
+    locked, retry_after = limiter.finish_attempt("10.0.0.9", succeeded=False)
+    assert locked is False and retry_after == 0
+    # 1회 실패 + 1개 in_flight == max_attempts(2) 이므로 여전히 추가 시도 차단
+    assert limiter.try_begin_attempt("10.0.0.9") > 0
+
+    locked2, retry_after2 = limiter.finish_attempt("10.0.0.9", succeeded=False)
+    assert locked2 is True and retry_after2 == 60
+    assert limiter.check_locked("10.0.0.9") > 0
+    assert limiter._in_flight.get("10.0.0.9", 0) == 0
+
+    # 성공 시 상태 및 in_flight 동시 초기화
+    now[0] += 61.0
+    assert limiter.try_begin_attempt("10.0.0.9") == 0
+    locked3, retry_after3 = limiter.finish_attempt("10.0.0.9", succeeded=True)
+    assert locked3 is False and retry_after3 == 0
+    assert "10.0.0.9" not in limiter._state
+    assert limiter._in_flight.get("10.0.0.9", 0) == 0

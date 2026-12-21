@@ -602,10 +602,22 @@ def test_middle_page_empty_response_retries_and_raises_jge_fetch_error():
 
 
 def test_fetch_all_pages_stops_on_repeated_page_response():
-    """#4: total_pages가 비정상적으로 커도 동일 페이지가 반복 반환되면 무한 루프 없이 안전 중단한다."""
-    repeated_html = """
+    """#4: 동일 페이지 반복 응답 시 알려진 중간 페이지는 JgeFetchError로 차단하고, total_pages 미표기 시 안전 중단한다."""
+    from pipeline.jge_fetcher import JgeFetchError
+
+    repeated_mid_html = """
     <html><body>
       <div class="board_info">총 5000건 (1 / 100 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>여수</td><td>반복서점</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    repeated_unknown_total_html = """
+    <html><body>
       <table>
         <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
         <tbody>
@@ -624,17 +636,24 @@ def test_fetch_all_pages_stops_on_repeated_page_response():
             return None
 
     class RepeatingSession:
-        def __init__(self) -> None:
+        def __init__(self, html: str) -> None:
             self.headers: dict[str, str] = {}
             self.calls = 0
+            self.html = html
 
         def post(self, url, data=None, timeout=None):
             self.calls += 1
-            return FakeResp(repeated_html)
+            return FakeResp(self.html)
 
-    sess = RepeatingSession()
-    fetcher = JgeFetcher(list_co=1, delay_seconds=0.0, session=sess)  # type: ignore[arg-type]
-    records = fetcher.fetch_all_pages()
-    assert sess.calls == 2  # 2페이지에서 동일 페이지 반복 감지로 즉시 중단
+    sess_mid = RepeatingSession(repeated_mid_html)
+    fetcher_mid = JgeFetcher(list_co=1, delay_seconds=0.0, session=sess_mid)  # type: ignore[arg-type]
+    with pytest.raises(JgeFetchError, match="중간 페이지"):
+        fetcher_mid.fetch_all_pages()
+    assert sess_mid.calls == 2  # 2페이지에서 중간 페이지 반복 감지로 즉시 중단
+
+    sess_unknown = RepeatingSession(repeated_unknown_total_html)
+    fetcher_unknown = JgeFetcher(list_co=1, delay_seconds=0.0, session=sess_unknown)  # type: ignore[arg-type]
+    records = fetcher_unknown.fetch_all_pages()
+    assert sess_unknown.calls == 2
     assert len(records) == 1
     assert records[0].name == "반복서점"

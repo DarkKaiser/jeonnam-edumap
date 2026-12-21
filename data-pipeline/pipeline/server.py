@@ -567,30 +567,33 @@ def main() -> None:
         fetcher: Optional[JgeFetcher] = None
         geo_client: Optional[BaseGeocoderClient] = None
         try:
-            fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
-            geo_client = build_geocoder_client_from_env(stop_event=stop_event)
-            cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
-            geocoder = StoreGeocoder(
-                client=geo_client,
-                cache=cache,
-                failed_csv_path=cache_dir / "failed_geocodes.csv",
-                checkpoint_every=checkpoint_every,
-                retry_failed_cache=True,
-                failed_cache_retry_days=failed_retry_days,
-                stop_event=stop_event,
-            )
-            return execute_sync(
-                fetcher=fetcher,
-                geocoder=geocoder,
-                public_dir=public_dir,
-                notifier=notifier,
-                notify_on_success=notify_on_success,
-                geocode_fail_rate_threshold=fail_rate_threshold,
-                min_retention_ratio=min_retention_ratio,
-                history_store=history_store,
-                trigger_source=trigger_source,
-                progress_callback=progress_callback,
-            )
+            # 프로세스 락을 먼저 획득한 뒤 캐시를 로드해 동시 실행 경합과 stale 캐시 스냅샷을 방지한다.
+            with SyncProcessLock(sync_lock_path):
+                fetcher = JgeFetcher(delay_seconds=fetch_delay, stop_event=stop_event)
+                geo_client = build_geocoder_client_from_env(stop_event=stop_event)
+                cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
+                geocoder = StoreGeocoder(
+                    client=geo_client,
+                    cache=cache,
+                    failed_csv_path=cache_dir / "failed_geocodes.csv",
+                    checkpoint_every=checkpoint_every,
+                    retry_failed_cache=True,
+                    failed_cache_retry_days=failed_retry_days,
+                    stop_event=stop_event,
+                )
+                return execute_sync(
+                    fetcher=fetcher,
+                    geocoder=geocoder,
+                    public_dir=public_dir,
+                    notifier=notifier,
+                    notify_on_success=notify_on_success,
+                    geocode_fail_rate_threshold=fail_rate_threshold,
+                    min_retention_ratio=min_retention_ratio,
+                    history_store=history_store,
+                    trigger_source=trigger_source,
+                    use_process_lock=False,
+                    progress_callback=progress_callback,
+                )
         finally:
             if fetcher is not None:
                 fetcher.close()

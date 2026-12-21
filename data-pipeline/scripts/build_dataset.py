@@ -26,6 +26,7 @@ from pipeline.normalizer import load_records_from_file
 from pipeline.notifier import create_notifier_from_env
 from pipeline.scheduler import (
     SyncAlreadyRunningError,
+    SyncProcessLock,
     execute_sync,
     load_min_retention_ratio_from_env,
 )
@@ -258,61 +259,67 @@ def main(argv: list[str] | None = None) -> int:
             else None
         )
 
-        cache = GeocodeCache(args.cache)
-        failed_csv = args.cache.parent / "failed_geocodes.csv"
-        geocoder_client = _build_geocoder_client(args.geocoder)
-        geocoder = StoreGeocoder(
-            client=geocoder_client,
-            cache=cache,
-            failed_csv_path=failed_csv,
-            checkpoint_every=args.checkpoint_every,
-            retry_failed_cache=not args.no_retry_failed,
-            failed_cache_retry_days=max(0, args.retry_failed_days),
-        )
+        if args.source == "file" and args.input_file is None:
+            raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
 
-        history_db_path = args.history_db or (
-            args.output_dir.parent / "history" / "edumap_history.db"
-        )
-        history_store = HistoryStore(history_db_path)
         fail_rate_threshold = _env_float("NOTIFY_GEOCODE_FAIL_RATE_THRESHOLD", 0.10)
         min_retention_ratio = load_min_retention_ratio_from_env()
-
-        if args.source == "file":
-            if args.input_file is None:
-                raise SystemExit("--source file 사용 시 --input-file 경로가 필요합니다.")
-            fetcher = _FileRecordFetcher(args.input_file)
-            logged_in_execute_sync = True
-            outcome = execute_sync(
-                fetcher=fetcher,  # type: ignore[arg-type]
-                geocoder=geocoder,
-                public_dir=args.output_dir,
-                notifier=notifier,
-                notify_on_success=bool(args.notify),
-                geocode_fail_rate_threshold=fail_rate_threshold,
-                min_retention_ratio=min_retention_ratio,
-                history_store=history_store,
-                trigger_source="cli",
+        lock_path = args.output_dir.parent / ".sync.lock"
+        # 프로세스 락을 먼저 획득한 뒤 캐시 프리로드와 이력 DB 초기화를 수행해 동시 실행 경합과 stale 캐시를 방지한다.
+        with SyncProcessLock(lock_path):
+            cache = GeocodeCache(args.cache)
+            failed_csv = args.cache.parent / "failed_geocodes.csv"
+            geocoder_client = _build_geocoder_client(args.geocoder)
+            geocoder = StoreGeocoder(
+                client=geocoder_client,
+                cache=cache,
+                failed_csv_path=failed_csv,
+                checkpoint_every=args.checkpoint_every,
+                retry_failed_cache=not args.no_retry_failed,
+                failed_cache_retry_days=max(0, args.retry_failed_days),
             )
-            logged_in_execute_sync = False
-        else:
-            fetcher = JgeFetcher(delay_seconds=args.delay)
-            try:
+
+            history_db_path = args.history_db or (
+                args.output_dir.parent / "history" / "edumap_history.db"
+            )
+            history_store = HistoryStore(history_db_path)
+
+            if args.source == "file":
+                fetcher = _FileRecordFetcher(args.input_file)
                 logged_in_execute_sync = True
                 outcome = execute_sync(
-                    fetcher=fetcher,
+                    fetcher=fetcher,  # type: ignore[arg-type]
                     geocoder=geocoder,
                     public_dir=args.output_dir,
                     notifier=notifier,
                     notify_on_success=bool(args.notify),
                     geocode_fail_rate_threshold=fail_rate_threshold,
-                    max_pages=args.max_pages,
                     min_retention_ratio=min_retention_ratio,
                     history_store=history_store,
                     trigger_source="cli",
+                    use_process_lock=False,
                 )
                 logged_in_execute_sync = False
-            finally:
-                fetcher.close()
+            else:
+                fetcher = JgeFetcher(delay_seconds=args.delay)
+                try:
+                    logged_in_execute_sync = True
+                    outcome = execute_sync(
+                        fetcher=fetcher,
+                        geocoder=geocoder,
+                        public_dir=args.output_dir,
+                        notifier=notifier,
+                        notify_on_success=bool(args.notify),
+                        geocode_fail_rate_threshold=fail_rate_threshold,
+                        max_pages=args.max_pages,
+                        min_retention_ratio=min_retention_ratio,
+                        history_store=history_store,
+                        trigger_source="cli",
+                        use_process_lock=False,
+                    )
+                    logged_in_execute_sync = False
+                finally:
+                    fetcher.close()
 
         if args.seed_output:
             stores = load_existing_stores(args.output_dir)

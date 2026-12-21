@@ -1778,3 +1778,11 @@ def test_geocode_cache_preload_false_skips_full_load_and_upserts(tmp_path: Path)
     c3 = GeocodeCache(db_path, preload=True)
     assert c3.get("여수시|전남광주통합특별시 여수시 중앙로 1|기존서점") is not None
     assert c3.get("목포시|전남광주통합특별시 목포시 원산로 1|신규서점") is not None
+
+    # preload=False 인스턴스에서도 delete() 호출 시 SQLite DB의 해당 키만 안전 삭제된다.
+    c4 = GeocodeCache(db_path, preload=False)
+    c4.delete("여수시|전남광주통합특별시 여수시 중앙로 1|기존서점")
+    c4.save()
+    c5 = GeocodeCache(db_path, preload=True)
+    assert c5.get("여수시|전남광주통합특별시 여수시 중앙로 1|기존서점") is None
+    assert c5.get("목포시|전남광주통합특별시 목포시 원산로 1|신규서점") is not None

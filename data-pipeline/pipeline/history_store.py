@@ -2703,6 +2703,70 @@ class HistoryStore:
                 self._invalidate_overview_cache()
         return self.get_store_detail(store_id) if return_detail else None
 
+    def apply_batch_geocode_results(
+        self,
+        results: list[tuple[str, GeocodeResult]],
+        *,
+        now: Optional[datetime] = None,
+    ) -> int:
+        """일괄 지오코딩 성공 결과를 단일 트랜잭션으로 마스터·실패 이력·회차 통계에 원자적 반영한다."""
+        if not results:
+            return 0
+        ts = _now_kst_iso(now)
+        applied_count = 0
+
+        with self._write_lock:
+            conn = self._connect(autocommit=True)
+            try:
+                with self._write_transaction(conn):
+                    for store_id, result in results:
+                        if result.latitude is None or result.longitude is None:
+                            continue
+                        exists = conn.execute(
+                            "SELECT id FROM stores_master WHERE id = ?",
+                            (store_id,),
+                        ).fetchone()
+                        if exists is None:
+                            continue
+
+                        lat = round(float(result.latitude), 6)
+                        lng = round(float(result.longitude), 6)
+                        stage = result.stage or "single_retry"
+                        matched_query = result.matched_query
+
+                        conn.execute(
+                            "DELETE FROM manual_coordinates WHERE store_id = ?",
+                            (store_id,),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE stores_master
+                               SET latitude = ?,
+                                   longitude = ?,
+                                   geocode_status = 'geocoded',
+                                   geocode_stage = ?,
+                                   geocode_matched_query = ?,
+                                   geocode_fail_reason_code = NULL,
+                                   geocode_fail_reason_detail = NULL,
+                                   last_updated_at = ?
+                             WHERE id = ?
+                            """,
+                            (lat, lng, stage, matched_query, ts, store_id),
+                        )
+                        self._resolve_latest_failure_for_store_locked(
+                            conn,
+                            store_id,
+                            refresh_run_summary=False,
+                        )
+                        applied_count += 1
+
+                    if applied_count > 0:
+                        self._refresh_latest_run_geo_counts_locked(conn)
+            finally:
+                conn.close()
+                self._invalidate_overview_cache()
+        return applied_count
+
     def get_normalized_stores_with_status(
         self,
         store_ids: list[str],

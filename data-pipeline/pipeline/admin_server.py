@@ -27,8 +27,10 @@ from pipeline.categories import (
     OTHER_CATEGORY,
 )
 from pipeline.geocoder import (
+    DEFAULT_GEOCODE_CACHE_DB_NAME,
     FAIL_REASON_LABELS,
     FAIL_REASON_TRANSIENT_ERROR,
+    GeocodeCache,
     GeocoderAuthError,
     GeocoderError,
     GeocoderQuotaError,
@@ -1224,6 +1226,27 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
                 )
                 return
+            # 다음 정기 수집에서 기존 잘못된 자동 좌표가 캐시 히트로 부활하지 않도록 캐시 엔트리를 함께 제거한다.
+            if self.server.public_dir is not None:
+                cache_db_path = (
+                    self.server.public_dir.parent / "cache" / DEFAULT_GEOCODE_CACHE_DB_NAME
+                )
+                if cache_db_path.is_file():
+                    try:
+                        store_info = detail.get("store") or {}
+                        cache_key = (
+                            f"{store_info.get('sigungu', '')}|"
+                            f"{store_info.get('address', '')}|"
+                            f"{store_info.get('name', '')}"
+                        )
+                        cache = GeocodeCache(cache_db_path, preload=False)
+                        cache.delete(cache_key)
+                        cache.save()
+                    except Exception:
+                        logger.debug(
+                            "[admin] 수동 좌표 해제 시 지오코딩 캐시 정리 중 예외를 무시했습니다.",
+                            exc_info=True,
+                        )
             is_active = detail["store"]["status"] == "active"
             rebuilt, version = self._rebuild_bundle_if_configured() if is_active else (False, None)
         finally:
@@ -1657,6 +1680,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     latest_stores_map = self.server.history_store.get_normalized_stores_with_status(
                         [sid for _, sid, _, _ in matched_results]
                     )
+                    batch_to_apply: list[tuple[str, object]] = []
+                    applied_stores: list[tuple[object, object]] = []
                     for item_idx, store_id, orig_store, result in matched_results:
                         latest_entry = latest_stores_map.get(store_id)
                         if latest_entry is None:
@@ -1708,19 +1733,23 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                             }
                             continue
 
-                        self.server.history_store.apply_single_geocode_result(
-                            store_id,
-                            result,
-                            return_detail=False,
-                            refresh_run_summary=False,
+                        batch_to_apply.append((store_id, result))
+                        applied_stores.append((latest_store, result))
+
+                    if batch_to_apply:
+                        succeeded = self.server.history_store.apply_batch_geocode_results(
+                            batch_to_apply  # type: ignore[arg-type]
                         )
-                        try:
-                            cache_key = geocoder._cache_key(latest_store)
-                            geocoder.cache.put(cache_key, result)
-                            cache_dirty = True
-                        except Exception:
-                            logger.debug("[admin] 일괄 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
-                        succeeded += 1
+                        for latest_store, result in applied_stores:
+                            try:
+                                cache_key = geocoder._cache_key(latest_store)  # type: ignore[arg-type]
+                                geocoder.cache.put(cache_key, result)  # type: ignore[arg-type]
+                                cache_dirty = True
+                            except Exception:
+                                logger.debug(
+                                    "[admin] 일괄 지오코딩 캐시 반영 중 예외를 무시했습니다.",
+                                    exc_info=True,
+                                )
 
                     if cache_dirty:
                         try:
@@ -1728,7 +1757,6 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         except Exception:
                             logger.debug("[admin] 일괄 지오코딩 캐시 저장 중 예외를 무시했습니다.", exc_info=True)
                     if succeeded > 0:
-                        self.server.history_store.refresh_latest_run_geo_counts()
                         rebuilt, version = self._rebuild_bundle_if_configured()
         except GeocoderAuthError as exc:
             error_response = (

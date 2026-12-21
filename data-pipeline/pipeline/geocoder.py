@@ -1505,6 +1505,16 @@ class GeocodeCache:
             self._pending_deletes.discard(key)
         self._dirty = True
 
+    def delete(self, key: str) -> None:
+        """단일 캐시 키를 삭제 예약한다 (preload=False SQLite 인스턴스에서도 안전하게 DELETE 반영)."""
+        existed = self._data.pop(key, None) is not None
+        if self._is_sqlite:
+            self._pending_upserts.pop(key, None)
+            self._pending_deletes.add(key)
+            self._dirty = True
+        elif existed:
+            self._dirty = True
+
     def prune_stale(
         self,
         active_keys: Optional[set[str]] = None,

@@ -283,6 +283,37 @@ class LoginRateLimiter:
             else:
                 self._in_flight[client_key] = cur - 1
 
+    def finish_attempt(self, client_key: str, *, succeeded: bool) -> tuple[bool, int]:
+        """동시 시도 슬롯 해제와 성공 초기화/실패 기록을 단일 락에서 원자적으로 수행한다."""
+        now = self._now()
+        with self._lock:
+            cur = self._in_flight.get(client_key, 0)
+            if cur <= 1:
+                self._in_flight.pop(client_key, None)
+            else:
+                self._in_flight[client_key] = cur - 1
+            if succeeded:
+                self._state.pop(client_key, None)
+                return False, 0
+            self._purge_expired_locked(now)
+            count, locked_until, last_failed_at = self._state.get(client_key, (0, 0.0, now))
+            if locked_until > now:
+                return True, max(1, int(locked_until - now))
+            if locked_until > 0 or (now - last_failed_at) > self.window_seconds:
+                count = 0
+            count += 1
+            # LRU 순서 유지를 위해 기존 키를 제거 후 재삽입 (활발히 공격 중인 IP가 먼저 축출되지 않도록 방어)
+            self._state.pop(client_key, None)
+            if count >= self.max_attempts:
+                new_until = now + self.lockout_seconds
+                self._state[client_key] = (count, new_until, now)
+                result = (True, self.lockout_seconds)
+            else:
+                self._state[client_key] = (count, 0.0, now)
+                result = (False, 0)
+            self._evict_overflow_locked(now)
+            return result
+
     def record_failure(self, client_key: str) -> tuple[bool, int]:
         now = self._now()
         with self._lock:
@@ -386,19 +417,23 @@ class AdminAuthenticator:
                 error_message=f"로그인 시도 횟수를 초과했습니다. {remaining}초 후 다시 시도하세요.",
             )
 
+        completed = False
         try:
             verified = self._verify_credentials(username, password)
+            completed = True
         finally:
-            self.rate_limiter.end_attempt(client_key)
+            if not completed:
+                self.rate_limiter.end_attempt(client_key)
 
+        locked, retry_after = self.rate_limiter.finish_attempt(
+            client_key, succeeded=verified
+        )
         if verified:
-            self.rate_limiter.reset(client_key)
             session = self.sessions.create_session(self.config.username.strip())
             logger.info("관리자 대시보드 로그인 성공 (user=%s, ip=%s)", session.username, client_key)
             return AuthAttemptResult(ok=True, session=session)
 
         safe_user = _sanitize_log_username(username)
-        locked, retry_after = self.rate_limiter.record_failure(client_key)
         if locked:
             logger.error(
                 "관리자 로그인 연속 실패로 IP 잠금 적용 (ip=%s, user=%s, lockout=%ds)",

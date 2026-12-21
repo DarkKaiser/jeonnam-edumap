@@ -1141,6 +1141,9 @@ def test_cli_partial_guards_history_and_cache_complete_run_retry_and_external_sc
     assert out2.total_count == 2
     assert len(load_existing_stores(public_dir)) == 2
     assert any("이력 DB 기록 경고" in msg for msg in notifier.error_messages)
+    latest_after_fail = history.list_runs()["items"][0]
+    assert latest_after_fail["status"] == "failed"
+    assert "완료 기록에 실패" in (latest_after_fail["errorMessage"] or "")
 
     # 3. 외부 CLI 수집 완료 시 BackgroundSyncScheduler.refresh_schedule_if_external_completed()가 nextSyncAt 재설정
     ext_public = tmp_path / "ext_public"

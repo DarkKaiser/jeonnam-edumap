@@ -1366,3 +1366,69 @@ def test_no_change_drift_recovers_coordinates_and_failures_pruned_flag_exposed(t
 
     r2_failures = store.list_geocode_failures(run_id=r2)
     assert r2_failures["failuresPruned"] is False
+
+
+def test_apply_batch_geocode_results_updates_atomically_and_refreshes_summary(tmp_path: Path):
+    """일괄 지오코딩 결과 반영이 단일 트랜잭션으로 마스터·실패 이력·회차 통계를 일괄 갱신하는지 검증한다."""
+    import pytest
+
+    db_path = tmp_path / "batch_geo.db"
+    store = HistoryStore(db_path)
+    t0 = datetime(2026, 12, 10, 9, 0, 0, tzinfo=KST)
+    s1 = _store("b1", "실패서점1", address="전남광주통합특별시 여수시 없는길 1", lat=None, lng=None)
+    s2 = _store("b2", "실패서점2", address="전남광주통합특별시 여수시 없는길 2", lat=None, lng=None)
+    failures = (
+        GeocodeFailureRecord("b1", 1, "여수시", "실패서점1", "EDUCATION", s1.address, FAIL_REASON_NO_RESULT, "없음"),
+        GeocodeFailureRecord("b2", 2, "여수시", "실패서점2", "EDUCATION", s2.address, FAIL_REASON_NO_RESULT, "없음"),
+    )
+    geo = GeocodeStats(
+        total=2,
+        cache_hits=0,
+        api_calls=2,
+        succeeded=0,
+        failed=2,
+        failures=failures,
+        store_results={
+            "b1": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+            "b2": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+        },
+    )
+    rid = store.start_run(mode="initial", started_at=t0)
+    store.complete_run(
+        rid,
+        changed=True,
+        version="v1",
+        total_count=2,
+        added_count=2,
+        updated_count=0,
+        removed_count=0,
+        geocoded_count=0,
+        ungeocoded_count=2,
+        elapsed_seconds=1.0,
+        geocode_stats=geo,
+        merged_stores=[s1, s2],
+        added_ids={"b1", "b2"},
+        updated_ids=set(),
+        removed_stores=[],
+        finished_at=t0 + timedelta(seconds=1),
+    )
+
+    applied = store.apply_batch_geocode_results(
+        [
+            ("b1", GeocodeResult(34.7604, 127.6622, matched_query="여수시 1", stage="stage1_official")),
+            ("b2", GeocodeResult(34.7610, 127.6630, matched_query="여수시 2", stage="stage1_official")),
+            ("missing_id", GeocodeResult(34.76, 127.66, stage="stage1_official")),
+        ],
+        now=t0 + timedelta(minutes=5),
+    )
+    assert applied == 2
+    run_info = store.get_run(rid)
+    assert run_info is not None
+    assert run_info["geocodedCount"] == 2
+    assert run_info["ungeocodedCount"] == 0
+    assert run_info["geocodeFailedCount"] == 0
+    assert store.list_geocode_failures(run_id=rid)["total"] == 0
+    d1 = store.get_store_detail("b1")
+    assert d1 is not None
+    assert d1["store"]["latitude"] == pytest.approx(34.7604)
+    assert d1["store"]["geocodeStatus"] == "geocoded"
