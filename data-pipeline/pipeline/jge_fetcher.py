@@ -19,6 +19,8 @@ DEFAULT_JGE_URL = "https://www.jge.go.kr/jgeedualw/na/ntt/selectNttList.do"
 DEFAULT_MI = "2401"
 DEFAULT_BBS_ID = "1062"
 DEFAULT_LIST_CO = 50
+MAX_SAFETY_PAGES = 1000
+MAX_CONSECUTIVE_EMPTY_NEW_PAGES = 3
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (compatible; JeonnamEduMapCollector/1.0; "
     "+https://github.com/DarkKaiser/jeonnam-edumap)"
@@ -526,12 +528,20 @@ class JgeFetcher:
         """전체 목록(searchCate1="")을 처음부터 끝 페이지까지 순회해 수집한다."""
         collected: list[RawStoreRecord] = []
         seen_keys: set[str] = set()
+        prev_page_keys: set[str] = set()
+        consecutive_no_new_pages = 0
         curr_page = 1
         total_pages: Optional[int] = None
 
         while True:
             self._check_cancelled()
             if max_pages is not None and curr_page > max_pages:
+                break
+            if curr_page > MAX_SAFETY_PAGES:
+                logger.warning(
+                    "jge.go.kr 전체 목록 안전 페이지 상한(%d) 도달 — 무한 루프 방지를 위해 순회를 중단합니다.",
+                    MAX_SAFETY_PAGES,
+                )
                 break
 
             parsed = self._fetch_page_checked(
@@ -546,12 +556,36 @@ class JgeFetcher:
             if not parsed.records:
                 break
 
+            page_keys: set[str] = set()
+            page_added = 0
             for rec in parsed.records:
                 key = _record_merge_key(rec)
+                page_keys.add(key)
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
                 collected.append(rec)
+                page_added += 1
+
+            if prev_page_keys and page_keys == prev_page_keys:
+                logger.warning(
+                    "jge.go.kr 동일 페이지 반복 응답 감지 (page=%d, cate=ALL) — 무한 루프 방지를 위해 순회를 중단합니다.",
+                    curr_page,
+                )
+                break
+            prev_page_keys = page_keys
+
+            if page_added == 0:
+                consecutive_no_new_pages += 1
+                if consecutive_no_new_pages >= MAX_CONSECUTIVE_EMPTY_NEW_PAGES:
+                    logger.warning(
+                        "jge.go.kr 연속 %d페이지 신규 레코드 0건 (page=%d, cate=ALL) — 순회를 중단합니다.",
+                        consecutive_no_new_pages,
+                        curr_page,
+                    )
+                    break
+            else:
+                consecutive_no_new_pages = 0
 
             if total_pages is not None:
                 if curr_page >= total_pages:
@@ -590,9 +624,19 @@ class JgeFetcher:
             curr_page = 1
             total_pages: Optional[int] = None
             cat_count = 0
+            cat_seen_keys: set[str] = set()
+            prev_page_keys: set[str] = set()
+            consecutive_no_new_pages = 0
             while True:
                 self._check_cancelled()
                 if max_pages_per_category is not None and curr_page > max_pages_per_category:
+                    break
+                if curr_page > MAX_SAFETY_PAGES:
+                    logger.warning(
+                        "jge.go.kr 안전 페이지 상한(%d) 도달 (cate=%s) — 무한 루프 방지를 위해 순회를 중단합니다.",
+                        MAX_SAFETY_PAGES,
+                        opt.value,
+                    )
                     break
                 parsed = self._fetch_page_checked(
                     curr_page=curr_page,
@@ -604,11 +648,37 @@ class JgeFetcher:
                     total_pages = parsed.total_pages
                 if not parsed.records:
                     break
+                page_keys: set[str] = set()
+                page_new_in_cat = 0
                 for rec in parsed.records:
                     key = _record_merge_key(rec)
+                    page_keys.add(key)
+                    if key not in cat_seen_keys:
+                        cat_seen_keys.add(key)
+                        page_new_in_cat += 1
                     if key not in records_by_key:
                         records_by_key[key] = rec
                         cat_count += 1
+                if prev_page_keys and page_keys == prev_page_keys:
+                    logger.warning(
+                        "jge.go.kr 동일 페이지 반복 응답 감지 (page=%d, cate=%s) — 무한 루프 방지를 위해 순회를 중단합니다.",
+                        curr_page,
+                        opt.value,
+                    )
+                    break
+                prev_page_keys = page_keys
+                if page_new_in_cat == 0:
+                    consecutive_no_new_pages += 1
+                    if consecutive_no_new_pages >= MAX_CONSECUTIVE_EMPTY_NEW_PAGES:
+                        logger.warning(
+                            "jge.go.kr 연속 %d페이지 신규 레코드 0건 (page=%d, cate=%s) — 순회를 중단합니다.",
+                            consecutive_no_new_pages,
+                            curr_page,
+                            opt.value,
+                        )
+                        break
+                else:
+                    consecutive_no_new_pages = 0
                 if total_pages is not None:
                     if curr_page >= total_pages:
                         break

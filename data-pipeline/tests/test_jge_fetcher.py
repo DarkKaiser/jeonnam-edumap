@@ -599,3 +599,42 @@ def test_middle_page_empty_response_retries_and_raises_jge_fetch_error():
     records = fetcher_ok.fetch_all_pages()
     assert sess_ok.p2_calls == 2
     assert [r.name for r in records] == ["여수서점1", "목포서점2"]
+
+
+def test_fetch_all_pages_stops_on_repeated_page_response():
+    """#4: total_pages가 비정상적으로 커도 동일 페이지가 반복 반환되면 무한 루프 없이 안전 중단한다."""
+    repeated_html = """
+    <html><body>
+      <div class="board_info">총 5000건 (1 / 100 페이지)</div>
+      <table>
+        <thead><tr><th>번호</th><th>지역</th><th>상호명</th><th>업종</th><th>주소</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>여수</td><td>반복서점</td><td>서점</td><td>여수시 중앙로 1</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+
+    class FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.encoding = "utf-8"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class RepeatingSession:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.calls = 0
+
+        def post(self, url, data=None, timeout=None):
+            self.calls += 1
+            return FakeResp(repeated_html)
+
+    sess = RepeatingSession()
+    fetcher = JgeFetcher(list_co=1, delay_seconds=0.0, session=sess)  # type: ignore[arg-type]
+    records = fetcher.fetch_all_pages()
+    assert sess.calls == 2  # 2페이지에서 동일 페이지 반복 감지로 즉시 중단
+    assert len(records) == 1
+    assert records[0].name == "반복서점"

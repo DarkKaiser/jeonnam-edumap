@@ -28,6 +28,7 @@ from pipeline.categories import (
 )
 from pipeline.geocoder import (
     FAIL_REASON_LABELS,
+    FAIL_REASON_TRANSIENT_ERROR,
     GeocoderAuthError,
     GeocoderError,
     GeocoderQuotaError,
@@ -1082,7 +1083,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             return False, None
         existing_manifest = load_existing_manifest(public_dir)
         source_total = (
-            existing_manifest.get("sourceTotalCount")
+            existing_manifest.get("maxSeqNo")
             if isinstance(existing_manifest, dict)
             else None
         )
@@ -1157,7 +1158,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
                 )
                 return
-            rebuilt, version = self._rebuild_bundle_if_configured()
+            is_active = detail["store"]["status"] == "active"
+            rebuilt, version = self._rebuild_bundle_if_configured() if is_active else (False, None)
         finally:
             self._release_bundle_lock(lock)
 
@@ -1172,7 +1174,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         msg = (
             f"수동 좌표를 저장하고 앱 배포 데이터({version})에 즉시 반영했습니다."
             if rebuilt
-            else "수동 좌표를 저장했습니다."
+            else (
+                "수동 좌표를 저장했습니다 (삭제 매장은 앱 배포 제외)."
+                if not is_active
+                else "수동 좌표를 저장했습니다."
+            )
         )
         self._send_json(
             HTTPStatus.OK,
@@ -1202,7 +1208,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
                 )
                 return
-            rebuilt, version = self._rebuild_bundle_if_configured()
+            is_active = detail["store"]["status"] == "active"
+            rebuilt, version = self._rebuild_bundle_if_configured() if is_active else (False, None)
         finally:
             self._release_bundle_lock(lock)
 
@@ -1215,7 +1222,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         msg = (
             f"수동 좌표 지정을 해제하고 앱 배포 데이터({version})을 갱신했습니다."
             if rebuilt
-            else "수동 좌표 지정을 해제했습니다."
+            else (
+                "수동 좌표 지정을 해제했습니다 (삭제 매장은 앱 배포 제외)."
+                if not is_active
+                else "수동 좌표 지정을 해제했습니다."
+            )
         )
         self._send_json(
             HTTPStatus.OK,
@@ -1257,9 +1268,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
         custom_query = str(body.get("customQuery") or "").strip()
         should_apply = bool(body.get("apply", True))
+        allow_overwrite_manual = bool(body.get("allowOverwriteManual", True))
+        had_manual_before = (
+            self.server.history_store.get_manual_coordinate(store_id) is not None
+        )
 
-        geocoder = self.server.geocoder_factory()
+        geocoder: Optional[StoreGeocoder] = None
         try:
+            geocoder = self.server.geocoder_factory()
             if custom_query:
                 result, api_calls = geocoder.geocode_custom_query(store, custom_query)
             else:
@@ -1276,6 +1292,12 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 {"error": "geocoder_quota_error", "message": f"지오코딩 API 호출 한도 초과: {exc}"},
             )
             return
+        except InterruptedError:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": "server_shutting_down", "message": "서버 종료 요청으로 지오코딩이 중단되었습니다."},
+            )
+            return
         except (GeocoderTransientError, GeocoderError) as exc:
             self._send_json(
                 HTTPStatus.BAD_GATEWAY,
@@ -1283,14 +1305,16 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
         finally:
-            try:
-                geocoder.client.close()
-            except Exception:
-                pass
+            if geocoder is not None:
+                try:
+                    geocoder.client.close()
+                except Exception:
+                    pass
 
         matched = result.latitude is not None and result.longitude is not None
         applied = False
         rebuilt = False
+        is_active = True
         version: Optional[str] = None
         detail: Optional[dict] = None
 
@@ -1303,14 +1327,44 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             try:
+                current_store = self.server.history_store.get_normalized_store(store_id)
+                if current_store is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "store_not_found", "message": "해당 사용처를 찾을 수 없습니다."},
+                    )
+                    return
+                if current_store.sigungu != store.sigungu or current_store.address != store.address:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": "store_changed",
+                            "message": "지오코딩 도중 사용처 주소가 변경되었습니다. 다시 시도해 주세요.",
+                        },
+                    )
+                    return
+                current_manual = self.server.history_store.get_manual_coordinate(store_id)
+                if current_manual is not None and (not allow_overwrite_manual or not had_manual_before):
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": "manual_coord_conflict",
+                            "message": "지오코딩 도중 수동 좌표가 지정되었습니다. 새로고침 후 다시 확인해 주세요.",
+                        },
+                    )
+                    return
+
                 detail = self.server.history_store.apply_single_geocode_result(store_id, result)
+                if detail is not None:
+                    is_active = detail["store"]["status"] == "active"
                 try:
-                    cache_key = geocoder._cache_key(store)
+                    cache_key = geocoder._cache_key(current_store)
                     geocoder.cache.put(cache_key, result)
                     geocoder.cache.save()
                 except Exception:
                     logger.debug("[admin] 단건 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
-                rebuilt, version = self._rebuild_bundle_if_configured()
+                if is_active:
+                    rebuilt, version = self._rebuild_bundle_if_configured()
                 applied = True
             finally:
                 self._release_bundle_lock(lock)
@@ -1348,7 +1402,11 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     (
                         f"좌표를 찾아 앱 배포 데이터({version})에 즉시 반영했습니다."
                         if rebuilt
-                        else "좌표를 찾아 즉시 반영했습니다."
+                        else (
+                            "좌표를 이력 DB에 반영했습니다 (삭제 매장은 앱 배포 제외)."
+                            if not is_active
+                            else "좌표를 찾아 즉시 반영했습니다."
+                        )
                     )
                     if applied
                     else (
@@ -1423,7 +1481,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        geocoder = self.server.geocoder_factory()
+        geocoder: Optional[StoreGeocoder] = None
         items: list[dict] = []
         succeeded = 0
         failed = 0
@@ -1433,11 +1491,14 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         rebuilt = False
         version: Optional[str] = None
 
+        error_response: Optional[tuple[HTTPStatus, dict]] = None
         try:
+            geocoder = self.server.geocoder_factory()
             manual_coords_map = self.server.history_store.get_manual_coordinates_map()
+            stores_map = self.server.history_store.get_normalized_stores_with_status(store_ids)
             for idx, store_id in enumerate(store_ids):
-                store = self.server.history_store.get_normalized_store(store_id)
-                if store is None:
+                store_entry = stores_map.get(store_id)
+                if store_entry is None:
                     failed += 1
                     items.append(
                         {
@@ -1451,7 +1512,8 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     )
                     continue
 
-                if self.server.history_store.get_store_status(store_id) == "deleted":
+                store, store_status = store_entry
+                if store_status == "deleted":
                     failed += 1
                     items.append(
                         {
@@ -1496,6 +1558,20 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 try:
                     result, api_calls = geocoder.geocode_store(store)
                     total_api_calls += api_calls
+                except InterruptedError:
+                    aborted_reason = "서버 종료 요청으로 일괄 재시도가 중단되었습니다."
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "aborted",
+                            "reasonLabel": "중단됨",
+                            "reasonDetail": aborted_reason,
+                        }
+                    )
+                    continue
                 except (GeocoderAuthError, GeocoderQuotaError) as exc:
                     aborted_reason = f"지오코딩 API 중단({exc})"
                     failed += 1
@@ -1517,8 +1593,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                             "storeId": store_id,
                             "name": store.name,
                             "ok": False,
-                            "reasonCode": "transient_error",
-                            "reasonLabel": FAIL_REASON_LABELS.get("transient_error", "일시 오류"),
+                            "reasonCode": FAIL_REASON_TRANSIENT_ERROR,
+                            "reasonLabel": FAIL_REASON_LABELS.get(
+                                FAIL_REASON_TRANSIENT_ERROR, "API 일시 오류"
+                            ),
                             "reasonDetail": str(exc),
                         }
                     )
@@ -1526,7 +1604,12 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
                 matched = result.latitude is not None and result.longitude is not None
                 if matched:
-                    self.server.history_store.apply_single_geocode_result(store_id, result)
+                    self.server.history_store.apply_single_geocode_result(
+                        store_id,
+                        result,
+                        return_detail=False,
+                        refresh_run_summary=False,
+                    )
                     try:
                         cache_key = geocoder._cache_key(store)
                         geocoder.cache.put(cache_key, result)
@@ -1561,19 +1644,40 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         }
                     )
 
-            if cache_dirty:
+            if cache_dirty and geocoder is not None:
                 try:
                     geocoder.cache.save()
                 except Exception:
                     logger.debug("[admin] 일괄 지오코딩 캐시 저장 중 예외를 무시했습니다.", exc_info=True)
             if succeeded > 0:
+                self.server.history_store.refresh_latest_run_geo_counts()
                 rebuilt, version = self._rebuild_bundle_if_configured()
+        except GeocoderAuthError as exc:
+            error_response = (
+                HTTPStatus.BAD_GATEWAY,
+                {"error": "geocoder_auth_error", "message": f"지오코딩 API 인증 오류: {exc}"},
+            )
+        except GeocoderQuotaError as exc:
+            error_response = (
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "geocoder_quota_error", "message": f"지오코딩 API 호출 한도 초과: {exc}"},
+            )
+        except (GeocoderTransientError, GeocoderError) as exc:
+            error_response = (
+                HTTPStatus.BAD_GATEWAY,
+                {"error": "geocoder_error", "message": f"지오코딩 초기화/처리 오류: {exc}"},
+            )
         finally:
-            try:
-                geocoder.client.close()
-            except Exception:
-                pass
+            if geocoder is not None:
+                try:
+                    geocoder.client.close()
+                except Exception:
+                    pass
             self._release_bundle_lock(lock)
+
+        if error_response is not None:
+            self._send_json(error_response[0], error_response[1])
+            return
 
         logger.info(
             "관리자 지오코딩 일괄 재시도 완료 (user=%s, total=%d, succeeded=%d, failed=%d, apiCalls=%d, bundleRebuilt=%s)",

@@ -1751,3 +1751,30 @@ def test_audit_fixes_building_keyword_gwangju_gu_road_center_strict_emd_typos_mt
         request_delay_seconds=0.0,
     ).geocode_all([other_store], prune_stale=False)
     assert GeocodeCache(p_cache_path).get(old_key) is not None
+
+
+def test_geocode_cache_preload_false_skips_full_load_and_upserts(tmp_path: Path):
+    """#5: preload=False로 열린 SQLite 캐시는 기존 행을 풀 로드하지 않으면서 증분 UPSERT 시 기존 행을 보존한다."""
+    from pipeline.geocoder import GeocodeResult
+
+    db_path = tmp_path / "preload_false.db"
+    c1 = GeocodeCache(db_path, preload=True)
+    c1.put(
+        "여수시|전남광주통합특별시 여수시 중앙로 1|기존서점",
+        GeocodeResult(34.76, 127.66, matched_query="여수시 중앙로 1", stage="stage1_official"),
+    )
+    c1.save()
+
+    # preload=False로 오픈 시 메모리 _data는 비어 있음
+    c2 = GeocodeCache(db_path, preload=False)
+    assert c2._data == {}
+    c2.put(
+        "목포시|전남광주통합특별시 목포시 원산로 1|신규서점",
+        GeocodeResult(34.81, 126.39, matched_query="목포시 원산로 1", stage="stage1_official"),
+    )
+    c2.save()
+
+    # 다시 preload=True로 로드하면 기존 행과 신규 행이 모두 보존되어 있어야 함
+    c3 = GeocodeCache(db_path, preload=True)
+    assert c3.get("여수시|전남광주통합특별시 여수시 중앙로 1|기존서점") is not None
+    assert c3.get("목포시|전남광주통합특별시 목포시 원산로 1|신규서점") is not None

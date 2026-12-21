@@ -842,3 +842,210 @@ def test_runs_status_filter_timeline_diff_fields_and_batch_geocode_retry(tmp_pat
         server.server_close()
         thread.join(timeout=5)
 
+
+def test_batch_geocode_retry_releases_lock_when_factory_raises(tmp_path: Path):
+    """#1: geocoder_factory() 예외 시에도 .sync.lock 및 adminTaskInProgress가 영구 누수되지 않고 502를 반환한다."""
+    from pipeline.geocoder import GeocoderAuthError
+    from pipeline.scheduler import SyncProcessLock
+
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    _seed_stores(history)
+
+    def _failing_factory() -> StoreGeocoder:
+        raise GeocoderAuthError("KAKAO_REST_API_KEY가 설정되지 않았습니다.")
+
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="test-password", cookie_secure=False)
+    )
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v2.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+        public_dir=public_dir,
+        geocoder_factory=_failing_factory,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    http, csrf = _login_session(base)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        # 일괄 재시도에서 팩토리 예외 발생 -> 502 응답 및 락/카운터 해제
+        r_batch = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": ["st02"]},
+            timeout=5,
+        )
+        assert r_batch.status_code == 502
+        assert r_batch.json()["error"] == "geocoder_auth_error"
+        assert server.has_active_admin_bundle_op() is False
+        assert SyncProcessLock.is_locked(server.sync_lock_path) is False
+
+        # 단건 재시도에서도 500 대신 502 geocoder_auth_error 반환
+        r_single = http.post(
+            f"{base}/api/stores/st02/geocode-retry",
+            headers=headers,
+            json={"apply": True},
+            timeout=5,
+        )
+        assert r_single.status_code == 502
+        assert r_single.json()["error"] == "geocoder_auth_error"
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_deleted_store_skip_rebuild_max_seq_no_and_clear_manual_reopens_failure(tmp_path: Path):
+    """#2, #3, #7, #8: 삭제 매장 번들 재빌드 생략, maxSeqNo 유지, 수동 좌표 해제 시 실패 목록/대문자 코드 역동기화 검증."""
+    from pipeline.builder import build_atomic_bundle
+
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    _seed_stores(history)
+    # 초기 번들에 큰 source_total_count(11250)를 반영해 maxSeqNo=11250 설정
+    active_initial = history.list_active_normalized_stores()
+    build_atomic_bundle(active_initial, public_dir, source_total_count=11250)
+    assert load_existing_manifest(public_dir)["maxSeqNo"] == 11250
+
+    # st03을 삭제 처리
+    t2 = datetime(2026, 12, 8, 9, 0, tzinfo=KST)
+    del_run_id = history.start_run(mode="refresh", trigger_source="scheduler", started_at=t2)
+    s1 = history.get_normalized_store("st01")
+    s2 = history.get_normalized_store("st02")
+    s3 = history.get_normalized_store("st03")
+    history.complete_run(
+        del_run_id,
+        changed=True,
+        version="20261208-090000-11250",
+        total_count=2,
+        added_count=0,
+        updated_count=0,
+        removed_count=1,
+        geocoded_count=1,
+        ungeocoded_count=1,
+        elapsed_seconds=1.0,
+        geocode_stats=GeocodeStats(
+            total=2,
+            cache_hits=1,
+            api_calls=0,
+            succeeded=1,
+            failed=1,
+            failures=(
+                GeocodeFailureRecord(
+                    store_id="st02",
+                    source_seq_no=2,
+                    sigungu="목포시",
+                    name="목포미확인",
+                    category="EDUCATION",
+                    address=s2.address,
+                    reason_code=FAIL_REASON_NO_RESULT,
+                    reason_detail="결과 없음",
+                ),
+            ),
+            store_results={
+                "st01": GeocodeResult(s1.latitude, s1.longitude, stage="stage1_official"),
+                "st02": GeocodeResult(None, None, stage="failed", fail_reason_code=FAIL_REASON_NO_RESULT),
+            },
+        ),
+        merged_stores=[s1, s2],
+        added_ids=set(),
+        updated_ids=set(),
+        removed_stores=[s3],
+        finished_at=t2 + timedelta(seconds=1),
+    )
+
+    def _geocoder_factory() -> StoreGeocoder:
+        return StoreGeocoder(
+            client=_StubGeoClient({}),
+            cache=GeocodeCache(tmp_path / "cache" / "geocode_cache.db", preload=False),
+            request_delay_seconds=0.0,
+        )
+
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="test-password", cookie_secure=False)
+    )
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v2.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+        public_dir=public_dir,
+        geocoder_factory=_geocoder_factory,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    http, csrf = _login_session(base)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        # 1. 삭제 매장(st03) 수동 좌표 등록/해제 시 번들 재빌드 생략
+        del_set = http.post(
+            f"{base}/api/stores/st03/manual-coords",
+            headers=headers,
+            json={"latitude": 34.95, "longitude": 127.48, "memo": "삭제 매장 테스트"},
+            timeout=5,
+        )
+        assert del_set.status_code == 200
+        assert del_set.json()["bundleRebuilt"] is False
+        assert "앱 배포 제외" in del_set.json()["message"]
+
+        del_clear = http.post(
+            f"{base}/api/stores/st03/manual-coords/delete",
+            headers=headers,
+            timeout=5,
+        )
+        assert del_clear.status_code == 200
+        assert del_clear.json()["bundleRebuilt"] is False
+        assert "앱 배포 제외" in del_clear.json()["message"]
+
+        # 2. 활성 매장(st02) 수동 좌표 지정 -> 번들 재빌드 시 maxSeqNo=11250 유지 및 실패 목록 0건
+        act_set = http.post(
+            f"{base}/api/stores/st02/manual-coords",
+            headers=headers,
+            json={"latitude": 34.81, "longitude": 126.39, "memo": "활성 지정"},
+            timeout=5,
+        )
+        assert act_set.status_code == 200
+        assert act_set.json()["bundleRebuilt"] is True
+        assert load_existing_manifest(public_dir)["maxSeqNo"] == 11250
+        assert http.get(f"{base}/api/geocode-failures", timeout=5).json()["total"] == 0
+
+        # 3. 활성 매장(st02) 수동 좌표 해제 -> 대문자 NO_RESULT 코드 & 최신 회차 실패 목록 역동기화
+        act_clear = http.post(
+            f"{base}/api/stores/st02/manual-coords/delete",
+            headers=headers,
+            timeout=5,
+        )
+        assert act_clear.status_code == 200
+        assert act_clear.json()["bundleRebuilt"] is True
+        cleared_store = act_clear.json()["detail"]["store"]
+        assert cleared_store["geocodeFailReasonCode"] == FAIL_REASON_NO_RESULT
+        assert cleared_store["geocodeFailReasonLabel"] == "주소·키워드 검색 결과 없음"
+
+        fails_after = http.get(f"{base}/api/geocode-failures", timeout=5).json()
+        assert fails_after["total"] == 1
+        assert fails_after["items"][0]["storeId"] == "st02"
+        assert fails_after["items"][0]["reasonCode"] == FAIL_REASON_NO_RESULT
+        assert fails_after["run"]["geocodeFailedCount"] == 1
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+

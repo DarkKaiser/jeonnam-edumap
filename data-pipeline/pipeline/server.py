@@ -625,14 +625,15 @@ def main() -> None:
                 admin_port,
             )
         def _create_single_geocoder() -> StoreGeocoder:
-            geo_client = build_geocoder_client_from_env()
-            cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME)
+            geo_client = build_geocoder_client_from_env(stop_event=scheduler.stop_event)
+            cache = GeocodeCache(cache_dir / DEFAULT_GEOCODE_CACHE_DB_NAME, preload=False)
             return StoreGeocoder(
                 client=geo_client,
                 cache=cache,
                 request_delay_seconds=0.05,
                 retry_failed_cache=True,
                 failed_cache_retry_days=0,
+                stop_event=scheduler.stop_event,
             )
 
         authenticator = AdminAuthenticator(auth_config)
@@ -689,6 +690,7 @@ def main() -> None:
     finally:
         if received_signal:
             logger.info("종료 시그널 수신 (%s): 서버와 스케줄러를 안전하게 종료합니다.", received_signal[0])
+        scheduler.stop_event.set()
         if admin_httpd is not None:
             admin_httpd.shutdown()
             admin_httpd.server_close()

@@ -1300,9 +1300,10 @@ class NaverGeocoderClient(BaseGeocoderClient):
 class GeocodeCache:
     """영속 지오코딩 캐시 (SQLite WAL 증분 저장 + 기존 JSON 하위 호환·자동 무중단 마이그레이션 지원)."""
 
-    def __init__(self, path: Path, *, gc_max_age_days: int = 180) -> None:
+    def __init__(self, path: Path, *, gc_max_age_days: int = 180, preload: bool = True) -> None:
         self.path = path
         self.gc_max_age_days = max(0, int(gc_max_age_days))
+        self.preload = bool(preload)
         self._is_sqlite = path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
         self._data: dict[str, dict] = {}
         self._dirty = False
@@ -1332,26 +1333,27 @@ class GeocodeCache:
             conn = self._connect_sqlite(set_wal=True)
             try:
                 conn.executescript(_SQLITE_CACHE_SCHEMA_SQL)
-                rows = conn.execute("SELECT * FROM geocode_cache").fetchall()
-                for row in rows:
-                    try:
-                        attempted = json.loads(row["attempted_queries"] or "[]")
-                    except json.JSONDecodeError:
-                        attempted = []
-                    entry: dict = {
-                        "lat": row["lat"],
-                        "lng": row["lng"],
-                        "matched_query": row["matched_query"],
-                        "stage": row["stage"],
-                        "updated_at": row["updated_at"],
-                    }
-                    if row["fail_reason_code"]:
-                        entry["fail_reason_code"] = row["fail_reason_code"]
-                    if row["fail_reason_detail"]:
-                        entry["fail_reason_detail"] = row["fail_reason_detail"]
-                    if attempted:
-                        entry["attempted_queries"] = attempted
-                    self._data[str(row["cache_key"])] = entry
+                if self.preload:
+                    rows = conn.execute("SELECT * FROM geocode_cache").fetchall()
+                    for row in rows:
+                        try:
+                            attempted = json.loads(row["attempted_queries"] or "[]")
+                        except json.JSONDecodeError:
+                            attempted = []
+                        entry: dict = {
+                            "lat": row["lat"],
+                            "lng": row["lng"],
+                            "matched_query": row["matched_query"],
+                            "stage": row["stage"],
+                            "updated_at": row["updated_at"],
+                        }
+                        if row["fail_reason_code"]:
+                            entry["fail_reason_code"] = row["fail_reason_code"]
+                        if row["fail_reason_detail"]:
+                            entry["fail_reason_detail"] = row["fail_reason_detail"]
+                        if attempted:
+                            entry["attempted_queries"] = attempted
+                        self._data[str(row["cache_key"])] = entry
             finally:
                 conn.close()
         except sqlite3.DatabaseError as exc:
@@ -1381,7 +1383,7 @@ class GeocodeCache:
             self._data = {}
 
         # SQLite 테이블이 비어 있고 동일 디렉토리에 구 geocode_cache.json 이 있으면 자동 무중단 마이그레이션
-        if not self._data:
+        if self.preload and not self._data:
             legacy_json = self.path.with_name(LEGACY_GEOCODE_CACHE_JSON_NAME)
             if legacy_json.is_file():
                 self._migrate_legacy_json(legacy_json)

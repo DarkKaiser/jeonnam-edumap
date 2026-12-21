@@ -8,6 +8,7 @@
   const LOG_WRAP_KEY = "edumap_admin_log_wrap";
   const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
   const VALID_TABS = ["runs", "stores", "failures", "logs"];
+  const REASON_ONLINE_URL = "ONLINE_URL";
 
   function loadSavedPageSize() {
     try {
@@ -242,6 +243,7 @@
     currentDrawerData: null,
     drawerInitialForm: null,
     drawerPreviewPending: false,
+    drawerGeocodeRunning: false,
     drawerAutoNext: loadSavedBool(DRAWER_AUTO_NEXT_KEY, false),
     drawerListIds: [],
     drawerListIndex: -1,
@@ -469,6 +471,7 @@
   }
 
   const reqSeq = {
+    overview: 0,
     runs: 0,
     runChanges: 0,
     stores: 0,
@@ -617,9 +620,11 @@
   let filtersPopulated = false;
 
   async function loadOverview() {
+    const mySeq = ++reqSeq.overview;
     let nextPollMs = 30000;
     try {
       const data = await apiJson("/api/overview");
+      if (mySeq !== reqSeq.overview) return;
       state.overview = data;
       state.csrfToken = data.user?.csrfToken || "";
 
@@ -843,15 +848,18 @@
         clearTimeout(state.pollTimer);
         return;
       }
+      if (mySeq !== reqSeq.overview) return;
       nextPollMs = 30000;
       if (!state.overview) {
         showToast(err?.message || "서버 상태를 불러오지 못했습니다. 잠시 후 자동 재시도합니다.", true);
       }
     } finally {
-      clearTimeout(state.pollTimer);
-      state.pollTimer = setTimeout(() => {
-        loadOverview().catch(() => {});
-      }, nextPollMs);
+      if (mySeq === reqSeq.overview) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = setTimeout(() => {
+          loadOverview().catch(() => {});
+        }, nextPollMs);
+      }
     }
   }
 
@@ -1614,7 +1622,7 @@
         btn.addEventListener("click", () => {
           const code = btn.getAttribute("data-reason");
           state.failuresReason = state.failuresReason === code ? "" : code;
-          if (state.failuresReason === "online_url") {
+          if (state.failuresReason === REASON_ONLINE_URL) {
             state.failuresExcludeOnline = false;
             const chk = document.getElementById("failures-exclude-online");
             if (chk) chk.checked = false;
@@ -1964,7 +1972,8 @@
     const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
     const isDeleted = state.currentDrawerData?.store?.status === "deleted";
-    const blockWrite = syncBusy;
+    const geoBusy = Boolean(state.drawerGeocodeRunning);
+    const blockWrite = syncBusy || geoBusy;
 
     const saveBtn = document.getElementById("btn-save-manual-coords");
     const clearBtn = document.getElementById("btn-clear-manual-coords");
@@ -1988,7 +1997,7 @@
     }
     if (retryBtn) retryBtn.disabled = !canRetry || blockWrite;
     if (customBtn) customBtn.disabled = !canRetry || blockWrite;
-    if (previewBtn) previewBtn.disabled = !canRetry;
+    if (previewBtn) previewBtn.disabled = !canRetry || geoBusy;
     if (applyPreviewBtn) {
       applyPreviewBtn.disabled = blockWrite;
       applyPreviewBtn.title = blockWrite
@@ -2546,16 +2555,13 @@
     });
 
     // 단건 지오코딩 재시도 / 커스텀 검색(미리 조회 / 바로 반영) 공통 핸들러
-    const runSingleGeocode = async (customQuery, apply = true) => {
+    const runSingleGeocode = async (customQuery, apply = true, allowOverwriteManual = false) => {
+      if (state.drawerGeocodeRunning) return;
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
-      const retryBtn = document.getElementById("btn-single-geocode-retry");
-      const previewBtn = document.getElementById("btn-custom-geocode-preview");
-      const customBtn = document.getElementById("btn-custom-geocode-search");
       const resBox = document.getElementById("geocode-retry-result");
-      if (retryBtn) retryBtn.disabled = true;
-      if (previewBtn) previewBtn.disabled = true;
-      if (customBtn) customBtn.disabled = true;
+      state.drawerGeocodeRunning = true;
+      syncDrawerMutationAvailability();
       if (resBox) {
         resBox.className = "retry-result-box";
         resBox.textContent = customQuery
@@ -2566,7 +2572,11 @@
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/geocode-retry`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ customQuery: customQuery || "", apply }),
+          body: JSON.stringify({
+            customQuery: customQuery || "",
+            apply,
+            allowOverwriteManual: Boolean(allowOverwriteManual),
+          }),
         });
         const isSameDrawer =
           state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq;
@@ -2616,7 +2626,6 @@
             document.getElementById("manual-coords-form")?.requestSubmit();
           });
           showToast("좌표를 미리 조회했습니다. 지도로 확인 후 확정해 주세요.");
-          syncDrawerMutationAvailability();
         } else {
           if (!isSameDrawer) return;
           if (resBox) {
@@ -2626,7 +2635,6 @@
             resBox.className = "retry-result-box is-fail";
             resBox.innerHTML = `<strong>좌표를 찾지 못했습니다</strong><div class="cell-sub">${esc(res.reasonDetail || res.message || "")}</div>${tried}`;
           }
-          syncDrawerMutationAvailability();
         }
       } catch (err) {
         if (err && err.message === "unauthorized") return;
@@ -2637,6 +2645,10 @@
             resBox.className = "retry-result-box is-fail";
             resBox.textContent = msg;
           }
+        }
+      } finally {
+        state.drawerGeocodeRunning = false;
+        if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
           syncDrawerMutationAvailability();
         }
       }
@@ -2650,8 +2662,9 @@
     };
 
     document.getElementById("btn-single-geocode-retry")?.addEventListener("click", () => {
-      if (!confirmManualOverwrite()) return;
-      runSingleGeocode("", true);
+      const hasManual = Boolean(manual || s.isManualCoordinate);
+      if (hasManual && !confirmManualOverwrite()) return;
+      runSingleGeocode("", true, hasManual);
     });
     document.getElementById("btn-custom-geocode-preview")?.addEventListener("click", () => {
       const qVal = document.getElementById("custom-geo-query")?.value.trim() || "";
@@ -2659,7 +2672,7 @@
         showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
         return;
       }
-      runSingleGeocode(qVal, false);
+      runSingleGeocode(qVal, false, false);
     });
     document.getElementById("btn-custom-geocode-search")?.addEventListener("click", () => {
       const qVal = document.getElementById("custom-geo-query")?.value.trim() || "";
@@ -2667,8 +2680,9 @@
         showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
         return;
       }
-      if (!confirmManualOverwrite()) return;
-      runSingleGeocode(qVal, true);
+      const hasManual = Boolean(manual || s.isManualCoordinate);
+      if (hasManual && !confirmManualOverwrite()) return;
+      runSingleGeocode(qVal, true, hasManual);
     });
     document.getElementById("custom-geo-query")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -2685,6 +2699,7 @@
     state.currentDrawerData = null;
     state.drawerInitialForm = null;
     state.drawerPreviewPending = false;
+    state.drawerGeocodeRunning = false;
     state.drawerListIds = [];
     state.drawerListIndex = -1;
     syncSelectedTableRow(null);
@@ -2954,7 +2969,7 @@
       state.failuresSigungu = document.getElementById("failures-filter-sigungu").value;
       state.failuresSearch = document.getElementById("failures-search").value.trim();
       const exChk = document.getElementById("failures-exclude-online");
-      if (state.failuresReason === "online_url" && exChk) {
+      if (state.failuresReason === REASON_ONLINE_URL && exChk) {
         exChk.checked = false;
       }
       state.failuresExcludeOnline = Boolean(exChk?.checked);
@@ -2966,7 +2981,7 @@
     );
     document.getElementById("failures-exclude-online")?.addEventListener("change", () => {
       const exChk = document.getElementById("failures-exclude-online");
-      if (exChk?.checked && document.getElementById("failures-filter-reason").value === "online_url") {
+      if (exChk?.checked && document.getElementById("failures-filter-reason").value === REASON_ONLINE_URL) {
         document.getElementById("failures-filter-reason").value = "";
       }
       reloadFailures();
