@@ -842,9 +842,9 @@
         } else {
           showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
         }
-        // 열려 있는 드로어의 수집 중 비활성화 상태 자동 복구
-        if (state.currentDrawerStoreId && state.currentDrawerData && !isDrawerDirty()) {
-          renderStoreDrawerContent(state.currentDrawerData);
+        // 열려 있는 드로어는 최신 서버 데이터로 재조회해 수집 결과와 불일치를 방지
+        if (state.currentDrawerStoreId && !isDrawerDirty()) {
+          openStoreDrawer(state.currentDrawerStoreId, state.drawerListIds, { skipDirtyCheck: true });
         } else if (state.currentDrawerStoreId) {
           syncDrawerMutationAvailability();
         }

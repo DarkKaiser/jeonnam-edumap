@@ -58,6 +58,7 @@ _SAFE_LOG_FILENAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.log(?:\.\d{4}-\d{2}-\d{2}(?:\.\d{1,4})?|\.\d{1,4})?$"
 )
 _ERROR_LOG_FILENAME_RE = re.compile(r"(?:^|[.-])error\.log(?:\.|$)", re.IGNORECASE)
+_LOG_ENTRY_START_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[")
 _LOG_ERROR_LINE_RE = re.compile(
     r"\[(?:ERROR|CRITICAL)\]|Traceback \(most recent call last\)",
     re.IGNORECASE,
@@ -2081,6 +2082,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 matched: deque[str] = deque(maxlen=max_lines)
                 scanned_total = 0
                 scanned_matched = 0
+                in_level_match = False
                 with target.open("rb") as fp:
                     st = os.fstat(fp.fileno())
                     if st.st_size > _MAX_LOG_SEARCH_BYTES:
@@ -2091,8 +2093,13 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                     for raw_bytes in fp:
                         scanned_total += 1
                         line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                        if level_re is not None and not level_re.search(line):
-                            continue
+                        if level_re is not None:
+                            if _LOG_ENTRY_START_RE.match(line):
+                                in_level_match = bool(level_re.search(line))
+                            elif not in_level_match and level_re.search(line):
+                                in_level_match = True
+                            if not in_level_match:
+                                continue
                         if keyword and keyword not in line.lower():
                             continue
                         scanned_matched += 1

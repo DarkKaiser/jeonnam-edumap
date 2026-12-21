@@ -1049,3 +1049,71 @@ def test_deleted_store_skip_rebuild_max_seq_no_and_clear_manual_reopens_failure(
         server.server_close()
         thread.join(timeout=5)
 
+
+def test_log_level_filter_preserves_multiline_traceback(tmp_path: Path):
+    """ERROR/WARN+ 필터 적용 시 멀티라인 Traceback 스택 프레임과 예외 본문이 누락되지 않아야 한다."""
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "jeonnam-edumap-server.log").write_text(
+        "2026-12-21 10:00:00 [INFO] pipeline.server: 서버 시작\n"
+        "2026-12-21 10:00:01 [ERROR] pipeline.scheduler: 수집 실패\n"
+        "Traceback (most recent call last):\n"
+        '  File "pipeline/scheduler.py", line 640, in _execute_sync_locked\n'
+        "    raw_records = fetcher.fetch_full_with_categories()\n"
+        "RuntimeError: 교육청 응답 타임아웃\n"
+        "2026-12-21 10:00:02 [INFO] pipeline.server: 복구 대기\n"
+        "2026-12-21 10:00:03 [WARNING] pipeline.geocoder: 재시도 예정\n",
+        encoding="utf-8",
+    )
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    sync_state = SyncState(public_dir, history_store=history)
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="test-password", cookie_secure=False)
+    )
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=sync_state,
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v2.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+        public_dir=public_dir,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    http, _csrf = _login_session(base)
+
+    try:
+        err_res = http.get(
+            f"{base}/api/logs/content?file=jeonnam-edumap-server.log&level=error",
+            timeout=5,
+        ).json()
+        assert err_res["matchedLines"] == 5
+        assert err_res["lines"] == [
+            "2026-12-21 10:00:01 [ERROR] pipeline.scheduler: 수집 실패",
+            "Traceback (most recent call last):",
+            '  File "pipeline/scheduler.py", line 640, in _execute_sync_locked',
+            "    raw_records = fetcher.fetch_full_with_categories()",
+            "RuntimeError: 교육청 응답 타임아웃",
+        ]
+
+        warn_res = http.get(
+            f"{base}/api/logs/content?file=jeonnam-edumap-server.log&level=warn",
+            timeout=5,
+        ).json()
+        assert warn_res["matchedLines"] == 6
+        assert any("RuntimeError: 교육청 응답 타임아웃" in line for line in warn_res["lines"])
+        assert any("[WARNING]" in line for line in warn_res["lines"])
+        assert not any("[INFO]" in line for line in warn_res["lines"])
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
