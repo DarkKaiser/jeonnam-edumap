@@ -775,6 +775,67 @@ def test_runs_status_filter_timeline_diff_fields_and_batch_geocode_retry(tmp_pat
         bundle_stores = {s.id: s for s in load_existing_stores(public_dir)}
         assert bundle_stores["st02"].latitude == 34.81182
         assert bundle_stores["st02"].longitude == 126.39217
+
+        # 4. 수동 좌표 고정 매장은 일괄 재시도에서 덮어쓰기 보호(manual_locked) 검증
+        set_manual = http.post(
+            f"{base}/api/stores/st02/manual-coords",
+            headers=headers,
+            json={"latitude": 34.820001, "longitude": 126.400001, "memo": "수동 고정"},
+            timeout=5,
+        )
+        assert set_manual.status_code == 200
+        protected_resp = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": ["st02"]},
+            timeout=10,
+        )
+        assert protected_resp.status_code == 200
+        protected_data = protected_resp.json()
+        assert protected_data["succeeded"] == 0
+        assert protected_data["failed"] == 1
+        assert protected_data["apiCalls"] == 0
+        assert protected_data["items"][0]["reasonCode"] == "manual_locked"
+        detail_after = http.get(f"{base}/api/stores/st02", timeout=5).json()
+        assert detail_after["store"]["isManualCoordinate"] is True
+        assert detail_after["store"]["latitude"] == 34.820001
+        assert detail_after["store"]["longitude"] == 126.400001
+
+        # 5. 삭제된 매장(deleted)은 일괄 재시도에서 제외(store_deleted) 검증
+        t2 = datetime(2026, 12, 8, 9, 0, tzinfo=KST)
+        del_run_id = history.start_run(mode="refresh", trigger_source="scheduler", started_at=t2)
+        s_remain = history.get_normalized_store("st01")
+        s_deleted = history.get_normalized_store("st03")
+        history.complete_run(
+            del_run_id,
+            changed=True,
+            version="20261208-090000-1",
+            total_count=1,
+            added_count=0,
+            updated_count=0,
+            removed_count=1,
+            geocoded_count=1,
+            ungeocoded_count=0,
+            elapsed_seconds=1.0,
+            geocode_stats=GeocodeStats(total=1, cache_hits=1, api_calls=0, succeeded=1, failed=0),
+            merged_stores=[s_remain],
+            added_ids=set(),
+            updated_ids=set(),
+            removed_stores=[s_deleted],
+            finished_at=t2 + timedelta(seconds=1),
+        )
+        deleted_resp = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": ["st03"]},
+            timeout=10,
+        )
+        assert deleted_resp.status_code == 200
+        deleted_data = deleted_resp.json()
+        assert deleted_data["succeeded"] == 0
+        assert deleted_data["failed"] == 1
+        assert deleted_data["apiCalls"] == 0
+        assert deleted_data["items"][0]["reasonCode"] == "store_deleted"
     finally:
         http.close()
         server.shutdown()

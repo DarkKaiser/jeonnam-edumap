@@ -2506,6 +2506,17 @@ class HistoryStore:
                 conn.close()
         return self.get_store_detail(store_id)
 
+    def get_store_status(self, store_id: str) -> Optional[str]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT status FROM stores_master WHERE id = ?",
+                (store_id,),
+            ).fetchone()
+            return str(row["status"]) if row is not None else None
+        finally:
+            conn.close()
+
     def get_normalized_store(self, store_id: str) -> Optional[NormalizedStore]:
         conn = self._connect()
         try:

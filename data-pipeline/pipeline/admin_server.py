@@ -1405,6 +1405,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         version: Optional[str] = None
 
         try:
+            manual_coords_map = self.server.history_store.get_manual_coordinates_map()
             for idx, store_id in enumerate(store_ids):
                 store = self.server.history_store.get_normalized_store(store_id)
                 if store is None:
@@ -1417,6 +1418,34 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                             "reasonCode": "store_not_found",
                             "reasonLabel": "대상 없음",
                             "reasonDetail": "해당 사용처를 찾을 수 없습니다.",
+                        }
+                    )
+                    continue
+
+                if self.server.history_store.get_store_status(store_id) == "deleted":
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "store_deleted",
+                            "reasonLabel": "삭제됨",
+                            "reasonDetail": "삭제된 사용처는 일괄 재시도 대상에서 제외됩니다.",
+                        }
+                    )
+                    continue
+
+                if store_id in manual_coords_map:
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "manual_locked",
+                            "reasonLabel": "수동 지정 보호",
+                            "reasonDetail": "수동 좌표가 고정된 사용처입니다. 변경하려면 상세 화면에서 직접 수정하거나 해제하세요.",
                         }
                     )
                     continue
