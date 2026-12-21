@@ -64,8 +64,7 @@
 ```text
 data-pipeline/
 ├── Dockerfile                          # 멀티스테이지(builder pytest + production python:3.12-slim)
-├── docker-entrypoint.sh                # secrets .env 자동 배치·안전 로드 및 비루트 기동
-├── Jenkinsfile                         # 테스트/커버리지 -> 이미지 빌드 -> 컨테이너 교체 -> 텔레그램 알림
+├── docker-entrypoint.sh                # 호스트 .env 안전 로드 및 비루트 기동
 ├── jeonnam-edumap-server.env.example   # 환경변수 전체 템플릿
 ├── requirements.txt                    # 고정 버전 런타임 의존성 (requests, beautifulsoup4)
 ├── requirements-dev.txt                # 테스트 의존성 (pytest, pytest-cov)
@@ -110,7 +109,7 @@ data-pipeline/
 
 ---
 
-## 라즈베리파이 배포 가이드 (Jenkins + NPM + notify-server)
+## 라즈베리파이 배포 가이드 (GitHub Actions + GHCR + NPM + notify-server)
 
 ### 1. `notify-server.json` 애플리케이션 등록
 
@@ -126,16 +125,11 @@ data-pipeline/
 }
 ```
 
-### 2. `secrets` 서브모듈 운영 설정 입력 및 호스트 데이터 폴더 생성
+### 2. 라즈베리파이 호스트 데이터 폴더 및 운영 `.env` / `docker-compose.yml` 배치
 
-민감 설정은 Private 서브모듈(`secrets/`, `DarkKaiser/jeonnam-edumap-secrets`)로 관리됩니다.
+민감 설정과 운영 Compose 파일은 Private 서브모듈(`secrets/`, `DarkKaiser/jeonnam-edumap-secrets`)로 관리되며, **Docker 이미지에는 포함되지 않고** 호스트 볼륨(`/data`)에서 런타임으로 로드됩니다.
 
-1. `secrets/jeonnam-edumap-server.운영.env`에 **`KAKAO_REST_API_KEY`**, **`NOTIFY_APP_KEY`**, 그리고 내부 관리자 대시보드용 **`ADMIN_PASSWORD_HASH`**를 입력 후 `secrets` 저장소에 커밋·푸시합니다.
-   ```bash
-   # PBKDF2-SHA256 관리자 비밀번호 해시 생성
-   python -m pipeline.admin_auth --hash-password
-   ```
-2. 라즈베리파이에 영속 볼륨 디렉토리를 1회 생성합니다(컨테이너 비루트 사용자 `1000:1000` 소유권 필요):
+1. 라즈베리파이에 영속 볼륨 디렉토리를 1회 생성합니다(컨테이너 비루트 사용자 `1000:1000` 소유권 필요):
    ```bash
    sudo mkdir -p /usr/local/docker/jeonnam-edumap/cache \
                  /usr/local/docker/jeonnam-edumap/public \
@@ -143,12 +137,21 @@ data-pipeline/
                  /usr/local/docker/jeonnam-edumap/history
    sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
    ```
-   *(Docker 빌드 시 `secrets/jeonnam-edumap-server.운영.env`가 이미지로 패키징되며, 컨테이너 기동 시 `docker-entrypoint.sh`가 `/data/jeonnam-edumap-server.env`로 배치·로드합니다.)*
+2. `secrets/jeonnam-edumap-server.운영.env`에 **`KAKAO_REST_API_KEY`**, **`NOTIFY_APP_KEY`**, 내부 관리자 대시보드용 **`ADMIN_PASSWORD_HASH`**를 입력해 `secrets` 저장소에 보관하고, 라즈베리파이의 `/usr/local/docker/jeonnam-edumap/jeonnam-edumap-server.env`에 배치합니다.
+   ```bash
+   # PBKDF2-SHA256 관리자 비밀번호 해시 생성
+   python -m pipeline.admin_auth --hash-password
 
-### 3. Jenkins Pipeline Job 실행
+   # 비루트 컨테이너 사용자(appuser, 1000:1000) 읽기 권한 보장
+   sudo chown 1000:1000 /usr/local/docker/jeonnam-edumap/jeonnam-edumap-server.env
+   sudo chmod 600 /usr/local/docker/jeonnam-edumap/jeonnam-edumap-server.env
+   ```
+3. `secrets/docker-compose.yml`을 라즈베리파이의 `/usr/local/docker/jeonnam-edumap/docker-compose.yml`에 배치합니다.
 
-- Jenkins에서 Pipeline Job 생성 → `data-pipeline/Jenkinsfile` 지정 후 빌드 실행
-- 자동으로 `pytest` 커버리지 검증(`--target builder`) → `darkkaiser/jeonnam-edumap-server:latest` 빌드 → 컨테이너 교체 실행(`-p 18080:18080 -p 18081:18081`, `--add-host=api.darkkaiser.com:192.168.219.110`) → 최근 5개 태그만 유지 → 텔레그램 결과 알림이 수행됩니다.
+### 3. GitHub Actions 자동 배포 (`.github/workflows/deploy.yml`)
+
+- `main` 브랜치에 `data-pipeline/**`, `.github/workflows/deploy.yml`, `.dockerignore` 변경 사항이 푸시되거나 `workflow_dispatch`로 수동 실행하면 자동 배포됩니다.
+- 자동으로 ARM64 러너에서 `pytest` 커버리지 검증(`--target builder`) → `ghcr.io/darkkaiser/jeonnam-edumap-server:latest` (및 버전 태그) 빌드·푸시 → 라즈베리파이 SSH 접속 및 `docker compose pull && docker compose up -d --remove-orphans` → 헬스체크 → 구버전 이미지 정리(`docker image prune -f`) → 텔레그램 결과 알림이 수행됩니다.
 
 ### 4. Nginx Proxy Manager (NPM) 연결
 
@@ -187,9 +190,9 @@ tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.error.log
 지오코딩 로직 변경 등으로 기존 좌표 캐시·번들·이력 DB를 모두 비우고 처음부터 깨끗하게 재수집하려면 아래 순서로 진행합니다.
 
 > **주의**:
-> - `Jenkinsfile`은 `main` 브랜치를 배포하므로, 코드 변경 사항이 있다면 **먼저 `main` 브랜치에 머지**한 뒤 진행하세요.
+> - GitHub Actions 배포 워크플로우(`.github/workflows/deploy.yml`)는 `main` 브랜치 기준으로 실행되므로, 코드 변경 사항이 있다면 **먼저 `main` 브랜치에 머지**한 뒤 진행하세요.
 > - `/usr/local/docker/jeonnam-edumap` 디렉토리 자체를 삭제·재생성하면 소유자가 `root:root`로 바뀌어 컨테이너(`appuser`, `1000:1000`) 쓰기 오류가 발생합니다. **하위 파일만 삭제**하고 소유권을 `1000:1000`으로 유지하세요.
-> - `docker-entrypoint.sh`가 컨테이너 최초 기동 시 `/docker-entrypoint/dist/...env`를 `mv -f`로 이동하므로, `.env`까지 삭제했다면 반드시 **Jenkins 재배포(새 컨테이너 생성)**로 기동해야 설정 파일이 다시 배치됩니다.
+> - `jeonnam-edumap-server.env`와 `docker-compose.yml`은 이미지에 포함되지 않으므로 삭제하지 말고 유지하세요. (만약 `.env`까지 삭제했다면 `secrets/jeonnam-edumap-server.운영.env`를 다시 배치하고 `chown 1000:1000` 및 `chmod 600`을 적용해야 합니다.)
 > - 전체 최초 수집(약 1.1만 건 지오코딩) 완료 전까지(약 15~30분) `/manifest.json`, `/stores.json.gz`는 `503`을 반환하므로 비활성 시간대 진행을 권장합니다.
 
 ```bash
@@ -207,7 +210,7 @@ sudo rm -rf /usr/local/docker/jeonnam-edumap/cache/* \
 sudo chown -R 1000:1000 /usr/local/docker/jeonnam-edumap
 ```
 
-이후 **Jenkins Pipeline 빌드를 실행**하면 새 이미지의 `.env`가 `chmod 600`으로 자동 배치되고, `RUN_ON_STARTUP_IF_EMPTY=true` 설정에 따라 최초 전체 수집이 즉시 시작됩니다. 진행 상황은 관리자 대시보드(`http://<라즈베리파이_내부IP>:18081`) 또는 로그(`tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.log`)에서 실시간 확인할 수 있습니다.
+이후 **컨테이너를 다시 시작(`docker compose up -d`)하거나 GitHub Actions 워크플로우를 실행**하면 `RUN_ON_STARTUP_IF_EMPTY=true` 설정에 따라 최초 전체 수집이 즉시 시작됩니다. 진행 상황은 관리자 대시보드(`http://<라즈베리파이_내부IP>:18081`) 또는 로그(`tail -f /usr/local/docker/jeonnam-edumap/logs/jeonnam-edumap-server.log`)에서 실시간 확인할 수 있습니다.
 
 ---
 

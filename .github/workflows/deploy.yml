@@ -6,6 +6,7 @@ on:
     paths:
       - "data-pipeline/**"
       - ".github/workflows/deploy.yml"
+      - ".dockerignore"
   workflow_dispatch: # GitHub 웹 UI에서 수동 실행 지원
 
 # 동시 배포 시 컨테이너 충돌 방지
@@ -24,6 +25,7 @@ jobs:
   # ============================================================================
   build-and-push:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write # 기본 GITHUB_TOKEN으로 GHCR 푸시 권한 부여
@@ -168,7 +170,7 @@ jobs:
           ${RUN_URL}
           EOF
           )
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+          curl -s --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=${MESSAGE}" > /dev/null
 
@@ -178,6 +180,8 @@ jobs:
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
 
     steps:
       - name: 라즈베리파이 SSH 배포 및 헬스체크
@@ -237,6 +241,9 @@ jobs:
           BUILD_TIMESTAMP: ${{ needs.build-and-push.outputs.build_timestamp }}
           RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
         run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            exit 0
+          fi
           MESSAGE=$(cat <<EOF
           【 알림 > GitHub Actions > ${PROJECT_NAME} 】
 
@@ -250,7 +257,7 @@ jobs:
           ${RUN_URL}
           EOF
           )
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+          curl -s --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=${MESSAGE}" > /dev/null
 
@@ -263,6 +270,9 @@ jobs:
           BUILD_TIMESTAMP: ${{ needs.build-and-push.outputs.build_timestamp }}
           RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
         run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            exit 0
+          fi
           MESSAGE=$(cat <<EOF
           【 알림 > GitHub Actions > ${PROJECT_NAME} 】
 
@@ -275,6 +285,6 @@ jobs:
           ${RUN_URL}
           EOF
           )
-          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+          curl -s --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=${MESSAGE}" > /dev/null

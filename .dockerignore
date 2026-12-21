@@ -2,8 +2,6 @@
 *
 !data-pipeline/
 !data-pipeline/**
-!secrets/
-!secrets/**
 
 # data-pipeline 내부 제외 대상
 data-pipeline/.venv/
@@ -12,5 +10,3 @@ data-pipeline/data/
 data-pipeline/**/__pycache__/
 data-pipeline/**/*.pyc
 data-pipeline/coverage.xml
-secrets/.git
-secrets/android/
