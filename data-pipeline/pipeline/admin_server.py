@@ -145,6 +145,8 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.notify_test_cooldown_seconds = max(0.0, float(notify_test_cooldown_seconds))
         self._notify_test_lock = threading.Lock()
         self._last_notify_test_monotonic: float = 0.0
+        self._bundle_ops_lock = threading.Lock()
+        self._active_bundle_ops = 0
         self.max_workers = max(1, int(max_workers))
         self._worker_semaphore = threading.BoundedSemaphore(self.max_workers)
         self._reject_semaphore = threading.BoundedSemaphore(16)
@@ -162,6 +164,19 @@ class AdminHTTPServer(ThreadingHTTPServer):
         else:
             self.sync_lock_path = None
         super().__init__(server_address, AdminRequestHandler)
+
+    def begin_admin_bundle_op(self) -> None:
+        """관리자 내부 번들 작업(수동 좌표·단건/일괄 지오코딩 재시도)의 락 점유를 추적한다."""
+        with self._bundle_ops_lock:
+            self._active_bundle_ops += 1
+
+    def end_admin_bundle_op(self) -> None:
+        with self._bundle_ops_lock:
+            self._active_bundle_ops = max(0, self._active_bundle_ops - 1)
+
+    def has_active_admin_bundle_op(self) -> bool:
+        with self._bundle_ops_lock:
+            return self._active_bundle_ops > 0
 
     def should_close_keepalive(self) -> bool:
         """활성 워커가 절반 이상 점유 중이면 브라우저 유휴 Keep-Alive로 인한 503 고갈을 방지한다."""
@@ -879,8 +894,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             sync_snap["syncInProgress"]
             or (self.server.scheduler is not None and self.server.scheduler.is_running_locally())
         )
+        admin_bundle_op_active = self.server.has_active_admin_bundle_op()
         sync_lock_held = (
             not in_process_running
+            and not admin_bundle_op_active
             and self.server.sync_lock_path is not None
             and SyncProcessLock.is_locked(self.server.sync_lock_path)
         )
@@ -890,6 +907,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if (
             latest_run_status == "running"
             and not in_process_running
+            and not admin_bundle_op_active
             and not sync_lock_held
             and self.server.sync_lock_path is not None
         ):
@@ -926,6 +944,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             in_process_running or sync_lock_held or latest_run_status == "running"
         )
         sync_snap["syncInProgress"] = effective_in_progress
+        sync_snap["adminTaskInProgress"] = admin_bundle_op_active
 
         latest_run_dt = BackgroundSyncScheduler._parse_kst_datetime(latest_run_time)
         sync_last_dt = BackgroundSyncScheduler._parse_kst_datetime(sync_last_time)
@@ -1034,11 +1053,24 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if self.server.sync_lock_path is None:
             return None, None
         lock = SyncProcessLock(self.server.sync_lock_path)
+        self.server.begin_admin_bundle_op()
         try:
             lock.acquire(retry_attempts=1)
         except SyncAlreadyRunningError:
+            self.server.end_admin_bundle_op()
             return None, "다른 수집 프로세스가 실행 중입니다. 완료 후 다시 시도해 주세요."
+        except BaseException:
+            self.server.end_admin_bundle_op()
+            raise
         return lock, None
+
+    def _release_bundle_lock(self, lock: Optional[SyncProcessLock]) -> None:
+        if lock is None:
+            return
+        try:
+            lock.release()
+        finally:
+            self.server.end_admin_bundle_op()
 
     def _rebuild_bundle_if_configured(self) -> tuple[bool, Optional[str]]:
         """현재 active 사용처 마스터로 정적 번들(stores.json.gz / manifest.json)을 즉시 원자적 재빌드한다."""
@@ -1127,8 +1159,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
             rebuilt, version = self._rebuild_bundle_if_configured()
         finally:
-            if lock is not None:
-                lock.release()
+            self._release_bundle_lock(lock)
 
         logger.info(
             "관리자 수동 좌표 저장 완료 (user=%s, store_id=%s, lat=%.6f, lng=%.6f, bundleRebuilt=%s)",
@@ -1173,8 +1204,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
             rebuilt, version = self._rebuild_bundle_if_configured()
         finally:
-            if lock is not None:
-                lock.release()
+            self._release_bundle_lock(lock)
 
         logger.info(
             "관리자 수동 좌표 해제 완료 (user=%s, store_id=%s, bundleRebuilt=%s)",
@@ -1283,8 +1313,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 rebuilt, version = self._rebuild_bundle_if_configured()
                 applied = True
             finally:
-                if lock is not None:
-                    lock.release()
+                self._release_bundle_lock(lock)
 
         logger.info(
             "관리자 단건 지오코딩 실행 (user=%s, store_id=%s, custom=%s, matched=%s, applied=%s, apiCalls=%d)",
@@ -1544,8 +1573,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 geocoder.client.close()
             except Exception:
                 pass
-            if lock is not None:
-                lock.release()
+            self._release_bundle_lock(lock)
 
         logger.info(
             "관리자 지오코딩 일괄 재시도 완료 (user=%s, total=%d, succeeded=%d, failed=%d, apiCalls=%d, bundleRebuilt=%s)",

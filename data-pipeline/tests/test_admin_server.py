@@ -739,3 +739,80 @@ def test_admin_server_rejects_chunked_login_and_supports_http10_csv_export(tmp_p
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_admin_bundle_op_lock_not_reported_as_sync_in_progress(tmp_path: Path):
+    """관리자 내부 번들 작업 중 .sync.lock 점유는 syncInProgress가 아닌 adminTaskInProgress로 구분한다."""
+    import requests
+    from pipeline.admin_auth import SESSION_COOKIE_NAME
+    from pipeline.scheduler import SyncProcessLock
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = tmp_path / ".sync.lock"
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="secret-password", cookie_secure=False)
+    )
+    session = auth.sessions.create_session("admin")
+
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+        sync_lock_path=lock_path,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        http = requests.Session()
+        http.trust_env = False
+        http.cookies.set(SESSION_COOKIE_NAME, session.token)
+
+        # 1. 관리자 내부 작업이 락을 점유한 상태: syncInProgress=False, adminTaskInProgress=True
+        lock = SyncProcessLock(lock_path)
+        server.begin_admin_bundle_op()
+        lock.acquire(retry_attempts=1)
+        try:
+            resp = http.get(f"{base_url}/api/overview", timeout=5)
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["serverStatus"] != "running"
+            assert data["sync"]["syncInProgress"] is False
+            assert data["sync"]["adminTaskInProgress"] is True
+        finally:
+            try:
+                lock.release()
+            finally:
+                server.end_admin_bundle_op()
+
+        # 2. 해제 후 정상 복귀
+        resp_after = http.get(f"{base_url}/api/overview", timeout=5)
+        assert resp_after.status_code == 200
+        data_after = resp_after.json()
+        assert data_after["sync"]["syncInProgress"] is False
+        assert data_after["sync"]["adminTaskInProgress"] is False
+
+        # 3. 외부 프로세스(CLI 등)가 락을 점유한 상태: 기존처럼 syncInProgress=True, adminTaskInProgress=False
+        ext_lock = SyncProcessLock(lock_path)
+        ext_lock.acquire(retry_attempts=1)
+        try:
+            resp_ext = http.get(f"{base_url}/api/overview", timeout=5)
+            assert resp_ext.status_code == 200
+            data_ext = resp_ext.json()
+            assert data_ext["serverStatus"] == "running"
+            assert data_ext["sync"]["syncInProgress"] is True
+            assert data_ext["sync"]["adminTaskInProgress"] is False
+        finally:
+            ext_lock.release()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

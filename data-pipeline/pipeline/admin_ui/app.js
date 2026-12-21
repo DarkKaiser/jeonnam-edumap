@@ -649,6 +649,7 @@
       // 즉시 수집 버튼 상태 및 실시간 진행률 포매팅
       const triggerBtn = document.getElementById("btn-trigger-sync");
       const inProgress = Boolean(data.sync?.syncInProgress);
+      const adminTaskBusy = Boolean(data.sync?.adminTaskInProgress);
       const syncPhase = data.sync?.syncPhase || "";
       const syncProcessed = Number(data.sync?.syncProcessed || 0);
       const syncTotal = Number(data.sync?.syncTotal || 0);
@@ -666,9 +667,11 @@
           ? `${phaseText} (${fmtNum(syncProcessed)} / ${fmtNum(syncTotal)}건 · ${pct.toFixed(1)}%)`
           : phaseText;
 
-      triggerBtn.disabled = !data.canTriggerSync || inProgress;
+      triggerBtn.disabled = !data.canTriggerSync || inProgress || adminTaskBusy;
       triggerBtn.textContent = inProgress
         ? (pct !== null ? `수집 진행 중 (${Math.round(pct)}%)...` : "수집 진행 중...")
+        : adminTaskBusy
+        ? "작업 처리 중..."
         : "지금 즉시 수집 실행";
 
       // 알림 테스트 버튼 상태
@@ -834,6 +837,7 @@
       } else if (state.currentDrawerStoreId) {
         syncDrawerMutationAvailability();
       }
+      updateFailuresBulkBar();
     } catch (err) {
       if (err && err.message === "unauthorized") {
         clearTimeout(state.pollTimer);

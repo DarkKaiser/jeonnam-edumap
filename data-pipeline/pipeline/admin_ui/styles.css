@@ -27,6 +27,10 @@
   --gray-bg: rgba(148, 163, 184, 0.14);
   --alert-error-text: #fca5a5;
   --toast-text: #f3e8ff;
+  --toast-bg: #231932;
+  --toast-border: rgba(185, 117, 245, 0.55);
+  --toast-error-bg: #2c171b;
+  --toast-error-border: rgba(248, 113, 113, 0.55);
   --log-bg: #0b0d13;
   --log-error: #f87171;
   --log-warn: #fbbf24;
@@ -82,6 +86,10 @@
   --gray-bg: rgba(107, 114, 128, 0.12);
   --alert-error-text: #dc2626;
   --toast-text: #4c0066;
+  --toast-bg: #f6effa;
+  --toast-border: rgba(95, 0, 128, 0.35);
+  --toast-error-bg: #fef2f2;
+  --toast-error-border: rgba(220, 38, 38, 0.45);
   --log-bg: #f8f9fc;
   --log-error: #dc2626;
   --log-warn: #d97706;
@@ -491,14 +499,14 @@ a {
   border-radius: 8px;
   font-size: 13px;
   font-weight: 500;
-  background: var(--blue-bg);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: var(--toast-bg);
+  border: 1px solid var(--toast-border);
   color: var(--toast-text);
 }
 
 .toast.toast-error {
-  background: var(--red-bg);
-  border-color: rgba(239, 68, 68, 0.45);
+  background: var(--toast-error-bg);
+  border-color: var(--toast-error-border);
   color: var(--alert-error-text);
 }
 
