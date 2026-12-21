@@ -4,6 +4,8 @@
   const THEME_STORAGE_KEY = "edumap_admin_theme";
   const PAGE_SIZE_STORAGE_KEY = "edumap_admin_page_size";
   const DIST_EXPANDED_STORAGE_KEY = "edumap_admin_dist_expanded";
+  const DRAWER_AUTO_NEXT_KEY = "edumap_admin_drawer_auto_next";
+  const LOG_WRAP_KEY = "edumap_admin_log_wrap";
   const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
   const VALID_TABS = ["runs", "stores", "failures", "logs"];
 
@@ -22,9 +24,183 @@
     return false;
   }
 
-  function getTabFromHash() {
-    const raw = (window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
-    return VALID_TABS.includes(raw) ? raw : null;
+  function loadSavedBool(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === "1") return true;
+      if (raw === "0") return false;
+    } catch (_e) {}
+    return fallback;
+  }
+
+  function parseHashRoute() {
+    const raw = (window.location.hash || "").replace(/^#/, "").trim();
+    if (!raw) return { tab: null, params: new URLSearchParams() };
+    const qIdx = raw.indexOf("?");
+    const tabPart = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).toLowerCase();
+    const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
+    return {
+      tab: VALID_TABS.includes(tabPart) ? tabPart : null,
+      params: new URLSearchParams(queryPart),
+    };
+  }
+
+  function buildCurrentHashUrl(tabName) {
+    const qs = new URLSearchParams();
+    if (tabName === "runs") {
+      if (state.runsStatus) qs.set("status", state.runsStatus);
+      if (state.runsPage > 1) qs.set("runsPage", String(state.runsPage));
+      if (state.selectedRunId) qs.set("runId", String(state.selectedRunId));
+      if (state.runChangeType) qs.set("type", state.runChangeType);
+      if (state.runChangeSearch) qs.set("q", state.runChangeSearch);
+      if (state.runChangesPage > 1) qs.set("page", String(state.runChangesPage));
+    } else if (tabName === "stores") {
+      const q = document.getElementById("stores-search")?.value.trim() || "";
+      const status = document.getElementById("stores-filter-status")?.value || "";
+      const sigungu = document.getElementById("stores-filter-sigungu")?.value || "";
+      const category = document.getElementById("stores-filter-category")?.value || "";
+      const geo = document.getElementById("stores-filter-geocode")?.value || "";
+      const sort = document.getElementById("stores-sort")?.value || "recent";
+      if (q) qs.set("q", q);
+      if (status) qs.set("status", status);
+      if (sigungu) qs.set("sigungu", sigungu);
+      if (category) qs.set("category", category);
+      if (geo) qs.set("geocode", geo);
+      if (sort && sort !== "recent") qs.set("sort", sort);
+      if (state.storesPage > 1) qs.set("page", String(state.storesPage));
+    } else if (tabName === "failures") {
+      if (state.failuresRunId) qs.set("runId", state.failuresRunId);
+      if (state.failuresReason) qs.set("reason", state.failuresReason);
+      if (state.failuresSigungu) qs.set("sigungu", state.failuresSigungu);
+      if (state.failuresSearch) qs.set("q", state.failuresSearch);
+      if (state.failuresExcludeOnline) qs.set("excludeOnline", "1");
+      if (state.failuresPage > 1) qs.set("page", String(state.failuresPage));
+    }
+    const qStr = qs.toString();
+    return `#${tabName}${qStr ? `?${qStr}` : ""}`;
+  }
+
+  function syncUrlHash() {
+    const targetHash = buildCurrentHashUrl(state.activeTab);
+    if (window.location.hash !== targetHash) {
+      try {
+        window.history.replaceState(null, "", targetHash);
+      } catch (_e) {
+        window.location.hash = targetHash;
+      }
+    }
+  }
+
+  function applyHashParamsToState(tab, params) {
+    if (tab === "runs") {
+      const st = params.get("status") || "";
+      state.runsStatus = ["success", "failed", "no_change"].includes(st) ? st : "";
+      document.querySelectorAll("#runs-status-filter .seg-btn").forEach((b) => {
+        b.classList.toggle("active", (b.getAttribute("data-status") || "") === state.runsStatus);
+      });
+      state.runsPage = Math.max(1, Number(params.get("runsPage") || 1) || 1);
+      const rid = Number(params.get("runId") || 0);
+      if (rid > 0) state.selectedRunId = rid;
+      const ctype = params.get("type") || "";
+      state.runChangeType = ["added", "updated", "removed"].includes(ctype) ? ctype : "";
+      document.querySelectorAll("#run-change-filter .seg-btn").forEach((b) => {
+        b.classList.toggle("active", (b.getAttribute("data-type") || "") === state.runChangeType);
+      });
+      state.runChangeSearch = params.get("q") || "";
+      const sInput = document.getElementById("run-changes-search");
+      if (sInput) sInput.value = state.runChangeSearch;
+      state.runChangesPage = Math.max(1, Number(params.get("page") || 1) || 1);
+    } else if (tab === "stores") {
+      const sInput = document.getElementById("stores-search");
+      if (sInput) sInput.value = params.get("q") || "";
+      const stSel = document.getElementById("stores-filter-status");
+      if (stSel) stSel.value = params.get("status") || "";
+      const sgSel = document.getElementById("stores-filter-sigungu");
+      if (sgSel) sgSel.value = params.get("sigungu") || "";
+      const catSel = document.getElementById("stores-filter-category");
+      if (catSel) catSel.value = params.get("category") || "";
+      const geoSel = document.getElementById("stores-filter-geocode");
+      if (geoSel) geoSel.value = params.get("geocode") || "";
+      const sortSel = document.getElementById("stores-sort");
+      if (sortSel) sortSel.value = params.get("sort") || "recent";
+      state.storesPage = Math.max(1, Number(params.get("page") || 1) || 1);
+      updateResetButtonState("stores");
+    } else if (tab === "failures") {
+      state.failuresRunId = params.get("runId") || "";
+      state.failuresReason = params.get("reason") || "";
+      state.failuresSigungu = params.get("sigungu") || "";
+      state.failuresSearch = params.get("q") || "";
+      state.failuresExcludeOnline = params.get("excludeOnline") === "1";
+      state.failuresPage = Math.max(1, Number(params.get("page") || 1) || 1);
+      const rSel = document.getElementById("failures-filter-run");
+      if (rSel && state.failuresRunId) rSel.value = state.failuresRunId;
+      const rsSel = document.getElementById("failures-filter-reason");
+      if (rsSel) rsSel.value = state.failuresReason;
+      const sgSel = document.getElementById("failures-filter-sigungu");
+      if (sgSel) sgSel.value = state.failuresSigungu;
+      const qInput = document.getElementById("failures-search");
+      if (qInput) qInput.value = state.failuresSearch;
+      const exChk = document.getElementById("failures-exclude-online");
+      if (exChk) exChk.checked = state.failuresExcludeOnline;
+      updateResetButtonState("failures");
+    }
+  }
+
+  function updateResetButtonState(tabName) {
+    if (tabName === "stores") {
+      const btn = document.getElementById("stores-filter-reset");
+      if (!btn) return;
+      let count = 0;
+      if (document.getElementById("stores-search")?.value.trim()) count++;
+      if (document.getElementById("stores-filter-status")?.value) count++;
+      if (document.getElementById("stores-filter-sigungu")?.value) count++;
+      if (document.getElementById("stores-filter-category")?.value) count++;
+      if (document.getElementById("stores-filter-geocode")?.value) count++;
+      const sortVal = document.getElementById("stores-sort")?.value || "recent";
+      if (sortVal && sortVal !== "recent") count++;
+      btn.classList.toggle("is-idle", count === 0);
+      btn.textContent = count > 0 ? `초기화 (${count})` : "초기화";
+    } else if (tabName === "failures") {
+      const btn = document.getElementById("failures-filter-reset");
+      if (!btn) return;
+      let count = 0;
+      if (state.failuresRunId) count++;
+      if (state.failuresReason) count++;
+      if (state.failuresSigungu) count++;
+      if (state.failuresSearch) count++;
+      if (state.failuresExcludeOnline) count++;
+      btn.classList.toggle("is-idle", count === 0);
+      btn.textContent = count > 0 ? `초기화 (${count})` : "초기화";
+    }
+  }
+
+  function setTableLoading(tbodyId, isLoading) {
+    const tbody = document.getElementById(tbodyId);
+    const wrap = tbody?.closest(".table-wrap");
+    if (!wrap) return;
+    wrap.classList.toggle("is-loading", Boolean(isLoading));
+    wrap.setAttribute("aria-busy", isLoading ? "true" : "false");
+  }
+
+  function highlightKeywordHtml(text, keyword) {
+    const raw = String(text || "");
+    const kw = String(keyword || "").trim();
+    if (!kw) return esc(raw);
+    const lowerRaw = raw.toLowerCase();
+    const lowerKw = kw.toLowerCase();
+    let result = "";
+    let start = 0;
+    while (start < raw.length) {
+      const idx = lowerRaw.indexOf(lowerKw, start);
+      if (idx === -1) {
+        result += esc(raw.slice(start));
+        break;
+      }
+      result += esc(raw.slice(start, idx));
+      result += `<mark class="log-highlight">${esc(raw.slice(idx, idx + kw.length))}</mark>`;
+      start = idx + kw.length;
+    }
+    return result;
   }
 
   const state = {
@@ -37,6 +213,7 @@
     distMode: "sigungu",
     distExpanded: loadSavedDistExpanded(),
     runsPage: 1,
+    runsStatus: "",
     runsItems: [],
     selectedRunId: null,
     runChangeType: "",
@@ -49,13 +226,21 @@
     failuresSigungu: "",
     failuresSearch: "",
     failuresExcludeOnline: false,
+    selectedFailureIds: new Set(),
+    lastFailedBatchIds: [],
+    failuresBulkRunning: false,
     logFiles: [],
     selectedLogFile: null,
     logLevel: "all",
+    logWrap: loadSavedBool(LOG_WRAP_KEY, true),
     logFollow: false,
     logFollowTimer: null,
     lastLogLines: [],
     currentDrawerStoreId: null,
+    currentDrawerData: null,
+    drawerInitialForm: null,
+    drawerPreviewPending: false,
+    drawerAutoNext: loadSavedBool(DRAWER_AUTO_NEXT_KEY, false),
     drawerListIds: [],
     drawerListIndex: -1,
   };
@@ -405,7 +590,13 @@
     containerEl.querySelectorAll("button[data-page]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const next = Number(btn.getAttribute("data-page"));
-        if (next >= 1 && next <= totalPages && next !== page) onPage(next);
+        if (next >= 1 && next <= totalPages && next !== page) {
+          onPage(next);
+          const card = containerEl.closest(".panel-card");
+          if (card && !containerEl.classList.contains("compact")) {
+            card.scrollIntoView({ block: "start", behavior: "smooth" });
+          }
+        }
       });
     });
   }
@@ -533,20 +724,26 @@
         ? (latestCompleted?.finishedAt || latestCompleted?.startedAt || data.sync?.lastSyncAt)
         : (latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt);
       document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
+      const lastSyncSubEl = document.getElementById("kpi-last-sync-sub");
       if (inProgress) {
-        document.getElementById("kpi-last-sync-sub").textContent = progressText;
+        lastSyncSubEl.textContent = progressText;
+        lastSyncSubEl.title = progressText;
       } else if (latestRun) {
         if (latestRun.status === "failed") {
-          document.getElementById("kpi-last-sync-sub").textContent =
-            `실패 (${latestRun.errorType || "Error"}): ${(latestRun.errorMessage || "").slice(0, 48)}`;
+          const fullErr = `실패 (${latestRun.errorType || "Error"}): ${latestRun.errorMessage || ""}`;
+          lastSyncSubEl.textContent = `실패 (${latestRun.errorType || "Error"}): ${(latestRun.errorMessage || "").slice(0, 48)}`;
+          lastSyncSubEl.title = fullErr;
         } else if (latestRun.status === "running") {
-          document.getElementById("kpi-last-sync-sub").textContent = progressText;
+          lastSyncSubEl.textContent = progressText;
+          lastSyncSubEl.title = progressText;
         } else {
-          document.getElementById("kpi-last-sync-sub").textContent =
-            `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;
+          const okText = `추가 ${fmtNum(latestRun.addedCount)} · 수정 ${fmtNum(latestRun.updatedCount)} · 삭제 ${fmtNum(latestRun.removedCount)} · 소요 ${fmtElapsed(latestRun.elapsedSeconds)}`;
+          lastSyncSubEl.textContent = okText;
+          lastSyncSubEl.title = okText;
         }
       } else {
-        document.getElementById("kpi-last-sync-sub").textContent = "아직 수집 이력이 없습니다.";
+        lastSyncSubEl.textContent = "아직 수집 이력이 없습니다.";
+        lastSyncSubEl.title = "";
       }
 
       // KPI 2: 다음 수집 예정
@@ -619,11 +816,19 @@
         } else {
           showToast("데이터 수집이 완료되어 최신 데이터로 갱신했습니다.");
         }
+        // 열려 있는 드로어의 수집 중 비활성화 상태 자동 복구
+        if (state.currentDrawerStoreId && state.currentDrawerData && !isDrawerDirty()) {
+          renderStoreDrawerContent(state.currentDrawerData);
+        } else if (state.currentDrawerStoreId) {
+          syncDrawerMutationAvailability();
+        }
         loadFailureRunOptions().catch(() => {});
         if (state.activeTab === "runs") loadRuns();
         else if (state.activeTab === "stores") loadStores();
         else if (state.activeTab === "failures") loadFailures();
         else if (state.activeTab === "logs") loadLogFiles(state.selectedLogFile);
+      } else if (state.currentDrawerStoreId) {
+        syncDrawerMutationAvailability();
       }
     } catch (err) {
       if (err && err.message === "unauthorized") {
@@ -751,9 +956,15 @@
   // ------------------------------------------------------------------
   async function loadRuns() {
     const mySeq = ++reqSeq.runs;
+    const qs = new URLSearchParams({
+      page: String(state.runsPage),
+      page_size: "25",
+    });
+    if (state.runsStatus) qs.set("status", state.runsStatus);
+    syncUrlHash();
     let data;
     try {
-      data = await apiJson(`/api/runs?page=${state.runsPage}&page_size=25`);
+      data = await apiJson(`/api/runs?${qs.toString()}`);
     } catch (err) {
       if (err && err.message === "unauthorized") return;
       if (mySeq !== reqSeq.runs) return;
@@ -767,15 +978,15 @@
     document.getElementById("runs-total-count").textContent = `${fmtNum(data.total)}회`;
 
     // 화면 3 회차 드롭다운은 실패 회차에 밀리지 않도록 완료 회차 최대 30개를 별도 동기화
-    if (state.runsPage === 1) {
+    if (state.runsPage === 1 && !state.runsStatus) {
       loadFailureRunOptions().catch(() => {});
     }
 
     const listEl = document.getElementById("runs-list");
     if (!state.runsItems.length) {
-      listEl.innerHTML = `<div class="empty-state">아직 수집 이력이 없습니다.</div>`;
+      listEl.innerHTML = `<div class="empty-state">${state.runsStatus ? "해당 상태의 수집 이력이 없습니다." : "아직 수집 이력이 없습니다."}</div>`;
       document.getElementById("run-changes-tbody").innerHTML =
-        `<tr><td colspan="5" class="empty-cell">수집 이력이 쌓이면 이곳에 변동 사용처가 표시됩니다.</td></tr>`;
+        `<tr><td colspan="5" class="empty-cell">표시할 수집 이력이 없습니다.</td></tr>`;
       renderPagination(document.getElementById("runs-pagination"), 0, 1, 25, () => {});
       return;
     }
@@ -809,8 +1020,24 @@
 
     listEl.querySelectorAll(".run-item").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.selectedRunId = Number(btn.getAttribute("data-run-id"));
+        const nextId = Number(btn.getAttribute("data-run-id"));
+        const nextRun = state.runsItems.find((r) => r.id === nextId);
+        state.selectedRunId = nextId;
         state.runChangesPage = 1;
+        // 회차 전환 시 이전 변동 타입 필터가 새 회차에서 0건이면 자동으로 전체 복귀
+        if (state.runChangeType && nextRun) {
+          const countMap = {
+            added: Number(nextRun.addedCount || 0),
+            updated: Number(nextRun.updatedCount || 0),
+            removed: Number(nextRun.removedCount || 0),
+          };
+          if (countMap[state.runChangeType] === 0) {
+            state.runChangeType = "";
+            document.querySelectorAll("#run-change-filter .seg-btn").forEach((b) => {
+              b.classList.toggle("active", (b.getAttribute("data-type") || "") === "");
+            });
+          }
+        }
         listEl.querySelectorAll(".run-item").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         loadSelectedRunChanges();
@@ -882,6 +1109,8 @@
     });
     if (state.runChangeType) qs.set("change_type", state.runChangeType);
     if (state.runChangeSearch) qs.set("q", state.runChangeSearch);
+    syncUrlHash();
+    setTableLoading("run-changes-tbody", true);
 
     let data;
     try {
@@ -889,12 +1118,14 @@
     } catch (err) {
       if (err && err.message === "unauthorized") return;
       if (mySeq !== reqSeq.runChanges) return;
+      setTableLoading("run-changes-tbody", false);
       document.getElementById("run-changes-tbody").innerHTML =
         `<tr><td colspan="5" class="empty-cell">변동 사용처 목록을 불러오지 못했습니다.</td></tr>`;
       showToast(err?.message || "회차 상세 조회 중 오류가 발생했습니다.", true);
       return;
     }
     if (mySeq !== reqSeq.runChanges) return;
+    setTableLoading("run-changes-tbody", false);
     const run = data.run;
     const counts = data.changeCounts || { added: 0, updated: 0, removed: 0 };
 
@@ -1014,6 +1245,9 @@
   async function loadStores() {
     const mySeq = ++reqSeq.stores;
     const qs = buildStoreQueryParams(true);
+    updateResetButtonState("stores");
+    syncUrlHash();
+    setTableLoading("stores-tbody", true);
 
     let data;
     try {
@@ -1021,12 +1255,14 @@
     } catch (err) {
       if (err && err.message === "unauthorized") return;
       if (mySeq !== reqSeq.stores) return;
+      setTableLoading("stores-tbody", false);
       document.getElementById("stores-tbody").innerHTML =
         `<tr><td colspan="6" class="empty-cell">사용처 목록을 불러오지 못했습니다.</td></tr>`;
       showToast(err?.message || "사용처 목록 조회 중 오류가 발생했습니다.", true);
       return;
     }
     if (mySeq !== reqSeq.stores) return;
+    setTableLoading("stores-tbody", false);
 
     document.getElementById("stores-total-label").textContent = `검색 결과 ${fmtNum(data.total)}건`;
     const tbody = document.getElementById("stores-tbody");
@@ -1106,21 +1342,137 @@
     return qs;
   }
 
+  function updateFailuresBulkBar() {
+    const bar = document.getElementById("failures-bulk-bar");
+    const countEl = document.getElementById("failures-bulk-count");
+    const retryBtn = document.getElementById("btn-failures-bulk-retry");
+    const selectAllChk = document.getElementById("failures-select-all");
+    const rowChks = Array.from(document.querySelectorAll(".failure-row-check"));
+    const selectedCount = state.selectedFailureIds.size;
+    const canRetry = Boolean(state.overview?.canGeocodeRetry);
+    const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
+
+    if (bar && countEl) {
+      bar.classList.toggle("hidden", selectedCount === 0);
+      countEl.textContent = `선택 ${fmtNum(selectedCount)}건`;
+    }
+    if (retryBtn) {
+      retryBtn.disabled =
+        selectedCount === 0 || !canRetry || syncBusy || state.failuresBulkRunning;
+      if (state.failuresBulkRunning) {
+        retryBtn.textContent = "일괄 재시도 중...";
+      } else if (!canRetry) {
+        retryBtn.textContent = "일괄 재시도 (공급자 미설정)";
+      } else if (syncBusy) {
+        retryBtn.textContent = "일괄 재시도 (수집 진행 중)";
+      } else {
+        retryBtn.textContent = `선택 ${fmtNum(selectedCount)}건 지오코딩 일괄 재시도`;
+      }
+    }
+    if (selectAllChk) {
+      const checkedCount = rowChks.filter((c) => c.checked).length;
+      selectAllChk.checked = rowChks.length > 0 && checkedCount === rowChks.length;
+      selectAllChk.indeterminate = checkedCount > 0 && checkedCount < rowChks.length;
+    }
+  }
+
+  function renderFailuresBulkResult(res) {
+    const box = document.getElementById("failures-bulk-result");
+    if (!box) return;
+    if (!res) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const failedItems = (res.items || []).filter((x) => !x.ok);
+    state.lastFailedBatchIds = failedItems.map((x) => x.storeId).filter(Boolean);
+    box.className = `bulk-result-box${failedItems.length > 0 ? " has-failures" : ""}`;
+    const listHtml = failedItems.length
+      ? `<ul class="bulk-result-list">${failedItems
+          .map(
+            (x) =>
+              `<li><strong>${esc(x.name || x.storeId)}</strong> (<code>${esc(x.storeId)}</code>): ${esc(x.reasonDetail || x.reasonLabel || "실패")}</li>`
+          )
+          .join("")}</ul>`
+      : "";
+    box.innerHTML = `
+      <div class="bulk-result-header">
+        <div>
+          <strong>일괄 재시도 결과</strong> · 전체 ${fmtNum(res.total)}건 중
+          <span class="c-add">성공 ${fmtNum(res.succeeded)}건</span> ·
+          <span class="c-del">실패 ${fmtNum(res.failed)}건</span>
+          ${res.bundleRebuilt ? ` · 앱 배포 데이터 ${esc(res.datasetVersion || "")} 반영` : ""}
+          ${res.abortedReason ? ` · <span class="c-del">${esc(res.abortedReason)}</span>` : ""}
+        </div>
+        <div class="bulk-bar-actions">
+          ${failedItems.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-bulk-retry-failed">실패 건만 다시 시도 (${fmtNum(failedItems.length)}건)</button>` : ""}
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-bulk-result-close">닫기</button>
+        </div>
+      </div>
+      ${listHtml}
+    `;
+    document.getElementById("btn-bulk-result-close")?.addEventListener("click", () => {
+      renderFailuresBulkResult(null);
+    });
+    document.getElementById("btn-bulk-retry-failed")?.addEventListener("click", () => {
+      if (state.lastFailedBatchIds.length) {
+        runFailuresBatchRetry(state.lastFailedBatchIds.slice());
+      }
+    });
+  }
+
+  async function runFailuresBatchRetry(storeIds) {
+    const ids = Array.from(new Set((storeIds || []).filter(Boolean)));
+    if (!ids.length || state.failuresBulkRunning) return;
+    if (ids.length > 50) {
+      showToast("한 번에 최대 50건까지 일괄 재시도할 수 있습니다.", true);
+      return;
+    }
+    if (!window.confirm(`선택한 ${ids.length}건의 지오코딩을 일괄 재시도하시겠습니까?\n(성공한 건은 즉시 반영되며 마지막에 앱 배포 데이터가 1회 갱신됩니다.)`)) {
+      return;
+    }
+    state.failuresBulkRunning = true;
+    updateFailuresBulkBar();
+    try {
+      const res = await apiJson("/api/stores/geocode-retry-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeIds: ids }),
+      });
+      renderFailuresBulkResult(res);
+      state.selectedFailureIds.clear();
+      showToast(res.message || "일괄 재시도가 완료되었습니다.", res.failed > 0 && res.succeeded === 0);
+      await loadOverview().catch(() => {});
+      await loadFailures();
+    } catch (err) {
+      if (err && err.message === "unauthorized") return;
+      showToast(err?.message || "지오코딩 일괄 재시도 중 오류가 발생했습니다.", true);
+    } finally {
+      state.failuresBulkRunning = false;
+      updateFailuresBulkBar();
+    }
+  }
+
   async function loadFailures() {
     const mySeq = ++reqSeq.failures;
     const qs = buildFailureQueryParams(true);
+    updateResetButtonState("failures");
+    syncUrlHash();
+    setTableLoading("failures-tbody", true);
     let data;
     try {
       data = await apiJson(`/api/geocode-failures?${qs.toString()}`);
     } catch (err) {
       if (err && err.message === "unauthorized") return;
       if (mySeq !== reqSeq.failures) return;
+      setTableLoading("failures-tbody", false);
       document.getElementById("failures-tbody").innerHTML =
-        `<tr><td colspan="5" class="empty-cell">지오코딩 실패 목록을 불러오지 못했습니다.</td></tr>`;
+        `<tr><td colspan="6" class="empty-cell">지오코딩 실패 목록을 불러오지 못했습니다.</td></tr>`;
       showToast(err?.message || "지오코딩 실패 조회 중 오류가 발생했습니다.", true);
       return;
     }
     if (mySeq !== reqSeq.failures) return;
+    setTableLoading("failures-tbody", false);
 
     const sub = document.getElementById("failures-subtitle");
     const latestBtn = document.getElementById("btn-failures-latest");
@@ -1175,19 +1527,33 @@
     }
 
     const tbody = document.getElementById("failures-tbody");
+    let visibleFailureIds = [];
     if (isPruned) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">보존 기간(최근 30회차) 경과로 이 회차의 지오코딩 실패 상세 내역이 자동 정리되었습니다. 최신 회차를 확인해 주세요.</td></tr>`;
+      state.selectedFailureIds.clear();
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">보존 기간(최근 30회차) 경과로 이 회차의 지오코딩 실패 상세 내역이 자동 정리되었습니다. 최신 회차를 확인해 주세요.</td></tr>`;
     } else if (!data.items.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">조건에 해당하는 지오코딩 실패 내역이 없습니다.</td></tr>`;
+      state.selectedFailureIds.clear();
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">조건에 해당하는 지오코딩 실패 내역이 없습니다.</td></tr>`;
     } else {
+      visibleFailureIds = Array.from(
+        new Set(data.items.map((item) => item.storeId).filter(Boolean))
+      );
+      // 현재 페이지에 없는 선택 ID 정리
+      state.selectedFailureIds = new Set(
+        Array.from(state.selectedFailureIds).filter((id) => visibleFailureIds.includes(id))
+      );
       tbody.innerHTML = data.items
         .map((item) => {
           const queries = item.attemptedQueries || [];
           const qSummary = queries.length
             ? `<div class="cell-mono">시도 쿼리 ${queries.length}건: ${esc(queries[0])}${queries.length > 1 ? ` 외 ${queries.length - 1}건` : ""}</div>`
             : "";
+          const checked = state.selectedFailureIds.has(item.storeId) ? "checked" : "";
           return `
             <tr class="clickable-row" data-store-id="${esc(item.storeId)}">
+              <td class="col-check">
+                <input type="checkbox" class="failure-row-check" data-store-id="${esc(item.storeId)}" ${checked} aria-label="${esc(item.name)} 선택" />
+              </td>
               <td>
                 <span class="badge badge-failed">${esc(item.reasonLabel)}</span>
                 <div class="cell-mono">${esc(item.reasonCode)}</div>
@@ -1210,17 +1576,27 @@
         })
         .join("");
 
-      const failureStoreIds = Array.from(
-        new Set(data.items.map((item) => item.storeId).filter(Boolean))
-      );
+      tbody.querySelectorAll(".failure-row-check").forEach((chk) => {
+        chk.addEventListener("change", (e) => {
+          e.stopPropagation();
+          const sid = chk.getAttribute("data-store-id");
+          if (!sid) return;
+          if (chk.checked) state.selectedFailureIds.add(sid);
+          else state.selectedFailureIds.delete(sid);
+          updateFailuresBulkBar();
+        });
+      });
+
       tbody.querySelectorAll("tr[data-store-id]").forEach((tr) => {
         tr.addEventListener("click", (e) => {
-          if (e.target && e.target.closest(".map-links")) return;
-          openStoreDrawer(tr.getAttribute("data-store-id"), failureStoreIds);
+          if (e.target && (e.target.closest(".map-links") || e.target.closest(".col-check"))) return;
+          openStoreDrawer(tr.getAttribute("data-store-id"), visibleFailureIds);
         });
       });
       syncSelectedTableRow(state.currentDrawerStoreId);
     }
+    updateFailuresBulkBar();
+    return visibleFailureIds;
 
     renderPagination(
       document.getElementById("failures-pagination"),
@@ -1355,7 +1731,11 @@
       }
       if (mySeq !== reqSeq.logContent) return;
       if (!silent) {
-        box.textContent = "로그 파일을 읽지 못했습니다.";
+        state.lastLogLines = [];
+        const copyBtn = document.getElementById("btn-copy-log");
+        if (copyBtn) copyBtn.disabled = true;
+        box.textContent = err?.message || "로그 파일을 읽지 못했습니다.";
+        showToast(err?.message || "로그 파일을 읽지 못했습니다.", true);
       }
       return;
     }
@@ -1369,12 +1749,17 @@
         ? " · 레벨 WARN+"
         : "";
     const followLabel = state.logFollow ? " · 실시간 추적 중(3초)" : "";
+    const hasFilter = Boolean(q || (state.logLevel && state.logLevel !== "all"));
+    const tailWarn =
+      data.tailScannedOnly && hasFilter
+        ? " · 최근 20MB 범위 내 검색 (이전 구간은 다운로드 후 확인)"
+        : "";
 
     document.getElementById("selected-log-title").textContent = data.file;
     document.getElementById("selected-log-meta").textContent =
       data.totalLines !== null && data.totalLines !== undefined
         ? `크기 ${fmtBytes(data.size)} · 전체 ${fmtNum(data.totalLines)}줄 · 일치 ${fmtNum(data.matchedLines)}줄 · 표시 ${fmtNum(data.returnedLines)}줄${levelLabel}${followLabel} · 수정 ${fmtDateTime(data.modifiedAt)}`
-        : `크기 ${fmtBytes(data.size)} · 최근 ${fmtNum(data.returnedLines)}줄 표시 (대용량 빠른 조회)${levelLabel}${followLabel} · 수정 ${fmtDateTime(data.modifiedAt)}`;
+        : `크기 ${fmtBytes(data.size)} · 최근 ${fmtNum(data.returnedLines)}줄 표시${tailWarn || " (대용량 빠른 조회)"}${levelLabel}${followLabel} · 수정 ${fmtDateTime(data.modifiedAt)}`;
     document.getElementById("btn-download-log").disabled = false;
     const copyBtn = document.getElementById("btn-copy-log");
     if (copyBtn) copyBtn.disabled = state.lastLogLines.length === 0;
@@ -1393,7 +1778,7 @@
         } else if (line.includes("[DEBUG]")) {
           cls = "log-line-debug";
         }
-        return `<span class="${cls}">${esc(line)}</span>`;
+        return `<span class="${cls}">${highlightKeywordHtml(line, q)}</span>`;
       })
       .join("\n");
     if (wasNearBottom) {
@@ -1440,13 +1825,131 @@
     }
   }
 
+  function isDrawerDirty() {
+    if (!state.currentDrawerStoreId || !state.drawerInitialForm) return false;
+    if (state.drawerPreviewPending) return true;
+    const latVal = document.getElementById("manual-lat")?.value ?? state.drawerInitialForm.lat;
+    const lngVal = document.getElementById("manual-lng")?.value ?? state.drawerInitialForm.lng;
+    const memoVal = document.getElementById("manual-memo")?.value ?? state.drawerInitialForm.memo;
+    return (
+      String(latVal).trim() !== String(state.drawerInitialForm.lat).trim() ||
+      String(lngVal).trim() !== String(state.drawerInitialForm.lng).trim() ||
+      String(memoVal).trim() !== String(state.drawerInitialForm.memo).trim()
+    );
+  }
+
+  function updateDrawerDirtyBadge() {
+    const badgesEl = document.getElementById("drawer-badges");
+    if (!badgesEl) return;
+    const existing = badgesEl.querySelector(".badge-dirty");
+    const dirty = isDrawerDirty();
+    if (dirty && !existing) {
+      const span = document.createElement("span");
+      span.className = "badge badge-dirty";
+      span.textContent = "미저장 변경 있음";
+      badgesEl.appendChild(span);
+    } else if (!dirty && existing) {
+      existing.remove();
+    }
+  }
+
+  function confirmDiscardIfDirty(actionLabel = "이동") {
+    if (!isDrawerDirty()) return true;
+    return window.confirm(
+      `저장되지 않은 좌표/메모 입력(또는 미리 조회 결과)이 있습니다. 저장하지 않고 ${actionLabel}하시겠습니까?`
+    );
+  }
+
+  function syncDrawerMutationAvailability() {
+    const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
+    const canRetry = Boolean(state.overview?.canGeocodeRetry);
+    const isDeleted = state.currentDrawerData?.store?.status === "deleted";
+    const blockWrite = syncBusy;
+
+    const saveBtn = document.getElementById("btn-save-manual-coords");
+    const clearBtn = document.getElementById("btn-clear-manual-coords");
+    const retryBtn = document.getElementById("btn-single-geocode-retry");
+    const previewBtn = document.getElementById("btn-custom-geocode-preview");
+    const customBtn = document.getElementById("btn-custom-geocode-search");
+    const syncWarnEl = document.getElementById("drawer-sync-warning");
+
+    if (syncWarnEl) {
+      syncWarnEl.classList.toggle("hidden", !syncBusy);
+    }
+    if (saveBtn && !saveBtn.dataset.submitting) {
+      saveBtn.disabled = blockWrite;
+      saveBtn.textContent = isDeleted
+        ? "수동 좌표로 고정 (앱 배포 제외)"
+        : "수동 좌표로 고정 (앱에 즉시 반영)";
+    }
+    if (clearBtn && !clearBtn.dataset.submitting) {
+      clearBtn.disabled = blockWrite;
+    }
+    if (retryBtn) retryBtn.disabled = !canRetry || blockWrite;
+    if (customBtn) customBtn.disabled = !canRetry || blockWrite;
+    if (previewBtn) previewBtn.disabled = !canRetry;
+    if (customBtn) {
+      customBtn.textContent = isDeleted
+        ? "검색 후 바로 저장 (앱 배포 제외)"
+        : "검색 후 바로 저장 (앱에 즉시 반영)";
+    }
+  }
+
+  function buildTimelineDiffHtml(cur, prev) {
+    if (!prev) return "";
+    const fields = [
+      { label: "상호명", oldVal: prev.name, newVal: cur.name },
+      { label: "업종", oldVal: prev.categoryName, newVal: cur.categoryName },
+      { label: "시·군", oldVal: prev.sigungu, newVal: cur.sigungu },
+      { label: "주소", oldVal: prev.address, newVal: cur.address },
+      { label: "전화번호", oldVal: prev.phone, newVal: cur.phone },
+      { label: "지오코딩", oldVal: prev.geocodeStatus, newVal: cur.geocodeStatus },
+    ];
+    const fmtCoord = (item) =>
+      item.latitude !== null && item.latitude !== undefined && item.longitude !== null && item.longitude !== undefined
+        ? `${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}`
+        : "";
+    const oldCoord = fmtCoord(prev);
+    const newCoord = fmtCoord(cur);
+    if (
+      (prev.latitude !== undefined || cur.latitude !== undefined) &&
+      oldCoord !== newCoord
+    ) {
+      fields.push({ label: "좌표", oldVal: oldCoord, newVal: newCoord });
+    }
+    const diffs = fields.filter(
+      (f) =>
+        f.oldVal !== undefined &&
+        f.newVal !== undefined &&
+        String(f.oldVal ?? "") !== String(f.newVal ?? "")
+    );
+    if (!diffs.length) return "";
+    return `
+      <div class="diff-list">
+        ${diffs
+          .map(
+            (d) => `
+            <div class="diff-item">
+              <span class="diff-field">${esc(d.label)}:</span>
+              <span class="diff-old">${esc(d.oldVal || "(없음)")}</span>
+              <span class="diff-arrow">→</span>
+              <span class="diff-new">${esc(d.newVal || "(없음)")}</span>
+            </div>
+          `
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
   function navigateDrawer(delta) {
     const total = state.drawerListIds.length;
     if (total <= 1 || state.drawerListIndex < 0) return;
     const nextIdx = state.drawerListIndex + delta;
     if (nextIdx < 0 || nextIdx >= total) return;
+    if (!confirmDiscardIfDirty("다른 사용처로 이동")) return;
     const nextId = state.drawerListIds[nextIdx];
-    openStoreDrawer(nextId, state.drawerListIds);
+    openStoreDrawer(nextId, state.drawerListIds, { skipDirtyCheck: true });
     const activePanel = document.getElementById(`panel-${state.activeTab}`);
     if (activePanel) {
       const targetRow = Array.from(activePanel.querySelectorAll("tr[data-store-id]")).find(
@@ -1456,8 +1959,11 @@
     }
   }
 
-  async function openStoreDrawer(storeId, listIds = null) {
+  async function openStoreDrawer(storeId, listIds = null, { skipDirtyCheck = false } = {}) {
     if (!storeId) return;
+    if (!skipDirtyCheck && storeId !== state.currentDrawerStoreId && !confirmDiscardIfDirty("다른 사용처로 이동")) {
+      return;
+    }
     const mySeq = ++drawerRequestSeq;
     const drawer = document.getElementById("store-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
@@ -1527,11 +2033,43 @@
     return { lat, lng };
   }
 
-  async function refreshAfterStoreMutation() {
+  async function refreshAfterStoreMutation({ resolvedStoreId = null } = {}) {
     await loadOverview().catch(() => {});
-    if (state.activeTab === "stores") loadStores();
-    else if (state.activeTab === "failures") loadFailures();
-    else if (state.activeTab === "runs") loadSelectedRunChanges();
+    if (state.activeTab === "stores") {
+      await loadStores();
+    } else if (state.activeTab === "failures") {
+      const prevIdx = state.drawerListIndex;
+      const prevList = state.drawerListIds.slice();
+      const nextVisibleIds = await loadFailures();
+      // 해결된 항목을 탐색 목록에서 제거하고 다음 미해소 항목 자동 이동 지원
+      if (resolvedStoreId && state.currentDrawerStoreId === resolvedStoreId) {
+        const remainingIds = prevList.filter((id) => id !== resolvedStoreId);
+        if (state.drawerAutoNext) {
+          const nextCandidate =
+            remainingIds[Math.min(Math.max(0, prevIdx), remainingIds.length - 1)] ||
+            (Array.isArray(nextVisibleIds) ? nextVisibleIds[0] : null);
+          if (nextCandidate) {
+            state.drawerListIds = remainingIds.includes(nextCandidate)
+              ? remainingIds
+              : (nextVisibleIds || [nextCandidate]);
+            state.drawerListIndex = state.drawerListIds.indexOf(nextCandidate);
+            await openStoreDrawer(nextCandidate, state.drawerListIds, { skipDirtyCheck: true });
+            showToast("저장 후 다음 미해소 실패 항목으로 이동했습니다.");
+            return;
+          }
+        }
+        if (Array.isArray(nextVisibleIds) && nextVisibleIds.length) {
+          state.drawerListIds = nextVisibleIds;
+          state.drawerListIndex = nextVisibleIds.indexOf(resolvedStoreId);
+        } else {
+          state.drawerListIds = [resolvedStoreId];
+          state.drawerListIndex = 0;
+        }
+        updateDrawerNavUi();
+      }
+    } else if (state.activeTab === "runs") {
+      await loadSelectedRunChanges();
+    }
   }
 
   function renderStoreDrawerContent(data) {
@@ -1541,14 +2079,22 @@
     const failure = s.geocodeStatus === "geocoded" ? null : data.latestGeocodeFailure;
     const manual = data.manualCoordinate || null;
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
+    const syncBusy = Boolean(state.overview?.sync?.syncInProgress);
+    const isDeleted = s.status === "deleted";
 
+    state.currentDrawerData = data;
+    state.drawerPreviewPending = false;
     body.classList.remove("is-refreshing");
     body.dataset.loaded = "1";
     body.scrollTop = 0;
     document.getElementById("drawer-title").textContent = s.name;
-    document.getElementById("drawer-subtitle").textContent = `ID: ${s.id} · 원본번호: #${s.sourceSeqNo}`;
+    document.getElementById("drawer-subtitle").innerHTML =
+      `ID: <span>${esc(s.id)}</span>` +
+      `<button type="button" class="copy-inline-btn" id="btn-copy-id">복사</button>` +
+      ` · 원본번호: #${esc(s.sourceSeqNo)}` +
+      `<button type="button" class="copy-inline-btn" id="btn-copy-seq">복사</button>`;
     document.getElementById("drawer-badges").innerHTML = `
-      ${s.status === "deleted" ? '<span class="badge badge-deleted">삭제</span>' : '<span class="badge badge-active">등록</span>'}
+      ${isDeleted ? '<span class="badge badge-deleted">삭제</span>' : '<span class="badge badge-active">등록</span>'}
       <span class="badge badge-muted">${esc(s.categoryName)}</span>
       ${manual || s.isManualCoordinate ? '<span class="badge badge-manual">수동 좌표</span>' : ""}
     `;
@@ -1569,7 +2115,7 @@
           <div class="kv-v">
             ${
               failure.attemptedQueries?.length
-                ? `<ol class="query-list">${failure.attemptedQueries.map((q) => `<li>${esc(q)}</li>`).join("")}</ol>`
+                ? `<ol class="query-list">${failure.attemptedQueries.map((q) => `<li><button type="button" class="query-fill-btn" data-fill-query="${esc(q)}" title="클릭하여 아래 검색창에 채우기">${esc(q)}</button></li>`).join("")}</ol><div class="drawer-hint">쿼리를 클릭하면 아래 커스텀 검색 입력창에 바로 채워집니다.</div>`
                 : "-"
             }
           </div>
@@ -1583,18 +2129,19 @@
 
     const manualMetaHtml = manual
       ? `<div class="drawer-hint" style="margin-bottom:8px;">현재 수동 좌표 고정 중 · 수정자 <strong>${esc(manual.updatedBy)}</strong> · ${esc(fmtDateTime(manual.updatedAt))}${manual.memo ? ` · 메모: ${esc(manual.memo)}` : ""}</div>`
-      : `<div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 저장 즉시 앱 배포 데이터(앱이 내려받는 사용처 파일)에도 반영됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>`;
+      : `<div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 저장 즉시 앱 배포 데이터에도 반영됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>`;
 
     const timelineHtml = timeline.length
       ? timeline
           .map(
-            (t) => `
+            (t, idx) => `
             <div class="timeline-item">
               <div class="timeline-top">
                 <div>${renderChangeBadge(t.changeType)} <strong>회차 #${t.runId}</strong> (${t.mode === "initial" ? "최초" : "정기"})</div>
                 <span class="cell-mono">${esc(fmtDateTime(t.startedAt))}</span>
               </div>
               <div class="cell-sub">${esc(t.categoryName)} · ${esc(t.address || "-")}</div>
+              ${buildTimelineDiffHtml(t, timeline[idx + 1] || null)}
             </div>
           `
           )
@@ -1604,9 +2151,25 @@
     const defaultLat = manual?.latitude ?? s.latitude ?? "";
     const defaultLng = manual?.longitude ?? s.longitude ?? "";
     const defaultMemo = manual?.memo || "";
+    state.drawerInitialForm = {
+      lat: String(defaultLat),
+      lng: String(defaultLng),
+      memo: String(defaultMemo),
+    };
     const suggestedQuery = s.address || `${s.sigungu || ""} ${s.name || ""}`.trim();
+    const saveBtnLabel = isDeleted
+      ? "수동 좌표로 고정 (앱 배포 제외)"
+      : "수동 좌표로 고정 (앱에 즉시 반영)";
+    const customSaveLabel = isDeleted
+      ? "검색 후 바로 저장 (앱 배포 제외)"
+      : "검색 후 바로 저장 (앱에 즉시 반영)";
 
     body.innerHTML = `
+      <div id="drawer-sync-warning" class="drawer-alert drawer-alert-warn${syncBusy ? "" : " hidden"}">
+        데이터 수집이 진행 중입니다. 수집 완료 전까지 좌표 저장·해제·즉시 반영을 할 수 없습니다. (<strong>좌표 미리 조회</strong>만 사용 가능)
+      </div>
+      ${isDeleted ? `<div class="drawer-alert drawer-alert-muted">이 사용처는 <strong>삭제된 상태</strong>입니다. 앱 배포 데이터에서는 제외되므로 좌표 수정 내용은 이력 DB에만 저장됩니다.</div>` : ""}
+
       <div class="drawer-section">
         <h4>기본 정보</h4>
         <div class="kv-list">
@@ -1614,7 +2177,7 @@
           <div class="kv-k">주소</div><div class="kv-v">${esc(s.address || "-")}</div>
           <div class="kv-k">업종</div><div class="kv-v">${esc(s.categoryName)} (${esc(s.category)})</div>
           <div class="kv-k">원본 업종</div><div class="kv-v">${esc(s.rawCategory || "-")}</div>
-          <div class="kv-k">전화번호</div><div class="kv-v">${esc(s.phone || "-")}</div>
+          <div class="kv-k">전화번호</div><div class="kv-v">${esc(s.phone || "-")}${s.phone ? `<button type="button" class="copy-inline-btn" id="btn-copy-phone">복사</button>` : ""}</div>
         </div>
       </div>
 
@@ -1640,9 +2203,9 @@
 
       <div class="drawer-section">
         <h4>단건 지오코딩 재시도 / 커스텀 검색</h4>
-        <div class="drawer-hint">전체 수집을 기다리지 않고 이 사용처 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장도 앱 배포 데이터에 즉시 반영되지만 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
+        <div class="drawer-hint">전체 수집을 기다리지 않고 이 사용처 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장은 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
         <div class="drawer-form-actions">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${canRetry ? "" : "disabled"}>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${!canRetry || syncBusy ? "disabled" : ""}>
             자동 지오코딩 재시도
           </button>
         </div>
@@ -1653,8 +2216,8 @@
           <button type="button" class="btn btn-ghost btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="저장하지 않고 좌표만 먼저 조회해 지도에서 확인합니다">
             좌표 미리 조회
           </button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-search" ${canRetry ? "" : "disabled"}>
-            검색 후 바로 저장 (앱에 즉시 반영)
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-search" ${!canRetry || syncBusy ? "disabled" : ""}>
+            ${customSaveLabel}
           </button>
         </div>
         ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다.</div>`}
@@ -1680,8 +2243,8 @@
             <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
           </div>
           <div class="drawer-form-actions">
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords">수동 좌표로 고정 (앱에 즉시 반영)</button>
-            ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords">수동 좌표 해제</button>` : ""}
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${saveBtnLabel}</button>
+            ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords" ${syncBusy ? "disabled" : ""}>수동 좌표 해제</button>` : ""}
           </div>
         </form>
       </div>
@@ -1698,6 +2261,18 @@
       </div>
     `;
 
+    document.getElementById("btn-copy-id")?.addEventListener("click", async () => {
+      const ok = await copyText(s.id || "");
+      showToast(ok ? "매장 ID를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
+    });
+    document.getElementById("btn-copy-seq")?.addEventListener("click", async () => {
+      const ok = await copyText(String(s.sourceSeqNo ?? ""));
+      showToast(ok ? "원본번호를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
+    });
+    document.getElementById("btn-copy-phone")?.addEventListener("click", async () => {
+      const ok = await copyText(s.phone || "");
+      showToast(ok ? "전화번호를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
+    });
     document.getElementById("btn-copy-addr")?.addEventListener("click", async () => {
       const ok = await copyText(s.address || "");
       showToast(ok ? "주소를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
@@ -1707,9 +2282,25 @@
       showToast(ok ? "좌표를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
     });
 
-    // 위도/경도 "34.7604, 127.6622" 일괄 붙여넣기 자동 분리
+    // 시도 쿼리 클릭 시 커스텀 검색 입력창에 즉시 채우기 (접두사 stageX: 제거)
+    body.querySelectorAll(".query-fill-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rawQuery = btn.getAttribute("data-fill-query") || "";
+        const cleaned = rawQuery.replace(/^stage\d+[a-z_]*:/i, "").trim() || rawQuery;
+        const input = document.getElementById("custom-geo-query");
+        if (input && !input.disabled) {
+          input.value = cleaned;
+          input.focus();
+          input.select();
+          showToast("시도 쿼리를 검색 입력창에 채웠습니다.");
+        }
+      });
+    });
+
+    // 위도/경도 "34.7604, 127.6622" 일괄 붙여넣기 자동 분리 + Dirty State 감지
     const latInput = document.getElementById("manual-lat");
     const lngInput = document.getElementById("manual-lng");
+    const memoInput = document.getElementById("manual-memo");
     const autoSplitCoords = (val) => {
       const parsed = parseCoordinatePair(val);
       if (parsed) {
@@ -1724,9 +2315,16 @@
       if (autoSplitCoords(text)) {
         e.preventDefault();
         showToast("붙여넣은 위도·경도를 자동으로 분리했습니다.");
+        updateDrawerDirtyBadge();
       }
     });
-    latInput?.addEventListener("change", () => autoSplitCoords(latInput.value));
+    latInput?.addEventListener("change", () => {
+      autoSplitCoords(latInput.value);
+      updateDrawerDirtyBadge();
+    });
+    [latInput, lngInput, memoInput].forEach((el) => {
+      el?.addEventListener("input", updateDrawerDirtyBadge);
+    });
 
     // 수동 좌표 저장
     document.getElementById("manual-coords-form")?.addEventListener("submit", async (e) => {
@@ -1734,13 +2332,14 @@
       autoSplitCoords(latInput.value);
       const lat = Number(latInput.value.trim());
       const lng = Number(lngInput.value.trim());
-      const memo = document.getElementById("manual-memo").value.trim();
+      const memo = memoInput.value.trim();
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
         showToast("위도와 경도를 올바른 숫자로 입력해 주세요.", true);
         return;
       }
       const saveBtn = document.getElementById("btn-save-manual-coords");
       saveBtn.disabled = true;
+      saveBtn.dataset.submitting = "1";
       saveBtn.textContent = "저장 및 앱 반영 중...";
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(s.id)}/manual-coords`, {
@@ -1748,24 +2347,29 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ latitude: lat, longitude: lng, memo }),
         });
+        state.drawerPreviewPending = false;
         showToast(res.message || "수동 좌표를 저장했습니다.");
         if (res.detail) renderStoreDrawerContent(res.detail);
-        await refreshAfterStoreMutation();
+        await refreshAfterStoreMutation({ resolvedStoreId: s.id });
       } catch (err) {
         if (err && err.message === "unauthorized") return;
         showToast(err?.message || "수동 좌표 저장에 실패했습니다.", true);
-        saveBtn.disabled = false;
-        saveBtn.textContent = "수동 좌표로 고정 (앱에 즉시 반영)";
+        delete saveBtn.dataset.submitting;
+        syncDrawerMutationAvailability();
       }
     });
 
     // 수동 좌표 해제
     document.getElementById("btn-clear-manual-coords")?.addEventListener("click", async () => {
-      if (!window.confirm("수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.")) {
+      const confirmMsg = isDeleted
+        ? "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아갑니다."
+        : "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.";
+      if (!window.confirm(confirmMsg)) {
         return;
       }
       const delBtn = document.getElementById("btn-clear-manual-coords");
       delBtn.disabled = true;
+      delBtn.dataset.submitting = "1";
       delBtn.textContent = "해제 중...";
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(s.id)}/manual-coords/delete`, {
@@ -1777,8 +2381,9 @@
       } catch (err) {
         if (err && err.message === "unauthorized") return;
         showToast(err?.message || "수동 좌표 해제에 실패했습니다.", true);
-        delBtn.disabled = false;
+        delete delBtn.dataset.submitting;
         delBtn.textContent = "수동 좌표 해제";
+        syncDrawerMutationAvailability();
       }
     });
 
@@ -1804,6 +2409,7 @@
           body: JSON.stringify({ customQuery: customQuery || "", apply }),
         });
         if (res.matched && res.applied) {
+          state.drawerPreviewPending = false;
           showToast(res.message || "좌표를 찾아 반영했습니다.");
           if (res.detail) {
             renderStoreDrawerContent(res.detail);
@@ -1813,11 +2419,13 @@
               nextBox.innerHTML = `<strong>좌표 반영 완료</strong> · ${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} (${esc(res.stage || "-")} / API ${fmtNum(res.apiCalls)}회)`;
             }
           }
-          await refreshAfterStoreMutation();
+          await refreshAfterStoreMutation({ resolvedStoreId: s.id });
         } else if (res.matched && !res.applied) {
           // 미리 조회 성공: 수동 입력란에 좌표를 채우고 지도 미리보기 링크 제공 (저장 전)
           if (latInput) latInput.value = Number(res.latitude).toFixed(6);
           if (lngInput) lngInput.value = Number(res.longitude).toFixed(6);
+          state.drawerPreviewPending = true;
+          updateDrawerDirtyBadge();
           const previewItem = {
             name: s.name,
             sigungu: s.sigungu,
@@ -1838,9 +2446,7 @@
             document.getElementById("manual-coords-form")?.requestSubmit();
           });
           showToast("좌표를 미리 조회했습니다. 지도로 확인 후 확정해 주세요.");
-          if (retryBtn) retryBtn.disabled = false;
-          if (previewBtn) previewBtn.disabled = false;
-          if (customBtn) customBtn.disabled = false;
+          syncDrawerMutationAvailability();
         } else {
           if (resBox) {
             const tried = (res.attemptedQueries || []).length
@@ -1849,9 +2455,7 @@
             resBox.className = "retry-result-box is-fail";
             resBox.innerHTML = `<strong>좌표를 찾지 못했습니다</strong><div class="cell-sub">${esc(res.reasonDetail || res.message || "")}</div>${tried}`;
           }
-          if (retryBtn) retryBtn.disabled = false;
-          if (previewBtn) previewBtn.disabled = false;
-          if (customBtn) customBtn.disabled = false;
+          syncDrawerMutationAvailability();
         }
       } catch (err) {
         if (err && err.message === "unauthorized") return;
@@ -1861,13 +2465,19 @@
           resBox.className = "retry-result-box is-fail";
           resBox.textContent = msg;
         }
-        if (retryBtn) retryBtn.disabled = false;
-        if (previewBtn) previewBtn.disabled = false;
-        if (customBtn) customBtn.disabled = false;
+        syncDrawerMutationAvailability();
       }
     };
 
+    const confirmManualOverwrite = () => {
+      if (!(manual || s.isManualCoordinate)) return true;
+      return window.confirm(
+        "현재 수동으로 고정된 좌표가 있습니다.\n자동/커스텀 검색으로 바로 저장하면 기존 수동 고정이 해제되고 새 자동 변환 좌표로 덮어써집니다. 계속하시겠습니까?"
+      );
+    };
+
     document.getElementById("btn-single-geocode-retry")?.addEventListener("click", () => {
+      if (!confirmManualOverwrite()) return;
       runSingleGeocode("", true);
     });
     document.getElementById("btn-custom-geocode-preview")?.addEventListener("click", () => {
@@ -1884,6 +2494,7 @@
         showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
         return;
       }
+      if (!confirmManualOverwrite()) return;
       runSingleGeocode(qVal, true);
     });
     document.getElementById("custom-geo-query")?.addEventListener("keydown", (e) => {
@@ -1894,9 +2505,13 @@
     });
   }
 
-  function closeStoreDrawer() {
+  function closeStoreDrawer({ force = false } = {}) {
+    if (!force && !confirmDiscardIfDirty("닫기")) return;
     drawerRequestSeq++;
     state.currentDrawerStoreId = null;
+    state.currentDrawerData = null;
+    state.drawerInitialForm = null;
+    state.drawerPreviewPending = false;
     state.drawerListIds = [];
     state.drawerListIndex = -1;
     syncSelectedTableRow(null);
@@ -1919,14 +2534,7 @@
     }
     state.activeTab = tabName;
     if (options.updateHash !== false) {
-      const targetHash = `#${tabName}`;
-      if (window.location.hash !== targetHash) {
-        try {
-          window.history.replaceState(null, "", targetHash);
-        } catch (_e) {
-          window.location.hash = targetHash;
-        }
-      }
+      syncUrlHash();
     }
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       const active = btn.getAttribute("data-tab") === tabName;
@@ -2098,12 +2706,25 @@
       }
     });
 
-    // URL 해시 변경 감지 (새로고침 및 직접 해시 이동 동기화)
+    // URL 해시 변경 감지 (새로고침 및 직접 해시/쿼리 이동 동기화)
     window.addEventListener("hashchange", () => {
-      const nextTab = getTabFromHash();
-      if (nextTab && nextTab !== state.activeTab) {
+      const { tab: nextTab, params } = parseHashRoute();
+      if (nextTab) {
+        applyHashParamsToState(nextTab, params);
         switchTab(nextTab, { updateHash: false });
       }
+    });
+
+    // 화면 1 좌측 상태 필터
+    document.querySelectorAll("#runs-status-filter .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#runs-status-filter .seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.runsStatus = btn.getAttribute("data-status") || "";
+        state.runsPage = 1;
+        state.selectedRunId = null;
+        loadRuns();
+      });
     });
 
     // 화면 1 필터
@@ -2197,6 +2818,27 @@
       const qs = buildFailureQueryParams(false);
       downloadWithAuth(`/api/geocode-failures/export.csv?${qs.toString()}`, "geocode_failures.csv");
     });
+    document.getElementById("failures-select-all")?.addEventListener("change", (e) => {
+      const checked = Boolean(e.target?.checked);
+      document.querySelectorAll(".failure-row-check").forEach((chk) => {
+        chk.checked = checked;
+        const sid = chk.getAttribute("data-store-id");
+        if (!sid) return;
+        if (checked) state.selectedFailureIds.add(sid);
+        else state.selectedFailureIds.delete(sid);
+      });
+      updateFailuresBulkBar();
+    });
+    document.getElementById("btn-failures-bulk-clear")?.addEventListener("click", () => {
+      state.selectedFailureIds.clear();
+      document.querySelectorAll(".failure-row-check").forEach((chk) => {
+        chk.checked = false;
+      });
+      updateFailuresBulkBar();
+    });
+    document.getElementById("btn-failures-bulk-retry")?.addEventListener("click", () => {
+      runFailuresBatchRetry(Array.from(state.selectedFailureIds));
+    });
 
     // 화면 4 로그 뷰어
     document.getElementById("btn-reload-log-files").addEventListener("click", () => loadLogFiles(state.selectedLogFile));
@@ -2220,6 +2862,13 @@
         loadLogContent({ silent: true });
         showToast("로그 실시간 추적을 시작했습니다 (3초 간격).");
       }
+    });
+    document.getElementById("btn-log-wrap")?.addEventListener("click", () => {
+      state.logWrap = !state.logWrap;
+      try {
+        localStorage.setItem(LOG_WRAP_KEY, state.logWrap ? "1" : "0");
+      } catch (_e) {}
+      applyLogWrapUi();
     });
     document.getElementById("btn-copy-log")?.addEventListener("click", async () => {
       if (!state.lastLogLines.length) return;
@@ -2258,11 +2907,21 @@
       });
     });
 
-    // 드로어 연속 탐색 & 닫기
+    // 드로어 연속 탐색 & 닫기 & 저장 후 자동 다음
+    const autoNextChk = document.getElementById("drawer-auto-next");
+    if (autoNextChk) {
+      autoNextChk.checked = state.drawerAutoNext;
+      autoNextChk.addEventListener("change", () => {
+        state.drawerAutoNext = Boolean(autoNextChk.checked);
+        try {
+          localStorage.setItem(DRAWER_AUTO_NEXT_KEY, state.drawerAutoNext ? "1" : "0");
+        } catch (_e) {}
+      });
+    }
     document.getElementById("drawer-prev")?.addEventListener("click", () => navigateDrawer(-1));
     document.getElementById("drawer-next")?.addEventListener("click", () => navigateDrawer(1));
-    document.getElementById("drawer-close").addEventListener("click", closeStoreDrawer);
-    document.getElementById("drawer-backdrop").addEventListener("click", closeStoreDrawer);
+    document.getElementById("drawer-close").addEventListener("click", () => closeStoreDrawer());
+    document.getElementById("drawer-backdrop").addEventListener("click", () => closeStoreDrawer());
 
     // 맨 위로 플로팅 버튼
     const scrollTopBtn = document.getElementById("btn-scroll-top");
@@ -2327,15 +2986,33 @@
     });
   }
 
+  function applyLogWrapUi() {
+    const box = document.getElementById("log-content-box");
+    const btn = document.getElementById("btn-log-wrap");
+    if (box) box.classList.toggle("nowrap", !state.logWrap);
+    if (btn) {
+      btn.setAttribute("aria-pressed", state.logWrap ? "true" : "false");
+      btn.classList.toggle("active", state.logWrap);
+      btn.textContent = state.logWrap ? "줄바꿈 ON" : "줄바꿈 OFF";
+    }
+  }
+
   // 초기화
   async function init() {
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
     syncPageSizeSelects();
     applyDistExpandUi();
+    applyLogWrapUi();
+    updateResetButtonState("stores");
+    updateResetButtonState("failures");
     bindEvents();
     try {
       await loadOverview();
-      const initialTab = getTabFromHash() || "runs";
+      const { tab: hashTab, params } = parseHashRoute();
+      const initialTab = hashTab || "runs";
+      if (hashTab) {
+        applyHashParamsToState(initialTab, params);
+      }
       switchTab(initialTab, { updateHash: true });
     } catch (_err) {
       // 401은 apiFetch에서 /login 이동 처리됨

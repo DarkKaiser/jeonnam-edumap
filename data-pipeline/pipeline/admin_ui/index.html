@@ -149,6 +149,11 @@
             <h2>수집 일자 목록</h2>
             <span class="muted-count" id="runs-total-count">0회</span>
           </div>
+          <div class="segmented runs-status-filter" id="runs-status-filter" aria-label="회차 상태 필터">
+            <button type="button" class="seg-btn active" data-status="">전체</button>
+            <button type="button" class="seg-btn" data-status="success">변동</button>
+            <button type="button" class="seg-btn" data-status="failed">오류</button>
+          </div>
           <div id="runs-list" class="runs-list">
             <div class="empty-state">수집 이력을 불러오는 중...</div>
           </div>
@@ -343,10 +348,25 @@
           </div>
         </div>
 
+        <div id="failures-bulk-bar" class="bulk-bar hidden" aria-live="polite">
+          <span class="bulk-bar-count" id="failures-bulk-count">선택 0건</span>
+          <div class="bulk-bar-actions">
+            <button id="btn-failures-bulk-retry" class="btn btn-primary btn-sm" type="button">
+              선택 항목 지오코딩 일괄 재시도
+            </button>
+            <button id="btn-failures-bulk-clear" class="btn btn-ghost btn-sm" type="button">
+              선택 해제
+            </button>
+          </div>
+        </div>
+
+        <div id="failures-bulk-result" class="bulk-result-box hidden" aria-live="polite"></div>
+
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
+                <th class="col-check"><input id="failures-select-all" type="checkbox" aria-label="현재 페이지 전체 선택" /></th>
                 <th style="width: 150px;">실패 사유</th>
                 <th>상호명 / 업종</th>
                 <th>시·군 / 주소</th>
@@ -355,7 +375,7 @@
               </tr>
             </thead>
             <tbody id="failures-tbody">
-              <tr><td colspan="5" class="empty-cell">데이터를 불러오는 중...</td></tr>
+              <tr><td colspan="6" class="empty-cell">데이터를 불러오는 중...</td></tr>
             </tbody>
           </table>
         </div>
@@ -386,6 +406,9 @@
               <button id="btn-log-follow" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" title="3초마다 로그를 자동으로 새로고침합니다">
                 <span class="follow-dot" aria-hidden="true"></span>
                 실시간 추적
+              </button>
+              <button id="btn-log-wrap" class="btn btn-ghost btn-sm" type="button" aria-pressed="true" title="긴 로그 행 자동 줄바꿈 토글">
+                줄바꿈
               </button>
               <button id="btn-copy-log" class="btn btn-ghost btn-sm" type="button" disabled>
                 복사
@@ -443,9 +466,15 @@
     </div>
     <div id="drawer-body" class="drawer-body"></div>
     <div id="drawer-shortcut-hint" class="drawer-shortcut-hint" aria-hidden="true">
-      <span><kbd>Alt</kbd>+<kbd>←</kbd> 이전</span>
-      <span><kbd>Alt</kbd>+<kbd>→</kbd> 다음</span>
-      <span><kbd>Esc</kbd> 닫기</span>
+      <div class="drawer-shortcuts">
+        <span><kbd>Alt</kbd>+<kbd>←</kbd> 이전</span>
+        <span><kbd>Alt</kbd>+<kbd>→</kbd> 다음</span>
+        <span><kbd>Esc</kbd> 닫기</span>
+      </div>
+      <label class="drawer-auto-next-label" title="수동 좌표 저장 또는 지오코딩 반영 성공 시 다음 항목을 자동으로 엽니다">
+        <input id="drawer-auto-next" type="checkbox" />
+        <span>저장 후 자동 다음</span>
+      </label>
     </div>
   </aside>
 

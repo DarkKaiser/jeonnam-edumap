@@ -1691,21 +1691,29 @@ class HistoryStore:
         page: int = 1,
         page_size: int = 30,
         completed_only: bool = False,
+        status: Optional[str] = None,
     ) -> dict:
         page = max(1, int(page))
         page_size = max(1, min(200, int(page_size)))
         offset = (page - 1) * page_size
-        where_sql = "WHERE status IN ('success', 'no_change')" if completed_only else ""
+        where_clauses: list[str] = []
+        params: list = []
+        if completed_only:
+            where_clauses.append("status IN ('success', 'no_change')")
+        elif status and status.strip() in ("success", "no_change", "failed", "running"):
+            where_clauses.append("status = ?")
+            params.append(status.strip())
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
         conn = self._connect(autocommit=True)
         try:
             with self._read_transaction(conn):
                 total = int(
-                    conn.execute(f"SELECT COUNT(*) FROM sync_runs {where_sql}").fetchone()[0]
+                    conn.execute(f"SELECT COUNT(*) FROM sync_runs {where_sql}", params).fetchone()[0]
                 )
                 rows = conn.execute(
                     f"SELECT * FROM sync_runs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
-                    (page_size, offset),
+                    [*params, page_size, offset],
                 ).fetchall()
                 return {
                     "items": [self._serialize_run(r) for r in rows],
@@ -2077,7 +2085,8 @@ class HistoryStore:
 
                 history_rows = conn.execute(
                     """
-                    SELECT c.run_id, c.change_type, c.name, c.category, c.address,
+                    SELECT c.run_id, c.change_type, c.name, c.category, c.sigungu,
+                           c.address, c.phone, c.latitude, c.longitude,
                            c.geocode_status, c.geocode_fail_reason_code,
                            r.started_at, r.finished_at, r.mode, r.version
                       FROM sync_run_changes c
@@ -2163,7 +2172,11 @@ class HistoryStore:
                         "name": h["name"],
                         "category": h["category"],
                         "categoryName": _category_display_name(h["category"]),
+                        "sigungu": h["sigungu"],
                         "address": h["address"],
+                        "phone": h["phone"],
+                        "latitude": h["latitude"],
+                        "longitude": h["longitude"],
                         "geocodeStatus": h["geocode_status"],
                     }
                     for h in history_rows

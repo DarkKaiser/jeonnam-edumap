@@ -645,6 +645,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         page=page,
                         page_size=page_size,
                         completed_only=completed_only,
+                        status=self._query_str(params, "status"),
                     ),
                 )
                 return
@@ -706,6 +707,10 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             if manual_coords_del_match:
                 self._drain_optional_post_body()
                 self._handle_delete_manual_coords(session, manual_coords_del_match.group(1))
+                return
+
+            if method == "POST" and path == "/api/stores/geocode-retry-batch":
+                self._handle_geocode_retry_batch(session)
                 return
 
             geocode_retry_match = (
@@ -1323,6 +1328,226 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                         else (result.fail_reason_detail or "일치하는 좌표를 찾지 못했습니다.")
                     )
                 ),
+            },
+        )
+
+    def _handle_geocode_retry_batch(self, session: AdminSession) -> None:
+        """선택된 다건 사용처에 대해 락 1회 획득·순차 지오코딩 후 번들을 1회만 원자적 재빌드한다."""
+        body = self._read_json_body()
+        if body is None:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_json", "message": "잘못된 요청 형식입니다."},
+            )
+            return
+
+        if self.server.geocoder_factory is None:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {
+                    "error": "geocoder_unavailable",
+                    "message": "단건 지오코딩 재시도 기능이 활성화되어 있지 않습니다.",
+                },
+            )
+            return
+
+        raw_ids = body.get("storeIds")
+        if not isinstance(raw_ids, list):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_store_ids", "message": "storeIds 배열을 전달해 주세요."},
+            )
+            return
+
+        # 공백 제거 및 순서 보존 중복 제거
+        store_ids: list[str] = []
+        seen: set[str] = set()
+        for x in raw_ids:
+            sid = str(x or "").strip()
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            store_ids.append(sid)
+
+        if not store_ids:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "empty_store_ids", "message": "재시도할 사용처를 1건 이상 선택해 주세요."},
+            )
+            return
+        max_batch = 50
+        if len(store_ids) > max_batch:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "batch_too_large",
+                    "message": f"한 번에 최대 {max_batch}건까지 일괄 재시도할 수 있습니다.",
+                },
+            )
+            return
+
+        lock, conflict_msg = self._acquire_bundle_lock()
+        if conflict_msg is not None:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "sync_in_progress", "message": conflict_msg},
+            )
+            return
+
+        geocoder = self.server.geocoder_factory()
+        items: list[dict] = []
+        succeeded = 0
+        failed = 0
+        total_api_calls = 0
+        aborted_reason: Optional[str] = None
+        cache_dirty = False
+        rebuilt = False
+        version: Optional[str] = None
+
+        try:
+            for idx, store_id in enumerate(store_ids):
+                store = self.server.history_store.get_normalized_store(store_id)
+                if store is None:
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store_id,
+                            "ok": False,
+                            "reasonCode": "store_not_found",
+                            "reasonLabel": "대상 없음",
+                            "reasonDetail": "해당 사용처를 찾을 수 없습니다.",
+                        }
+                    )
+                    continue
+
+                if aborted_reason is not None:
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "aborted",
+                            "reasonLabel": "중단됨",
+                            "reasonDetail": aborted_reason,
+                        }
+                    )
+                    continue
+
+                try:
+                    result, api_calls = geocoder.geocode_store(store)
+                    total_api_calls += api_calls
+                except (GeocoderAuthError, GeocoderQuotaError) as exc:
+                    aborted_reason = f"지오코딩 API 중단({exc})"
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "api_aborted",
+                            "reasonLabel": "API 중단",
+                            "reasonDetail": str(exc),
+                        }
+                    )
+                    continue
+                except (GeocoderTransientError, GeocoderError) as exc:
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": "transient_error",
+                            "reasonLabel": FAIL_REASON_LABELS.get("transient_error", "일시 오류"),
+                            "reasonDetail": str(exc),
+                        }
+                    )
+                    continue
+
+                matched = result.latitude is not None and result.longitude is not None
+                if matched:
+                    self.server.history_store.apply_single_geocode_result(store_id, result)
+                    try:
+                        cache_key = geocoder._cache_key(store)
+                        geocoder.cache.put(cache_key, result)
+                        cache_dirty = True
+                    except Exception:
+                        logger.debug("[admin] 일괄 지오코딩 캐시 반영 중 예외를 무시했습니다.", exc_info=True)
+                    succeeded += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": True,
+                            "latitude": result.latitude,
+                            "longitude": result.longitude,
+                            "stage": result.stage,
+                            "reasonCode": None,
+                            "reasonLabel": None,
+                            "reasonDetail": "",
+                        }
+                    )
+                else:
+                    rcode = result.fail_reason_code
+                    failed += 1
+                    items.append(
+                        {
+                            "storeId": store_id,
+                            "name": store.name,
+                            "ok": False,
+                            "reasonCode": rcode,
+                            "reasonLabel": FAIL_REASON_LABELS.get(rcode, rcode) if rcode else None,
+                            "reasonDetail": result.fail_reason_detail or "일치하는 좌표를 찾지 못했습니다.",
+                        }
+                    )
+
+            if cache_dirty:
+                try:
+                    geocoder.cache.save()
+                except Exception:
+                    logger.debug("[admin] 일괄 지오코딩 캐시 저장 중 예외를 무시했습니다.", exc_info=True)
+            if succeeded > 0:
+                rebuilt, version = self._rebuild_bundle_if_configured()
+        finally:
+            try:
+                geocoder.client.close()
+            except Exception:
+                pass
+            if lock is not None:
+                lock.release()
+
+        logger.info(
+            "관리자 지오코딩 일괄 재시도 완료 (user=%s, total=%d, succeeded=%d, failed=%d, apiCalls=%d, bundleRebuilt=%s)",
+            session.username,
+            len(store_ids),
+            succeeded,
+            failed,
+            total_api_calls,
+            rebuilt,
+        )
+
+        msg = (
+            f"일괄 재시도 완료: 성공 {succeeded}건 · 실패 {failed}건"
+            + (f" (앱 배포 데이터 {version} 반영)" if rebuilt else "")
+        )
+        if aborted_reason:
+            msg = f"{msg} — {aborted_reason}"
+
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "total": len(store_ids),
+                "succeeded": succeeded,
+                "failed": failed,
+                "apiCalls": total_api_calls,
+                "bundleRebuilt": rebuilt,
+                "datasetVersion": version,
+                "abortedReason": aborted_reason,
+                "items": items,
+                "message": msg,
             },
         )
 

@@ -661,3 +661,123 @@ def test_geocode_failures_exclude_online_url_filter_and_csv(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_runs_status_filter_timeline_diff_fields_and_batch_geocode_retry(tmp_path: Path):
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    _seed_stores(history)
+
+    # 실패 회차 1건 추가
+    t1 = datetime(2026, 12, 7, 9, 0, tzinfo=KST)
+    fail_run_id = history.start_run(mode="refresh", trigger_source="admin", started_at=t1)
+    history.fail_run(
+        fail_run_id,
+        error_type="RuntimeError",
+        error_message="테스트 수집 오류",
+        elapsed_seconds=1.5,
+        finished_at=t1 + timedelta(seconds=2),
+    )
+
+    # st02만 주소 매칭 성공, st04(미존재)는 대상 없음, st01은 매칭 실패 시나리오
+    geo_responses = {
+        "전라남도 목포시 알수없는길": (34.81182, 126.39217),
+    }
+
+    def _geocoder_factory() -> StoreGeocoder:
+        return StoreGeocoder(
+            client=_StubGeoClient(geo_responses),
+            cache=GeocodeCache(tmp_path / "cache" / "geocode_cache.db"),
+            request_delay_seconds=0.0,
+        )
+
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="test-password", cookie_secure=False)
+    )
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v2.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+        public_dir=public_dir,
+        geocoder_factory=_geocoder_factory,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    http, csrf = _login_session(base)
+    headers = {"X-CSRF-Token": csrf}
+
+    try:
+        # 1. 수집 이력 상태 필터 검증
+        success_runs = http.get(f"{base}/api/runs?status=success", timeout=5).json()
+        assert success_runs["total"] == 1
+        assert success_runs["items"][0]["status"] == "success"
+
+        failed_runs = http.get(f"{base}/api/runs?status=failed", timeout=5).json()
+        assert failed_runs["total"] == 1
+        assert failed_runs["items"][0]["status"] == "failed"
+
+        no_change_runs = http.get(f"{base}/api/runs?status=no_change", timeout=5).json()
+        assert no_change_runs["total"] == 0
+
+        # 2. 상세 타임라인 Diff용 확장 필드 포함 검증
+        detail = http.get(f"{base}/api/stores/st01", timeout=5).json()
+        assert len(detail["timeline"]) == 1
+        t_item = detail["timeline"][0]
+        assert "sigungu" in t_item
+        assert "phone" in t_item
+        assert "latitude" in t_item
+        assert "longitude" in t_item
+        assert t_item["sigungu"] == "여수시"
+
+        # 3. 일괄 지오코딩 재시도 유효성 및 부분 성공·실패 분리 리포트 검증
+        empty_resp = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": []},
+            timeout=5,
+        )
+        assert empty_resp.status_code == 400
+
+        too_many_resp = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": [f"s{i}" for i in range(51)]},
+            timeout=5,
+        )
+        assert too_many_resp.status_code == 400
+
+        batch_resp = http.post(
+            f"{base}/api/stores/geocode-retry-batch",
+            headers=headers,
+            json={"storeIds": ["st02", "st_missing", "st02"]},
+            timeout=10,
+        )
+        assert batch_resp.status_code == 200
+        batch = batch_resp.json()
+        assert batch["total"] == 2  # 중복 st02 제거
+        assert batch["succeeded"] == 1
+        assert batch["failed"] == 1
+        assert batch["bundleRebuilt"] is True
+        by_id = {x["storeId"]: x for x in batch["items"]}
+        assert by_id["st02"]["ok"] is True
+        assert by_id["st_missing"]["ok"] is False
+        assert by_id["st_missing"]["reasonCode"] == "store_not_found"
+
+        # 반영된 좌표가 최신 번들에도 포함되었는지 확인
+        bundle_stores = {s.id: s for s in load_existing_stores(public_dir)}
+        assert bundle_stores["st02"].latitude == 34.81182
+        assert bundle_stores["st02"].longitude == 126.39217
+    finally:
+        http.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+

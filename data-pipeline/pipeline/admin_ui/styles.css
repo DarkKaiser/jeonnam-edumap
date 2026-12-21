@@ -1815,3 +1815,335 @@ a {
   width: 15px;
   height: 15px;
 }
+
+/* ==================================================================
+   UI/UX 개선 및 생산성 기능 스타일 (항목 1~10)
+   ================================================================== */
+
+/* 숫자 열 가독성(고정폭 숫자) */
+.kpi-value,
+.run-counts,
+.summary-chip strong,
+.pagination,
+.dist-item-count,
+.drawer-nav-pos,
+.sync-banner-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 테이블 헤더 고정, 로딩 상태, 긴 셀 보호 */
+.table-wrap {
+  position: relative;
+  max-height: 70vh;
+  overflow: auto;
+}
+
+.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.data-table td {
+  overflow-wrap: anywhere;
+}
+
+.table-wrap.is-loading {
+  pointer-events: none;
+}
+
+.table-wrap.is-loading .data-table tbody {
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+
+.table-wrap.is-loading::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--primary), var(--green), transparent);
+  background-size: 200% 100%;
+  animation: tableLoadingBar 1s linear infinite;
+  z-index: 5;
+}
+
+@keyframes tableLoadingBar {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* 필터 초기화 버튼 중립 상태(활성 필터 0개) */
+.btn-reset.is-idle {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border);
+  font-weight: 600;
+}
+
+.btn-reset.is-idle:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* 수집 이력 좌측 상태 필터 */
+.runs-status-filter {
+  display: flex;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.runs-status-filter .seg-btn {
+  flex: 1;
+  text-align: center;
+  padding: 5px 6px;
+}
+
+/* 드로어 미저장 배지 및 상태 안내 배너 */
+.badge-dirty {
+  color: var(--amber);
+  background: var(--amber-bg);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+}
+
+.drawer-alert {
+  border-radius: 8px;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid transparent;
+}
+
+.drawer-alert-warn {
+  background: var(--amber-bg);
+  border-color: rgba(251, 191, 36, 0.4);
+  color: var(--amber);
+}
+
+.drawer-alert-muted {
+  background: var(--gray-bg);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* 인라인 복사 버튼 */
+.copy-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.copy-inline-btn:hover {
+  color: var(--text-strong);
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+
+/* 시도 쿼리 원클릭 주입 */
+.query-list li {
+  margin-bottom: 4px;
+}
+
+.query-fill-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.query-fill-btn:hover {
+  color: var(--primary);
+  background: var(--primary-soft);
+  text-decoration: underline;
+}
+
+/* 타임라인 변경 전/후(Diff) 비교 블록 */
+.diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.diff-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: baseline;
+  line-height: 1.4;
+}
+
+.diff-field {
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.diff-old {
+  color: var(--red);
+  text-decoration: line-through;
+  opacity: 0.9;
+}
+
+.diff-arrow {
+  color: var(--text-muted);
+}
+
+.diff-new {
+  color: var(--green);
+  font-weight: 600;
+}
+
+/* 드로어 푸터 단축키 + 자동 다음 체크박스 */
+.drawer-shortcut-hint {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.drawer-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.drawer-auto-next-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.drawer-auto-next-label input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  margin: 0;
+}
+
+/* 지오코딩 실패 다중 선택 체크박스 및 일괄 처리 바 */
+.col-check {
+  width: 40px;
+  text-align: center !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+}
+
+.col-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  margin: 0;
+  vertical-align: middle;
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  border: 1px solid rgba(185, 117, 245, 0.45);
+}
+
+.bulk-bar-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.bulk-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bulk-result-box {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+}
+
+.bulk-result-box.has-failures {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.bulk-result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bulk-result-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow-y: auto;
+  color: var(--text-muted);
+}
+
+.bulk-result-list li {
+  margin-bottom: 3px;
+}
+
+/* 로그 뷰어 줄바꿈 토글 및 검색어 하이라이트 */
+.log-box.nowrap {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+}
+
+.log-highlight {
+  background: rgba(251, 191, 36, 0.35);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+:root[data-theme="light"] .log-highlight {
+  background: #fef08a;
+  color: #111827;
+}
+
