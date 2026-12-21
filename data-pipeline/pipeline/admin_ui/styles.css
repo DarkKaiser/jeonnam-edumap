@@ -2128,6 +2128,25 @@ a {
   margin-bottom: 3px;
 }
 
+.bulk-result-store-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.bulk-result-store-btn:hover {
+  color: var(--primary);
+  text-decoration-color: var(--primary);
+}
+
 /* 로그 뷰어 줄바꿈 토글 및 검색어 하이라이트 */
 .log-box.nowrap {
   white-space: pre;

@@ -984,10 +984,23 @@
 
     const listEl = document.getElementById("runs-list");
     if (!state.runsItems.length) {
+      reqSeq.runChanges++;
+      state.selectedRunId = null;
       listEl.innerHTML = `<div class="empty-state">${state.runsStatus ? "해당 상태의 수집 이력이 없습니다." : "아직 수집 이력이 없습니다."}</div>`;
+      document.getElementById("selected-run-title").textContent = "수집 일자를 선택하세요";
+      document.getElementById("selected-run-meta").textContent = "";
+      document.getElementById("selected-run-actions").innerHTML = "";
+      const errBox = document.getElementById("selected-run-error");
+      errBox.textContent = "";
+      errBox.classList.add("hidden");
+      document.getElementById("cnt-added").textContent = "0";
+      document.getElementById("cnt-updated").textContent = "0";
+      document.getElementById("cnt-removed").textContent = "0";
       document.getElementById("run-changes-tbody").innerHTML =
         `<tr><td colspan="5" class="empty-cell">표시할 수집 이력이 없습니다.</td></tr>`;
       renderPagination(document.getElementById("runs-pagination"), 0, 1, 25, () => {});
+      renderPagination(document.getElementById("run-changes-pagination"), 0, 1, state.pageSize, () => {});
+      syncUrlHash();
       return;
     }
 
@@ -1383,12 +1396,28 @@
       selectAllChk.checked = rowChks.length > 0 && checkedCount === rowChks.length;
       selectAllChk.indeterminate = checkedCount > 0 && checkedCount < rowChks.length;
     }
+    const retryFailedBtn = document.getElementById("btn-bulk-retry-failed");
+    if (retryFailedBtn) {
+      const failedCount = state.lastFailedBatchIds.length;
+      retryFailedBtn.disabled =
+        failedCount === 0 || !canRetry || syncBusy || state.failuresBulkRunning;
+      if (state.failuresBulkRunning) {
+        retryFailedBtn.textContent = "일괄 재시도 중...";
+      } else if (!canRetry) {
+        retryFailedBtn.textContent = "실패 건 재시도 (공급자 미설정)";
+      } else if (syncBusy) {
+        retryFailedBtn.textContent = "실패 건 재시도 (수집 진행 중)";
+      } else {
+        retryFailedBtn.textContent = `실패 건만 다시 시도 (${fmtNum(failedCount)}건)`;
+      }
+    }
   }
 
   function renderFailuresBulkResult(res) {
     const box = document.getElementById("failures-bulk-result");
     if (!box) return;
     if (!res) {
+      state.lastFailedBatchIds = [];
       box.classList.add("hidden");
       box.innerHTML = "";
       return;
@@ -1400,7 +1429,7 @@
       ? `<ul class="bulk-result-list">${failedItems
           .map(
             (x) =>
-              `<li><strong>${esc(x.name || x.storeId)}</strong> (<code>${esc(x.storeId)}</code>): ${esc(x.reasonDetail || x.reasonLabel || "실패")}</li>`
+              `<li><button type="button" class="bulk-result-store-btn" data-store-id="${esc(x.storeId)}" title="클릭하여 상세 정보 및 수동 좌표 지정 드로어 열기">${esc(x.name || x.storeId)}</button> (<code>${esc(x.storeId)}</code>): ${esc(x.reasonDetail || x.reasonLabel || "실패")}</li>`
           )
           .join("")}</ul>`
       : "";
@@ -1420,6 +1449,14 @@
       </div>
       ${listHtml}
     `;
+    box.querySelectorAll(".bulk-result-store-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = btn.getAttribute("data-store-id");
+        if (sid) {
+          openStoreDrawer(sid, state.lastFailedBatchIds.slice());
+        }
+      });
+    });
     document.getElementById("btn-bulk-result-close")?.addEventListener("click", () => {
       renderFailuresBulkResult(null);
     });
@@ -1428,6 +1465,7 @@
         runFailuresBatchRetry(state.lastFailedBatchIds.slice());
       }
     });
+    updateFailuresBulkBar();
   }
 
   async function runFailuresBatchRetry(storeIds) {
@@ -2075,8 +2113,16 @@
           }
         }
         if (Array.isArray(nextVisibleIds) && nextVisibleIds.length) {
-          state.drawerListIds = nextVisibleIds;
-          state.drawerListIndex = nextVisibleIds.indexOf(resolvedStoreId);
+          if (nextVisibleIds.includes(resolvedStoreId)) {
+            state.drawerListIds = nextVisibleIds;
+            state.drawerListIndex = nextVisibleIds.indexOf(resolvedStoreId);
+          } else {
+            const keptList = nextVisibleIds.slice();
+            const insertIdx = Math.min(Math.max(0, prevIdx), keptList.length);
+            keptList.splice(insertIdx, 0, resolvedStoreId);
+            state.drawerListIds = keptList;
+            state.drawerListIndex = insertIdx;
+          }
         } else {
           state.drawerListIds = [resolvedStoreId];
           state.drawerListIndex = 0;
