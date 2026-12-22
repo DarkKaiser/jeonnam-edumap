@@ -795,6 +795,7 @@
   const MAP_ICON_KAKAO = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C7.86 2 4.5 5.36 4.5 9.5c0 5.33 6.67 11.73 6.95 12a.78.78 0 0 0 1.1 0c.28-.27 6.95-6.67 6.95-12C19.5 5.36 16.14 2 12 2zm0 10.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg>`;
   const MAP_ICON_NAVER = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm2.5 4.2v9.6h3.05v-4.88l3.08 4.88h2.87V7.2h-3.05v4.88L10.37 7.2H7.5z" clip-rule="evenodd"/></svg>`;
   const MAP_ICON_GOOGLE = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.24 10.285V14.4h6.806c-.275 1.765-2.056 5.174-6.806 5.174-4.095 0-7.439-3.389-7.439-7.574s3.345-7.574 7.439-7.574c2.33 0 3.891.989 4.785 1.849l3.254-3.138C18.189 1.186 15.479 0 12.24 0c-6.635 0-12 5.365-12 12s5.365 12 12 12c6.926 0 11.52-4.869 11.52-11.726 0-.788-.085-1.39-.189-1.989H12.24z"/></svg>`;
+  const COPY_HINT_ICON_SVG = `<span class="copy-hint" aria-hidden="true"><svg class="copy-hint-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>`;
 
   function buildMapLinks(item, { extended = false } = {}) {
     const name = item.name || "";
@@ -2376,7 +2377,7 @@
     if (total > 1 && idx >= 0 && idx < total) {
       navEl.classList.remove("hidden");
       document.getElementById("drawer-shortcut-hint")?.classList.remove("hidden");
-      posEl.textContent = `${idx + 1}/${total}`;
+      posEl.textContent = `${idx + 1} / ${total}`;
       prevBtn.disabled = idx <= 0;
       nextBtn.disabled = idx >= total - 1;
     } else {
@@ -2682,10 +2683,15 @@
     body.scrollTop = 0;
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").innerHTML =
-      `ID: <span>${esc(s.id)}</span>` +
-      `<button type="button" class="copy-inline-btn" id="btn-copy-id">복사</button>` +
-      ` · 원본번호: #${esc(s.sourceSeqNo)}` +
-      `<button type="button" class="copy-inline-btn" id="btn-copy-seq">복사</button>`;
+      `<span class="meta-code-group">ID:` +
+      `<button type="button" class="detail-code-copy-btn" id="btn-copy-id" aria-label="매장 ID 복사" title="클릭하여 매장 ID 복사">` +
+      `<strong class="tabular-nums">${esc(s.id)}</strong>${COPY_HINT_ICON_SVG}` +
+      `</button></span>` +
+      `<span class="drawer-id-dot" aria-hidden="true">·</span>` +
+      `<span class="meta-code-group">원본번호:` +
+      `<button type="button" class="detail-code-copy-btn" id="btn-copy-seq" aria-label="원본번호 복사" title="클릭하여 원본번호 복사">` +
+      `<strong class="tabular-nums">#${esc(s.sourceSeqNo)}</strong>${COPY_HINT_ICON_SVG}` +
+      `</button></span>`;
     document.getElementById("drawer-badges").innerHTML = `
       ${isDeleted ? '<span class="badge badge-deleted">삭제</span>' : '<span class="badge badge-active">등록</span>'}
       <span class="badge badge-muted">${esc(s.categoryName)}</span>
@@ -2770,7 +2776,7 @@
           <div class="kv-k">주소</div><div class="kv-v">${esc(s.address || "-")}</div>
           <div class="kv-k">업종</div><div class="kv-v">${esc(s.categoryName)} (${esc(s.category)})</div>
           <div class="kv-k">원본 업종</div><div class="kv-v">${esc(s.rawCategory || "-")}</div>
-          <div class="kv-k">전화번호</div><div class="kv-v">${esc(s.phone || "-")}${s.phone ? `<button type="button" class="copy-inline-btn" id="btn-copy-phone">복사</button>` : ""}</div>
+          <div class="kv-k">전화번호</div><div class="kv-v">${s.phone ? `<button type="button" class="detail-code-copy-btn detail-code-copy-btn-kv" id="btn-copy-phone" aria-label="전화번호 복사" title="클릭하여 전화번호 복사"><span class="tabular-nums">${esc(s.phone)}</span>${COPY_HINT_ICON_SVG}</button>` : "-"}</div>
         </div>
       </div>
 
