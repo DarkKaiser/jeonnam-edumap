@@ -305,7 +305,12 @@
           </div>
           <div class="panel-header-actions">
             <button id="btn-export-stores-csv" class="btn btn-secondary btn-sm" type="button">
-              CSV 다운로드
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>CSV 다운로드</span>
             </button>
           </div>
         </div>
@@ -344,7 +349,13 @@
             <option value="first_seen">정렬: 최초 등록순</option>
             <option value="name">정렬: 상호 가나다순</option>
           </select>
-          <button id="stores-filter-reset" class="btn btn-reset" type="button">초기화</button>
+          <button id="stores-filter-reset" class="btn btn-reset" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <polyline points="3 3 3 8 8 8"></polyline>
+            </svg>
+            <span class="btn-reset-label">초기화</span>
+          </button>
           <div class="toolbar-page-size">
             <select id="stores-page-size" class="select page-size-select" data-page-size-select="stores" aria-label="페이지당 출력 개수">
               <option value="20">20개씩 보기</option>
@@ -389,7 +400,12 @@
               최신 회차 보기
             </button>
             <button id="btn-export-failures-csv" class="btn btn-secondary btn-sm" type="button">
-              CSV 다운로드
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>CSV 다운로드</span>
             </button>
           </div>
         </div>
@@ -417,7 +433,13 @@
             <input id="failures-exclude-online" type="checkbox" />
             <span>온라인 URL 제외</span>
           </label>
-          <button id="failures-filter-reset" class="btn btn-reset" type="button">초기화</button>
+          <button id="failures-filter-reset" class="btn btn-reset" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <polyline points="3 3 3 8 8 8"></polyline>
+            </svg>
+            <span class="btn-reset-label">초기화</span>
+          </button>
           <div class="toolbar-page-size">
             <select id="failures-page-size" class="select page-size-select" data-page-size-select="failures" aria-label="페이지당 출력 개수">
               <option value="20">20개씩 보기</option>
@@ -490,14 +512,24 @@
                 <span class="follow-dot" aria-hidden="true"></span>
                 실시간 추적
               </button>
-              <button id="btn-log-wrap" class="btn btn-ghost btn-sm" type="button" aria-pressed="true" title="긴 로그 행 자동 줄바꿈 토글">
-                줄바꿈
+              <button id="btn-log-wrap" class="btn btn-ghost btn-sm" type="button" aria-pressed="true" title="현재 자동 줄바꿈 켜짐 (클릭하여 끄기)">
+                <span class="toggle-dot" aria-hidden="true"></span>
+                <span id="log-wrap-label">줄바꿈: 켜짐</span>
               </button>
-              <button id="btn-copy-log" class="btn btn-ghost btn-sm" type="button" disabled>
-                복사
+              <button id="btn-copy-log" class="btn btn-ghost btn-sm" type="button" title="현재 화면에 표시된 로그만 클립보드에 복사합니다" disabled>
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span>표시 로그 복사</span>
               </button>
-              <button id="btn-download-log" class="btn btn-secondary btn-sm" type="button" disabled>
-                다운로드
+              <button id="btn-download-log" class="btn btn-secondary btn-sm" type="button" title="선택한 로그 파일 전체를 다운로드합니다" disabled>
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>전체 로그 다운로드</span>
               </button>
             </div>
           </div>

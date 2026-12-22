@@ -173,7 +173,10 @@
       const sortVal = document.getElementById("stores-sort")?.value || "recent";
       if (sortVal && sortVal !== "recent") count++;
       btn.classList.toggle("is-idle", count === 0);
-      btn.textContent = count > 0 ? `초기화 (${count})` : "초기화";
+      const labelEl = btn.querySelector(".btn-reset-label");
+      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
+      if (labelEl) labelEl.textContent = nextText;
+      else btn.textContent = nextText;
     } else if (tabName === "failures") {
       const btn = document.getElementById("failures-filter-reset");
       if (!btn) return;
@@ -184,7 +187,10 @@
       if (state.failuresSearch) count++;
       if (state.failuresExcludeOnline) count++;
       btn.classList.toggle("is-idle", count === 0);
-      btn.textContent = count > 0 ? `초기화 (${count})` : "초기화";
+      const labelEl = btn.querySelector(".btn-reset-label");
+      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
+      if (labelEl) labelEl.textContent = nextText;
+      else btn.textContent = nextText;
     }
   }
 
@@ -259,6 +265,7 @@
     logFollow: false,
     logFollowTimer: null,
     lastLogLines: [],
+    lastLogMeta: null,
     currentDrawerStoreId: null,
     currentDrawerData: null,
     drawerInitialForm: null,
@@ -1071,13 +1078,20 @@
         }
       }
 
-      // KPI 1: 이전 수집 (진행 중일 때는 직전 완료 회차 시각을 유지하고 하단에 진행률 표시)
+      // KPI 1: 이전 수집 (하단 수집 이력·지오코딩 실패와 동일하게 수집 시작 시각 기준으로 통일)
       const latestRun = data.history?.latestRun;
       const latestCompleted = data.history?.latestCompletedRun;
-      const lastSyncAt = inProgress
-        ? (latestCompleted?.finishedAt || latestCompleted?.startedAt || data.sync?.lastSyncAt)
-        : (latestRun?.finishedAt || latestRun?.startedAt || data.sync?.lastSyncAt);
-      document.getElementById("kpi-last-sync").textContent = fmtDateTime(lastSyncAt);
+      const displayRun = inProgress ? latestCompleted : latestRun;
+      const lastSyncAt = displayRun?.startedAt || displayRun?.finishedAt || data.sync?.lastSyncAt;
+      const lastSyncEl = document.getElementById("kpi-last-sync");
+      lastSyncEl.textContent = fmtDateTime(lastSyncAt);
+      if (displayRun?.startedAt && displayRun?.finishedAt) {
+        lastSyncEl.title = `수집 시작: ${fmtDateTime(displayRun.startedAt)} · 완료: ${fmtDateTime(displayRun.finishedAt)}`;
+      } else if (lastSyncAt) {
+        lastSyncEl.title = `수집 시작: ${fmtDateTime(lastSyncAt)}`;
+      } else {
+        lastSyncEl.title = "";
+      }
       const lastSyncSubEl = document.getElementById("kpi-last-sync-sub");
       if (inProgress) {
         lastSyncSubEl.textContent = progressText;
@@ -2122,8 +2136,10 @@
 
     const listEl = document.getElementById("log-files-list");
     if (!state.logFiles.length) {
+      state.lastLogMeta = null;
       listEl.innerHTML = `<div class="empty-state">표시할 로그 파일이 없습니다.</div>`;
       document.getElementById("log-content-box").textContent = "로그 파일이 아직 생성되지 않았습니다.";
+      document.getElementById("selected-log-meta").textContent = "";
       document.getElementById("btn-download-log").disabled = true;
       return;
     }
@@ -2169,6 +2185,27 @@
     await loadLogContent();
   }
 
+  function renderSelectedLogMeta() {
+    const metaEl = document.getElementById("selected-log-meta");
+    const meta = state.lastLogMeta;
+    if (!metaEl || !meta) return;
+    const levelLabel =
+      meta.level === "error"
+        ? " · 레벨 ERROR"
+        : meta.level === "warn"
+        ? " · 레벨 WARN+"
+        : "";
+    const followLabel = state.logFollow ? " · 실시간 추적 중(3초)" : "";
+    const tailWarn =
+      meta.tailScannedOnly && meta.hasFilter
+        ? " · 최근 20MB 범위 내 검색 (이전 구간은 전체 로그 다운로드 후 확인)"
+        : "";
+    metaEl.textContent =
+      meta.totalLines !== null && meta.totalLines !== undefined
+        ? `크기 ${fmtBytes(meta.size)} · 전체 ${fmtNum(meta.totalLines)}줄 · 일치 ${fmtNum(meta.matchedLines)}줄 · 표시 ${fmtNum(meta.returnedLines)}줄${levelLabel}${followLabel} · 수정 ${fmtDateTime(meta.modifiedAt)}`
+        : `크기 ${fmtBytes(meta.size)} · 최근 ${fmtNum(meta.returnedLines)}줄 표시${tailWarn || " (대용량 빠른 조회)"}${levelLabel}${followLabel} · 수정 ${fmtDateTime(meta.modifiedAt)}`;
+  }
+
   function stopLogFollow() {
     state.logFollow = false;
     if (state.logFollowTimer) {
@@ -2180,6 +2217,7 @@
       btn.classList.remove("btn-follow-active");
       btn.setAttribute("aria-pressed", "false");
     }
+    renderSelectedLogMeta();
   }
 
   function scheduleNextLogFollowPoll() {
@@ -2208,6 +2246,7 @@
       btn.classList.add("btn-follow-active");
       btn.setAttribute("aria-pressed", "true");
     }
+    renderSelectedLogMeta();
     scheduleNextLogFollowPoll();
   }
 
@@ -2247,24 +2286,20 @@
     if (mySeq !== reqSeq.logContent) return;
 
     state.lastLogLines = data.lines || [];
-    const levelLabel =
-      state.logLevel === "error"
-        ? " · 레벨 ERROR"
-        : state.logLevel === "warn"
-        ? " · 레벨 WARN+"
-        : "";
-    const followLabel = state.logFollow ? " · 실시간 추적 중(3초)" : "";
     const hasFilter = Boolean(q || (state.logLevel && state.logLevel !== "all"));
-    const tailWarn =
-      data.tailScannedOnly && hasFilter
-        ? " · 최근 20MB 범위 내 검색 (이전 구간은 다운로드 후 확인)"
-        : "";
+    state.lastLogMeta = {
+      size: data.size,
+      totalLines: data.totalLines,
+      matchedLines: data.matchedLines,
+      returnedLines: data.returnedLines,
+      tailScannedOnly: Boolean(data.tailScannedOnly),
+      modifiedAt: data.modifiedAt,
+      level: state.logLevel,
+      hasFilter,
+    };
 
     document.getElementById("selected-log-title").textContent = data.file;
-    document.getElementById("selected-log-meta").textContent =
-      data.totalLines !== null && data.totalLines !== undefined
-        ? `크기 ${fmtBytes(data.size)} · 전체 ${fmtNum(data.totalLines)}줄 · 일치 ${fmtNum(data.matchedLines)}줄 · 표시 ${fmtNum(data.returnedLines)}줄${levelLabel}${followLabel} · 수정 ${fmtDateTime(data.modifiedAt)}`
-        : `크기 ${fmtBytes(data.size)} · 최근 ${fmtNum(data.returnedLines)}줄 표시${tailWarn || " (대용량 빠른 조회)"}${levelLabel}${followLabel} · 수정 ${fmtDateTime(data.modifiedAt)}`;
+    renderSelectedLogMeta();
     document.getElementById("btn-download-log").disabled = false;
     const copyBtn = document.getElementById("btn-copy-log");
     if (copyBtn) copyBtn.disabled = state.lastLogLines.length === 0;
@@ -3623,7 +3658,7 @@
     document.getElementById("btn-copy-log")?.addEventListener("click", async () => {
       if (!state.lastLogLines.length) return;
       const ok = await copyText(state.lastLogLines.join("\n"));
-      showToast(ok ? `로그 ${fmtNum(state.lastLogLines.length)}줄을 클립보드에 복사했습니다.` : "복사에 실패했습니다.", !ok);
+      showToast(ok ? `표시된 로그 ${fmtNum(state.lastLogLines.length)}줄을 클립보드에 복사했습니다.` : "복사에 실패했습니다.", !ok);
     });
     document.getElementById("btn-download-log").addEventListener("click", () => {
       if (!state.selectedLogFile) return;
@@ -3832,11 +3867,17 @@
   function applyLogWrapUi() {
     const box = document.getElementById("log-content-box");
     const btn = document.getElementById("btn-log-wrap");
+    const label = document.getElementById("log-wrap-label");
     if (box) box.classList.toggle("nowrap", !state.logWrap);
     if (btn) {
       btn.setAttribute("aria-pressed", state.logWrap ? "true" : "false");
-      btn.classList.toggle("active", state.logWrap);
-      btn.textContent = state.logWrap ? "줄바꿈 ON" : "줄바꿈 OFF";
+      btn.classList.toggle("btn-toggle-active", state.logWrap);
+      btn.title = state.logWrap
+        ? "현재 자동 줄바꿈 켜짐 (클릭하여 끄기)"
+        : "현재 자동 줄바꿈 꺼짐 (클릭하여 켜기)";
+      const nextText = state.logWrap ? "줄바꿈: 켜짐" : "줄바꿈: 꺼짐";
+      if (label) label.textContent = nextText;
+      else btn.textContent = nextText;
     }
   }
 
