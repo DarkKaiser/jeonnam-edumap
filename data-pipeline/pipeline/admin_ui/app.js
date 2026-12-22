@@ -881,14 +881,6 @@
     return `<span class="badge badge-muted">${esc(changeType)}</span>`;
   }
 
-  function runStatusLabel(status) {
-    if (status === "success") return "갱신완료";
-    if (status === "no_change") return "변동없음";
-    if (status === "running") return "수집중";
-    if (status === "failed") return "오류";
-    return status || "-";
-  }
-
   function renderRunStatusBadge(status) {
     if (status === "success") return `<span class="badge badge-success">갱신완료</span>`;
     if (status === "no_change") return `<span class="badge badge-no_change">변동없음</span>`;
@@ -1565,8 +1557,8 @@
 
     document.getElementById("selected-run-title").textContent =
       `#${run.id} · ${fmtDateTime(run.startedAt)} (${run.mode === "initial" ? "최초 전체 수집" : "정기 전체 재동기화"})`;
-    document.getElementById("selected-run-meta").textContent =
-      `상태: ${runStatusLabel(run.status)} · 전체 ${fmtNum(run.totalCount)}건 · 지오코딩 성공 ${fmtNum(run.geocodedCount)} / 실패 ${fmtNum(run.ungeocodedCount)} (API ${fmtNum(run.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(run.geocodeCacheHits)}건) · 소요 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${run.version || "-"}`;
+    document.getElementById("selected-run-meta").innerHTML =
+      `${renderRunStatusBadge(run.status)}<span>전체 ${fmtNum(run.totalCount)}건 · 지오코딩 성공 ${fmtNum(run.geocodedCount)} / 실패 ${fmtNum(run.ungeocodedCount)} (API ${fmtNum(run.geocodeApiCalls)}회 호출 · 캐시 재사용 ${fmtNum(run.geocodeCacheHits)}건) · 소요 시간 ${fmtElapsed(run.elapsedSeconds)} · 버전 ${esc(run.version || "-")}</span>`;
 
     const actionsEl = document.getElementById("selected-run-actions");
     if (run.geocodeFailedCount > 0 && run.status !== "failed") {

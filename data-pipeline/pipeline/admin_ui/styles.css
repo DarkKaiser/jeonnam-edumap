@@ -1962,13 +1962,35 @@ a {
   background: #fbbf24;
   border-color: #fbbf24;
 }
-/* 툴바 내 입력·콤보박스·체크박스 칩·버튼 높이 통일 */
+/* 툴바 내 세그먼트·입력·콤보박스·체크박스 칩·버튼 높이 통일 (34px) */
+.toolbar .segmented,
 .toolbar .input,
 .toolbar .select,
 .toolbar .filter-check-chip,
 .toolbar .btn:not(.btn-sm) {
   box-sizing: border-box;
-  height: 38px;
+  height: 34px;
+}
+
+.toolbar .segmented {
+  align-items: stretch;
+}
+
+.toolbar .segmented .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1;
+}
+
+.toolbar .input,
+.toolbar .select,
+.toolbar .filter-check-chip,
+.toolbar .btn:not(.btn-sm) {
   padding-top: 0;
   padding-bottom: 0;
 }
