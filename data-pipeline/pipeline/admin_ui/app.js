@@ -164,14 +164,35 @@
     if (tabName === "stores") {
       const btn = document.getElementById("stores-filter-reset");
       if (!btn) return;
+      const searchEl = document.getElementById("stores-search");
+      const statusEl = document.getElementById("stores-filter-status");
+      const sigunguEl = document.getElementById("stores-filter-sigungu");
+      const categoryEl = document.getElementById("stores-filter-category");
+      const geocodeEl = document.getElementById("stores-filter-geocode");
+      const sortEl = document.getElementById("stores-sort");
+
+      const hasSearch = Boolean(searchEl?.value.trim());
+      const hasStatus = Boolean(statusEl?.value);
+      const hasSigungu = Boolean(sigunguEl?.value);
+      const hasCategory = Boolean(categoryEl?.value);
+      const hasGeocode = Boolean(geocodeEl?.value);
+      const sortVal = sortEl?.value || "recent";
+      const hasSort = Boolean(sortVal && sortVal !== "recent");
+
+      searchEl?.classList.toggle("is-filter-active", hasSearch);
+      statusEl?.classList.toggle("is-filter-active", hasStatus);
+      sigunguEl?.classList.toggle("is-filter-active", hasSigungu);
+      categoryEl?.classList.toggle("is-filter-active", hasCategory);
+      geocodeEl?.classList.toggle("is-filter-active", hasGeocode);
+      sortEl?.classList.toggle("is-filter-active", hasSort);
+
       const activeFilters = [];
-      if (document.getElementById("stores-search")?.value.trim()) activeFilters.push("검색어");
-      if (document.getElementById("stores-filter-status")?.value) activeFilters.push("상태");
-      if (document.getElementById("stores-filter-sigungu")?.value) activeFilters.push("시·군");
-      if (document.getElementById("stores-filter-category")?.value) activeFilters.push("업종");
-      if (document.getElementById("stores-filter-geocode")?.value) activeFilters.push("지오코딩");
-      const sortVal = document.getElementById("stores-sort")?.value || "recent";
-      if (sortVal && sortVal !== "recent") activeFilters.push("정렬");
+      if (hasSearch) activeFilters.push("검색어");
+      if (hasStatus) activeFilters.push("상태");
+      if (hasSigungu) activeFilters.push("시·군");
+      if (hasCategory) activeFilters.push("업종");
+      if (hasGeocode) activeFilters.push("지오코딩");
+      if (hasSort) activeFilters.push("정렬");
       const count = activeFilters.length;
       btn.classList.toggle("is-idle", count === 0);
       btn.title =
@@ -185,12 +206,30 @@
     } else if (tabName === "failures") {
       const btn = document.getElementById("failures-filter-reset");
       if (!btn) return;
+      const runEl = document.getElementById("failures-filter-run");
+      const reasonEl = document.getElementById("failures-filter-reason");
+      const sigunguEl = document.getElementById("failures-filter-sigungu");
+      const searchEl = document.getElementById("failures-search");
+      const excludeOnlineChipEl = document.getElementById("failures-exclude-online")?.closest(".filter-check-chip");
+
+      const hasRun = Boolean(state.failuresRunId);
+      const hasReason = Boolean(state.failuresReason);
+      const hasSigungu = Boolean(state.failuresSigungu);
+      const hasSearch = Boolean(state.failuresSearch);
+      const hasExcludeOnline = Boolean(state.failuresExcludeOnline);
+
+      runEl?.classList.toggle("is-filter-active", hasRun);
+      reasonEl?.classList.toggle("is-filter-active", hasReason);
+      sigunguEl?.classList.toggle("is-filter-active", hasSigungu);
+      searchEl?.classList.toggle("is-filter-active", hasSearch);
+      excludeOnlineChipEl?.classList.toggle("is-filter-active", hasExcludeOnline);
+
       const activeFilters = [];
-      if (state.failuresRunId) activeFilters.push("수집 회차");
-      if (state.failuresReason) activeFilters.push("실패 사유");
-      if (state.failuresSigungu) activeFilters.push("시·군");
-      if (state.failuresSearch) activeFilters.push("검색어");
-      if (state.failuresExcludeOnline) activeFilters.push("온라인 URL 제외");
+      if (hasRun) activeFilters.push("수집 회차");
+      if (hasReason) activeFilters.push("실패 사유");
+      if (hasSigungu) activeFilters.push("시·군");
+      if (hasSearch) activeFilters.push("검색어");
+      if (hasExcludeOnline) activeFilters.push("온라인 URL 제외");
       const count = activeFilters.length;
       btn.classList.toggle("is-idle", count === 0);
       btn.title =
@@ -1160,7 +1199,7 @@
         if (latestCompletedForMeta) {
           const apiCalls = fmtNum(latestCompletedForMeta.geocodeApiCalls);
           const cacheHits = fmtNum(latestCompletedForMeta.geocodeCacheHits);
-          geoSubMetaEl.textContent = `직전 변환: API ${apiCalls}회 · 캐시 재사용 ${cacheHits}건`;
+          geoSubMetaEl.textContent = `직전 변환: API ${apiCalls}회 호출 · 캐시 재사용 ${cacheHits}건`;
           geoSubMetaEl.title = `직전 완료 회차 지오코딩 결과 — 외부 API ${apiCalls}회 호출, 기존 저장된 좌표 캐시 ${cacheHits}건 재사용`;
         } else {
           geoSubMetaEl.textContent = "최근 변환 이력 없음";
