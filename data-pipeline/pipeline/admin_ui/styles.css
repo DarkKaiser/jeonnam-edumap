@@ -2048,6 +2048,14 @@ a {
   flex-shrink: 0;
 }
 
+.drawer-toolbar-divider {
+  width: 1px;
+  height: 15px;
+  background: var(--v-divider);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 /* 필터 초기화 버튼: 눈에 띄는 앰버 계열 (primary 틸 / danger 빨강과 구분) */
 .btn-reset {
   min-width: 110px;

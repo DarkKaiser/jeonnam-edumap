@@ -835,6 +835,8 @@
   const MAP_ICON_NAVER = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm2.5 4.2v9.6h3.05v-4.88l3.08 4.88h2.87V7.2h-3.05v4.88L10.37 7.2H7.5z" clip-rule="evenodd"/></svg>`;
   const MAP_ICON_GOOGLE = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.24 10.285V14.4h6.806c-.275 1.765-2.056 5.174-6.806 5.174-4.095 0-7.439-3.389-7.439-7.574s3.345-7.574 7.439-7.574c2.33 0 3.891.989 4.785 1.849l3.254-3.138C18.189 1.186 15.479 0 12.24 0c-6.635 0-12 5.365-12 12s5.365 12 12 12c6.926 0 11.52-4.869 11.52-11.726 0-.788-.085-1.39-.189-1.989H12.24z"/></svg>`;
   const COPY_HINT_ICON_SVG = `<span class="copy-hint" aria-hidden="true"><svg class="copy-hint-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>`;
+  const BTN_ICON_COPY = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+  const BTN_ICON_PIN = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`;
 
   function buildMapLinks(item, { extended = false } = {}) {
     const name = item.name || "";
@@ -2481,7 +2483,8 @@
     }
     if (saveBtn && !saveBtn.dataset.submitting) {
       saveBtn.disabled = blockWrite;
-      saveBtn.textContent = isDeleted
+      const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
+      saveLabel.textContent = isDeleted
         ? "수동 좌표로 고정 (앱 배포 제외)"
         : "수동 좌표로 고정 (앱에 즉시 반영)";
     }
@@ -2835,8 +2838,9 @@
         <h4>외부 지도 & 빠른 복사</h4>
         <div class="toolbar wrap" style="margin-bottom:0;">
           ${buildMapLinks(s, { extended: true })}
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-addr">주소 복사</button>
-          ${s.latitude !== null && s.longitude !== null ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-copy-coords">좌표 복사</button>` : ""}
+          <span class="drawer-toolbar-divider" aria-hidden="true"></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-addr">${BTN_ICON_COPY}<span>주소 복사</span></button>
+          ${s.latitude !== null && s.longitude !== null ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-copy-coords">${BTN_ICON_COPY}<span>좌표 복사</span></button>` : ""}
         </div>
       </div>
 
@@ -2882,7 +2886,7 @@
             <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
           </div>
           <div class="drawer-form-actions">
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${saveBtnLabel}</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${BTN_ICON_PIN}<span id="save-manual-coords-label">${saveBtnLabel}</span></button>
             ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords" ${syncBusy ? "disabled" : ""}>수동 좌표 해제</button>` : ""}
           </div>
         </form>
@@ -2994,7 +2998,8 @@
       state.drawerMutating = true;
       saveBtn.disabled = true;
       saveBtn.dataset.submitting = "1";
-      saveBtn.textContent = "저장 및 앱 반영 중...";
+      const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
+      saveLabel.textContent = "저장 및 앱 반영 중...";
       syncDrawerMutationAvailability();
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/manual-coords`, {
