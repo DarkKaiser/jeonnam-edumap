@@ -17,7 +17,7 @@
         <div class="topbar-title">전남학생교육수당 사용처 데이터 서버</div>
         <div class="topbar-meta" id="build-meta-text">연결 상태 확인 중...</div>
       </div>
-      <button id="server-status-pill" class="status-pill status-idle" type="button" title="상태 상세 보기">
+      <button id="server-status-pill" class="status-pill status-idle" type="button" title="클릭하여 수집 이력 보기">
         <span class="pulse-dot"></span>
         <span id="server-status-label">확인 중</span>
       </button>
@@ -25,10 +25,17 @@
 
     <div class="topbar-actions">
       <button id="btn-trigger-sync" class="btn btn-primary" type="button">
-        지금 즉시 수집 실행
+        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
+        <span id="trigger-sync-label">지금 즉시 수집 실행</span>
       </button>
       <button id="btn-test-notify" class="btn btn-secondary" type="button" title="텔레그램(notify-server) 테스트 알림 발송">
-        알림 테스트
+        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+        <span id="test-notify-label">알림 테스트</span>
       </button>
       <div id="refresh-split-group" class="refresh-split-group" data-countdown="">
         <button id="btn-refresh-all" class="btn btn-ghost refresh-split-main" type="button" title="새로고침 (r)">
@@ -82,10 +89,6 @@
             <div class="settings-server-row">
               <span class="settings-menu-label">빌드 버전</span>
               <span id="settings-server-version" class="settings-server-val tabular-nums">-</span>
-            </div>
-            <div class="settings-server-row">
-              <span class="settings-menu-label">커밋</span>
-              <span id="settings-server-commit" class="settings-server-val cell-mono">-</span>
             </div>
           </div>
           <div class="action-menu-divider mobile-only-menu-item" role="separator"></div>
@@ -177,7 +180,7 @@
           <div class="kpi-sub" id="kpi-geo-sub">전체 0 · 성공 0 · 실패 0</div>
           <button type="button" class="kpi-manual-chip hidden" id="kpi-manual-badge" title="클릭하여 수동 지정 사용처만 모아보기">수동 0건</button>
         </div>
-        <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 수집 이력 없음</div>
+        <div class="kpi-sub kpi-sub-meta" id="kpi-geo-sub-meta">최근 변환 이력 없음</div>
       </article>
     </section>
 

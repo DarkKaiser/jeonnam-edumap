@@ -934,10 +934,11 @@
       const bm = data.buildMeta || {};
       const metaEl = document.getElementById("build-meta-text");
       if (metaEl) {
-        metaEl.textContent = `마지막 확인: ${fmtDateTime(data.serverTime)}`;
+        metaEl.textContent = `화면 갱신: ${fmtDateTime(data.serverTime)}`;
+        metaEl.title = "대시보드가 서버에서 최신 상태를 불러온 시각";
       }
 
-      // 설정 메뉴: 서버 상태 / 빌드 버전 / 커밋 업데이트
+      // 설정 메뉴: 서버 상태 / 빌드 버전 업데이트 (notify-server 대시보드 형식과 동일)
       const settingsStatusEl = document.getElementById("settings-server-status");
       if (settingsStatusEl) {
         const uptimeStr = typeof data.uptimeSeconds === "number" ? ` · 가동 ${formatUptime(data.uptimeSeconds)}` : "";
@@ -963,10 +964,8 @@
         const rawBuild = bm.buildNumber && bm.buildNumber !== "unknown" ? String(bm.buildNumber) : "";
         const buildSuffix = rawBuild ? (/^\d+$/.test(rawBuild) ? ` (#${rawBuild})` : ` (${rawBuild})`) : "";
         settingsVersionEl.textContent = `${verStr}${buildSuffix}`;
-      }
-      const settingsCommitEl = document.getElementById("settings-server-commit");
-      if (settingsCommitEl) {
-        settingsCommitEl.textContent = bm.gitCommit && bm.gitCommit !== "unknown" ? bm.gitCommit : "-";
+        settingsVersionEl.title =
+          bm.gitCommit && bm.gitCommit !== "unknown" ? `Git 커밋: ${bm.gitCommit}` : "";
       }
 
       // 서버 상태 배지
@@ -976,15 +975,19 @@
       if (data.serverStatus === "running") {
         pill.classList.add("status-running");
         statusLabel.textContent = "수집 중";
+        pill.title = "클릭하여 수집 이력 보기 (수집 진행 중)";
       } else if (data.serverStatus === "error") {
         pill.classList.add("status-error");
         statusLabel.textContent = "오류";
+        pill.title = "클릭하여 에러 로그 확인";
       } else if (data.serverStatus === "ok") {
         pill.classList.add("status-ok");
         statusLabel.textContent = "정상";
+        pill.title = "클릭하여 수집 이력 보기";
       } else {
         pill.classList.add("status-idle");
         statusLabel.textContent = "대기";
+        pill.title = "클릭하여 수집 이력 보기";
       }
 
       // 즉시 수집 버튼 상태 및 실시간 진행률 포매팅
@@ -1009,11 +1012,14 @@
           : phaseText;
 
       triggerBtn.disabled = !data.canTriggerSync || inProgress || adminTaskBusy;
-      triggerBtn.textContent = inProgress
+      const triggerLabel = document.getElementById("trigger-sync-label");
+      const triggerText = inProgress
         ? (pct !== null ? `수집 진행 중 (${Math.round(pct)}%)...` : "수집 진행 중...")
         : adminTaskBusy
         ? "작업 처리 중..."
         : "지금 즉시 수집 실행";
+      if (triggerLabel) triggerLabel.textContent = triggerText;
+      else triggerBtn.textContent = triggerText;
 
       // 알림 테스트 버튼 상태
       const notifyBtn = document.getElementById("btn-test-notify");
@@ -1124,9 +1130,18 @@
         (onlineUrlCount > 0 ? ` (온라인 URL ${fmtNum(onlineUrlCount)}건 포함)` : "") +
         (manualCount > 0 ? ` · 수동 지정 ${fmtNum(manualCount)}건` : "");
       const latestCompletedForMeta = hist.latestCompletedRun;
-      document.getElementById("kpi-geo-sub-meta").textContent = latestCompletedForMeta
-        ? `최근 수집: API ${fmtNum(latestCompletedForMeta.geocodeApiCalls)}회 호출 · 재사용 ${fmtNum(latestCompletedForMeta.geocodeCacheHits)}건`
-        : "최근 수집 이력 없음";
+      const geoSubMetaEl = document.getElementById("kpi-geo-sub-meta");
+      if (geoSubMetaEl) {
+        if (latestCompletedForMeta) {
+          const apiCalls = fmtNum(latestCompletedForMeta.geocodeApiCalls);
+          const cacheHits = fmtNum(latestCompletedForMeta.geocodeCacheHits);
+          geoSubMetaEl.textContent = `직전 변환: API ${apiCalls}회 · 캐시 재사용 ${cacheHits}건`;
+          geoSubMetaEl.title = `직전 완료 회차 지오코딩 결과 — 외부 API ${apiCalls}회 호출, 기존 저장된 좌표 캐시 ${cacheHits}건 재사용`;
+        } else {
+          geoSubMetaEl.textContent = "최근 변환 이력 없음";
+          geoSubMetaEl.title = "";
+        }
+      }
 
       const manualBadge = document.getElementById("kpi-manual-badge");
       if (manualBadge) {
@@ -3358,11 +3373,13 @@
     // 알림 테스트 발송
     document.getElementById("btn-test-notify")?.addEventListener("click", async () => {
       const btn = document.getElementById("btn-test-notify");
+      const labelEl = document.getElementById("test-notify-label");
       if (btn.disabled) return;
       if (!window.confirm("텔레그램(notify-server)으로 테스트 알림을 발송하시겠습니까?")) return;
       btn.disabled = true;
-      const origText = btn.textContent;
-      btn.textContent = "발송 중...";
+      const origText = labelEl ? labelEl.textContent : btn.textContent;
+      if (labelEl) labelEl.textContent = "발송 중...";
+      else btn.textContent = "발송 중...";
       try {
         const res = await apiJson("/api/notify/test", { method: "POST" });
         showToast(res.message || "테스트 알림을 발송했습니다.");
@@ -3370,7 +3387,8 @@
         if (err && err.message === "unauthorized") return;
         showToast(err?.message || "테스트 알림 발송에 실패했습니다.", true);
       } finally {
-        btn.textContent = origText;
+        if (labelEl) labelEl.textContent = origText;
+        else btn.textContent = origText;
         btn.disabled = !state.overview?.canTestNotify;
       }
     });

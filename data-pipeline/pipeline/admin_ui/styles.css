@@ -1,18 +1,18 @@
 :root {
   color-scheme: dark;
-  --bg: #0b1120;
-  --bg-elevated: #162033;
-  --surface: #111827;
-  --surface-hover: #1a273d;
-  --surface-active: #12313a;
-  --border: #233046;
-  --border-strong: #334563;
-  --row-border: rgba(35, 48, 70, 0.85);
-  --topbar-bg: rgba(17, 24, 39, 0.94);
+  --bg: #070a0f;
+  --bg-elevated: #141b29;
+  --surface: #0e131d;
+  --surface-hover: #1a2335;
+  --surface-active: #0f2930;
+  --border: #1e293b;
+  --border-strong: #2d3c53;
+  --row-border: rgba(30, 41, 59, 0.85);
+  --topbar-bg: rgba(14, 19, 29, 0.94);
   --login-bg:
-    radial-gradient(circle at top right, rgba(20, 184, 166, 0.18), transparent 45%),
-    radial-gradient(circle at bottom left, rgba(14, 165, 233, 0.12), transparent 45%),
-    #0b1120;
+    radial-gradient(circle at top right, rgba(20, 184, 166, 0.14), transparent 45%),
+    radial-gradient(circle at bottom left, rgba(14, 165, 233, 0.1), transparent 45%),
+    #070a0f;
   --text: #cbd5e1;
   --text-strong: #f8fafc;
   --text-muted: #94a3b8;
@@ -38,7 +38,7 @@
   --toast-border: rgba(45, 212, 191, 0.5);
   --toast-error-bg: #2c171b;
   --toast-error-border: rgba(248, 113, 113, 0.55);
-  --log-bg: #080d18;
+  --log-bg: #05080d;
   --log-error: #f87171;
   --log-warn: #fbbf24;
   --log-info: #cbd5e1;
@@ -320,6 +320,12 @@ a {
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.btn-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 .btn-primary {
