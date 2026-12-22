@@ -2460,6 +2460,13 @@ a {
   white-space: nowrap;
 }
 
+.bulk-bar-selection {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .bulk-bar-select-all {
   display: inline-flex;
   align-items: center;
@@ -2498,6 +2505,19 @@ a {
   color: #ffffff;
 }
 
+/* 제한 초과(51건 이상) 좌측 선택 영역 경고 톤 */
+.bulk-action-bar.is-over-limit .bulk-bar-select-all input[type="checkbox"] {
+  accent-color: #f59e0b;
+}
+
+.bulk-action-bar.is-over-limit .bulk-bar-count {
+  color: #fde68a;
+}
+
+.bulk-action-bar.is-over-limit .bulk-bar-count strong {
+  color: #fbbf24;
+}
+
 .bulk-bar-divider {
   width: 1px;
   height: 13px;
@@ -2526,6 +2546,7 @@ a {
   padding: 6px 11px;
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
@@ -2546,7 +2567,20 @@ a {
   border-color: rgba(255, 255, 255, 0.28);
 }
 
+.bulk-act-amber {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.52);
+  color: #fcd34d;
+}
+
+.bulk-act-amber:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.3);
+  border-color: rgba(251, 191, 36, 0.78);
+  color: #fef3c7;
+}
+
 .bulk-act-teal {
+  min-width: 196px;
   background: rgba(8, 145, 178, 0.28);
   border-color: rgba(34, 211, 238, 0.45);
   color: #a5f3fc;
@@ -2556,6 +2590,13 @@ a {
   background: rgba(8, 145, 178, 0.45);
   border-color: rgba(34, 211, 238, 0.72);
   color: #cffafe;
+}
+
+.bulk-act-teal:disabled {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #94a3b8;
+  opacity: 0.65;
 }
 
 .bulk-bar-close-btn {
@@ -2601,12 +2642,20 @@ body.has-bulk-bar .container {
     justify-content: center;
     gap: 6px 8px;
   }
+  .bulk-bar-selection {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
   .bulk-bar-divider {
     display: none;
   }
   .bulk-act-btn {
     padding: 5px 9px;
     font-size: 11.5px;
+  }
+  .bulk-act-teal {
+    min-width: auto;
   }
   body.has-bulk-bar .scroll-top-btn {
     bottom: 92px;

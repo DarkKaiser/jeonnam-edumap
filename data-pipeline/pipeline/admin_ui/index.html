@@ -677,29 +677,31 @@
   <!-- 지오코딩 실패 하단 중앙 플로팅 일괄 작업 바 -->
   <div id="failures-bulk-bar" class="bulk-action-bar" role="region" aria-label="지오코딩 실패 일괄 작업" aria-hidden="true" aria-live="polite">
     <div class="bulk-bar-row">
-      <label class="bulk-bar-select-all" title="현재 페이지 전체 선택/해제">
-        <input id="failures-bulk-select-all" type="checkbox" aria-label="현재 페이지 전체 선택" />
-        <span class="bulk-bar-count" id="failures-bulk-count"><strong>0</strong>건 선택됨</span>
-      </label>
+      <div class="bulk-bar-selection">
+        <label class="bulk-bar-select-all" title="현재 페이지 전체 선택/해제">
+          <input id="failures-bulk-select-all" type="checkbox" aria-label="현재 페이지 전체 선택" />
+          <span class="bulk-bar-count" id="failures-bulk-count"><strong>0</strong>건 선택됨</span>
+        </label>
+        <button id="btn-failures-bulk-trim" class="bulk-act-btn bulk-act-amber hidden" type="button">
+          상위 50건만 선택
+        </button>
+      </div>
 
       <span class="bulk-bar-divider" aria-hidden="true"></span>
 
       <div class="bulk-bar-actions">
-        <button id="btn-failures-bulk-trim" class="bulk-act-btn bulk-act-neutral hidden" type="button">
-          상위 50건만 선택
-        </button>
         <button id="btn-failures-bulk-retry" class="bulk-act-btn bulk-act-teal" type="button">
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
             <polyline points="21 3 21 9 15 9"></polyline>
           </svg>
-          <span id="failures-bulk-retry-label">선택 항목 지오코딩 일괄 재시도</span>
+          <span id="failures-bulk-retry-label">지오코딩 일괄 재시도 (0건)</span>
         </button>
       </div>
 
       <span class="bulk-bar-divider bulk-bar-divider-close" aria-hidden="true"></span>
 
-      <button id="btn-failures-bulk-clear" class="bulk-bar-close-btn" type="button" aria-label="전체 선택 해제 및 닫기" title="전체 선택 해제 (Esc)">✕</button>
+      <button id="btn-failures-bulk-clear" class="bulk-bar-close-btn" type="button" aria-label="선택 해제" title="선택 해제">✕</button>
     </div>
   </div>
 

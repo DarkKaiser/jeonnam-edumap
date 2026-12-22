@@ -1834,6 +1834,7 @@
 
     if (bar && countEl) {
       bar.classList.toggle("is-visible", isVisible);
+      bar.classList.toggle("is-over-limit", !bulkRunning && overLimit);
       bar.setAttribute("aria-hidden", isVisible ? "false" : "true");
       document.body.classList.toggle("has-bulk-bar", isVisible);
       countEl.innerHTML = bulkRunning
@@ -1860,9 +1861,9 @@
       } else if (syncBusy) {
         retryLabel.textContent = "일괄 재시도 (수집 진행 중)";
       } else if (overLimit) {
-        retryLabel.textContent = `최대 ${MAX_FAILURES_BATCH}건까지 가능 (현재 ${fmtNum(selectedCount)}건 선택)`;
+        retryLabel.textContent = `지오코딩 일괄 재시도 (최대 ${MAX_FAILURES_BATCH}건)`;
       } else {
-        retryLabel.textContent = `선택 ${fmtNum(selectedCount)}건 지오코딩 일괄 재시도`;
+        retryLabel.textContent = `지오코딩 일괄 재시도 (${fmtNum(selectedCount)}건)`;
       }
     }
     rowChks.forEach((chk) => {
