@@ -833,3 +833,75 @@ def test_admin_bundle_op_lock_not_reported_as_sync_in_progress(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_admin_log_viewer_endpoints_use_debug_access_log(tmp_path: Path, caplog):
+    """로그 뷰어 폴링(/api/logs, /api/logs/content)의 정상(200) 요청은 INFO 로그에 누적되지 않고 DEBUG로 기록된다."""
+    import logging
+    from pipeline.admin_auth import SESSION_COOKIE_NAME
+
+    history = HistoryStore(tmp_path / "history" / "edumap_history.db")
+    public_dir = tmp_path / "public"
+    public_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "jeonnam-edumap-server.log").write_text(
+        "2026-12-22 15:00:00 [INFO] pipeline.server: ready\n",
+        encoding="utf-8",
+    )
+    auth = AdminAuthenticator(
+        AdminAuthConfig(username="admin", password="secret-password", cookie_secure=False)
+    )
+    session = auth.sessions.create_session("admin")
+
+    server = AdminHTTPServer(
+        server_address=("127.0.0.1", 0),
+        history_store=history,
+        sync_state=SyncState(public_dir, history_store=history),
+        build_meta={"appName": "jeonnam-edumap-server", "version": "v1.0.0"},
+        authenticator=auth,
+        log_dir=log_dir,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        http = requests.Session()
+        http.trust_env = False
+        http.cookies.set(SESSION_COOKIE_NAME, session.token)
+
+        with caplog.at_level(logging.DEBUG, logger="pipeline.admin_server"):
+            r1 = http.get(f"{base_url}/api/logs", timeout=5)
+            r2 = http.get(
+                f"{base_url}/api/logs/content?file=jeonnam-edumap-server.log&lines=200",
+                timeout=5,
+            )
+            assert r1.status_code == 200
+            assert r2.status_code == 200
+
+            # 비인증 401 응답은 INFO 로그에 남아 감사 추적이 가능해야 한다.
+            anon = requests.Session()
+            anon.trust_env = False
+            r3 = anon.get(f"{base_url}/api/logs", timeout=5)
+            assert r3.status_code == 401
+
+        info_msgs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "pipeline.admin_server" and rec.levelno >= logging.INFO
+        ]
+        debug_msgs = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "pipeline.admin_server" and rec.levelno == logging.DEBUG
+        ]
+        assert any('"/api/logs' in m or "GET /api/logs " in m for m in debug_msgs)
+        assert any("/api/logs/content" in m for m in debug_msgs)
+        assert not any("GET /api/logs HTTP/1.1\" 200" in m for m in info_msgs)
+        assert not any("/api/logs/content" in m and " 200 " in m for m in info_msgs)
+        assert any("GET /api/logs HTTP/1.1\" 401" in m for m in info_msgs)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

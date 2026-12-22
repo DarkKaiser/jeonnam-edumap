@@ -337,6 +337,44 @@ a {
   background: var(--primary-solid-hover);
 }
 
+/* 최신 회차 보기 버튼: 인디고 강조색 (primary 틸과 구분) */
+.btn-latest {
+  background: #4f46e5;
+  color: #fff;
+  border-color: #6366f1;
+}
+
+.btn-latest:hover:not(:disabled) {
+  background: #4338ca;
+  border-color: #818cf8;
+}
+
+/* 일괄 재시도 버튼: 선명한 블루 강조색 (틸 배경 bulk-bar 위에서 명확히 구분) */
+.btn-bulk-retry {
+  background: #2563eb;
+  color: #fff;
+  border-color: #3b82f6;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+}
+
+.btn-bulk-retry:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #60a5fa;
+}
+
+/* 선택 해제 버튼: 불투명 표면 + 선명한 테두리로 버튼 가시성 확보 */
+.btn-bulk-clear {
+  background: var(--surface);
+  color: var(--text-strong);
+  border-color: var(--border-strong);
+}
+
+.btn-bulk-clear:hover:not(:disabled) {
+  background: var(--red-bg);
+  color: var(--red);
+  border-color: var(--red);
+}
+
 .btn-secondary {
   background: var(--surface-hover);
   color: var(--text);
@@ -717,6 +755,69 @@ a {
   margin-top: 3px;
   font-size: 12.5px;
   color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 지오코딩 실패 회차 구분 배지 (최신 회차 / 과거 회차) */
+.run-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  border: 1px solid transparent;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.run-scope-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.badge-run-latest {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.badge-run-past {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.6);
+}
+
+:root[data-theme="light"] .badge-run-latest {
+  background: #d1fae5;
+  color: #047857;
+  border-color: #34d399;
+}
+
+:root[data-theme="light"] .badge-run-past {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #f59e0b;
+}
+
+.run-scope-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.run-past-note {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 .muted-count {
@@ -1522,6 +1623,19 @@ a {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.pagination-controls .btn-sm {
+  gap: 4px;
+}
+
+.pagination.compact .pagination-controls {
+  gap: 4px;
+}
+
+.pagination.compact .pagination-controls .btn-sm {
+  padding: 4px 7px;
+  gap: 3px;
 }
 
 /* 로그 뷰어 */

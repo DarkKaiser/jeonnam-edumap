@@ -164,31 +164,41 @@
     if (tabName === "stores") {
       const btn = document.getElementById("stores-filter-reset");
       if (!btn) return;
-      let count = 0;
-      if (document.getElementById("stores-search")?.value.trim()) count++;
-      if (document.getElementById("stores-filter-status")?.value) count++;
-      if (document.getElementById("stores-filter-sigungu")?.value) count++;
-      if (document.getElementById("stores-filter-category")?.value) count++;
-      if (document.getElementById("stores-filter-geocode")?.value) count++;
+      const activeFilters = [];
+      if (document.getElementById("stores-search")?.value.trim()) activeFilters.push("검색어");
+      if (document.getElementById("stores-filter-status")?.value) activeFilters.push("상태");
+      if (document.getElementById("stores-filter-sigungu")?.value) activeFilters.push("시·군");
+      if (document.getElementById("stores-filter-category")?.value) activeFilters.push("업종");
+      if (document.getElementById("stores-filter-geocode")?.value) activeFilters.push("지오코딩");
       const sortVal = document.getElementById("stores-sort")?.value || "recent";
-      if (sortVal && sortVal !== "recent") count++;
+      if (sortVal && sortVal !== "recent") activeFilters.push("정렬");
+      const count = activeFilters.length;
       btn.classList.toggle("is-idle", count === 0);
+      btn.title =
+        count > 0
+          ? `적용된 필터 ${count}개 (${activeFilters.join(", ")}) — 클릭하여 모두 초기화`
+          : "적용된 필터 없음";
       const labelEl = btn.querySelector(".btn-reset-label");
-      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
+      const nextText = count > 0 ? `필터 ${count}개 초기화` : "필터 초기화";
       if (labelEl) labelEl.textContent = nextText;
       else btn.textContent = nextText;
     } else if (tabName === "failures") {
       const btn = document.getElementById("failures-filter-reset");
       if (!btn) return;
-      let count = 0;
-      if (state.failuresRunId) count++;
-      if (state.failuresReason) count++;
-      if (state.failuresSigungu) count++;
-      if (state.failuresSearch) count++;
-      if (state.failuresExcludeOnline) count++;
+      const activeFilters = [];
+      if (state.failuresRunId) activeFilters.push("수집 회차");
+      if (state.failuresReason) activeFilters.push("실패 사유");
+      if (state.failuresSigungu) activeFilters.push("시·군");
+      if (state.failuresSearch) activeFilters.push("검색어");
+      if (state.failuresExcludeOnline) activeFilters.push("온라인 URL 제외");
+      const count = activeFilters.length;
       btn.classList.toggle("is-idle", count === 0);
+      btn.title =
+        count > 0
+          ? `적용된 필터 ${count}개 (${activeFilters.join(", ")}) — 클릭하여 모두 초기화`
+          : "적용된 필터 없음";
       const labelEl = btn.querySelector(".btn-reset-label");
-      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
+      const nextText = count > 0 ? `필터 ${count}개 초기화` : "필터 초기화";
       if (labelEl) labelEl.textContent = nextText;
       else btn.textContent = nextText;
     }
@@ -885,13 +895,17 @@
 
   function renderPagination(containerEl, total, page, pageSize, onPage) {
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const iconFirst = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="11 17 6 12 11 7"></polyline><polyline points="18 17 13 12 18 7"></polyline></svg>`;
+    const iconPrev = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>`;
+    const iconNext = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>`;
+    const iconLast = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="13 17 18 12 13 7"></polyline><polyline points="6 17 11 12 6 7"></polyline></svg>`;
     containerEl.innerHTML = `
       <span>총 ${fmtNum(total)}건 (${page} / ${totalPages} 페이지)</span>
       <div class="pagination-controls">
-        <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="1">처음</button>
-        <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="${page - 1}">이전</button>
-        <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${page + 1}">다음</button>
-        <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${totalPages}">마지막</button>
+        <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="1">${iconFirst}<span>처음</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" ${page <= 1 ? "disabled" : ""} data-page="${page - 1}">${iconPrev}<span>이전</span></button>
+        <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${page + 1}"><span>다음</span>${iconNext}</button>
+        <button type="button" class="btn btn-ghost btn-sm" ${page >= totalPages ? "disabled" : ""} data-page="${totalPages}"><span>마지막</span>${iconLast}</button>
       </div>
     `;
     containerEl.querySelectorAll("button[data-page]").forEach((btn) => {
@@ -1796,18 +1810,19 @@
     if (retryBtn) {
       retryBtn.disabled =
         selectedCount === 0 || overLimit || !canRetry || syncBusy || bulkRunning || pastRun;
+      const retryLabel = document.getElementById("failures-bulk-retry-label") || retryBtn;
       if (bulkRunning) {
-        retryBtn.textContent = "일괄 재시도 중...";
+        retryLabel.textContent = "일괄 재시도 중...";
       } else if (pastRun) {
-        retryBtn.textContent = "일괄 재시도 (최신 회차 전용)";
+        retryLabel.textContent = "일괄 재시도 (최신 회차 전용)";
       } else if (!canRetry) {
-        retryBtn.textContent = "일괄 재시도 (공급자 미설정)";
+        retryLabel.textContent = "일괄 재시도 (공급자 미설정)";
       } else if (syncBusy) {
-        retryBtn.textContent = "일괄 재시도 (수집 진행 중)";
+        retryLabel.textContent = "일괄 재시도 (수집 진행 중)";
       } else if (overLimit) {
-        retryBtn.textContent = `최대 ${MAX_FAILURES_BATCH}건까지 가능 (현재 ${fmtNum(selectedCount)}건 선택)`;
+        retryLabel.textContent = `최대 ${MAX_FAILURES_BATCH}건까지 가능 (현재 ${fmtNum(selectedCount)}건 선택)`;
       } else {
-        retryBtn.textContent = `선택 ${fmtNum(selectedCount)}건 지오코딩 일괄 재시도`;
+        retryLabel.textContent = `선택 ${fmtNum(selectedCount)}건 지오코딩 일괄 재시도`;
       }
     }
     rowChks.forEach((chk) => {
@@ -1987,9 +2002,12 @@
       if (state.failuresRunId) {
         ensureFailureRunOption(data.run);
       }
+      const badgeClass = viewingPastRun ? "badge-run-past" : "badge-run-latest";
       const tag = viewingPastRun ? "과거 회차" : "최신 회차";
-      const pastNote = viewingPastRun ? " · 일괄 재시도 불가(최신 회차 전용)" : "";
-      sub.textContent = `[${tag}] 회차 #${data.run.id} (${fmtDateTime(data.run.startedAt)}) · 검색 결과 ${fmtNum(data.total)}건${pastNote}`;
+      const pastNoteHtml = viewingPastRun
+        ? ` <span class="run-past-note">· 일괄 재시도 불가(최신 회차 전용)</span>`
+        : "";
+      sub.innerHTML = `<span class="run-scope-badge ${badgeClass}"><span class="run-scope-dot" aria-hidden="true"></span>${tag}</span><span class="run-scope-meta">회차 #${esc(data.run.id)} (${esc(fmtDateTime(data.run.startedAt))}) · 검색 결과 ${fmtNum(data.total)}건${pastNoteHtml}</span>`;
     } else {
       sub.textContent = "기록된 수집 회차가 없습니다.";
     }

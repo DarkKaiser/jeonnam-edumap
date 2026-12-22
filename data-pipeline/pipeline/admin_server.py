@@ -83,6 +83,18 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/static/login.js": ("login.js", "application/javascript; charset=utf-8"),
     "/static/logo.svg": ("logo.svg", "image/svg+xml; charset=utf-8"),
 }
+# 정상(2xx/3xx) 요청 시 운영 INFO 로그에 반복 누적되지 않도록 DEBUG로 낮추는 경로
+_QUIET_ACCESS_LOG_PATHS: frozenset[str] = frozenset({
+    "/api/overview",
+    "/api/logs",
+    "/api/logs/content",
+    "/static/styles.css",
+    "/static/app.js",
+    "/static/theme-init.js",
+    "/static/login.js",
+    "/static/logo.svg",
+    "/favicon.ico",
+})
 _ADMIN_CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -303,9 +315,16 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         path = urlsplit(getattr(self, "path", "") or "").path
-        if path in ("/api/overview", "/static/styles.css", "/static/app.js", "/static/logo.svg", "/favicon.ico"):
-            logger.debug("[admin] %s - %s", self.address_string(), format % args)
-            return
+        if path in _QUIET_ACCESS_LOG_PATHS:
+            status_code = None
+            if len(args) >= 2:
+                try:
+                    status_code = int(args[1])
+                except (TypeError, ValueError):
+                    status_code = None
+            if status_code is None or status_code < 400:
+                logger.debug("[admin] %s - %s", self.address_string(), format % args)
+                return
         logger.info("[admin] %s - %s", self.address_string(), format % args)
 
     def do_GET(self) -> None:
