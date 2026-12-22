@@ -200,7 +200,7 @@
           ? `적용된 필터 ${count}개 (${activeFilters.join(", ")}) — 클릭하여 모두 초기화`
           : "적용된 필터 없음";
       const labelEl = btn.querySelector(".btn-reset-label");
-      const nextText = count > 0 ? `필터 ${count}개 초기화` : "필터 초기화";
+      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
       if (labelEl) labelEl.textContent = nextText;
       else btn.textContent = nextText;
     } else if (tabName === "failures") {
@@ -215,7 +215,7 @@
       const hasRun = Boolean(state.failuresRunId);
       const hasReason = Boolean(state.failuresReason);
       const hasSigungu = Boolean(state.failuresSigungu);
-      const hasSearch = Boolean(state.failuresSearch);
+      const hasSearch = Boolean(searchEl ? searchEl.value.trim() : state.failuresSearch);
       const hasExcludeOnline = Boolean(state.failuresExcludeOnline);
 
       runEl?.classList.toggle("is-filter-active", hasRun);
@@ -237,7 +237,7 @@
           ? `적용된 필터 ${count}개 (${activeFilters.join(", ")}) — 클릭하여 모두 초기화`
           : "적용된 필터 없음";
       const labelEl = btn.querySelector(".btn-reset-label");
-      const nextText = count > 0 ? `필터 ${count}개 초기화` : "필터 초기화";
+      const nextText = count > 0 ? `초기화 (${count})` : "초기화";
       if (labelEl) labelEl.textContent = nextText;
       else btn.textContent = nextText;
     }
@@ -3583,11 +3583,24 @@
     );
 
     // 화면 2 필터 & 정렬 & CSV 다운로드
+    const storesSearchEl = document.getElementById("stores-search");
+    let lastStoresSearch = storesSearchEl?.value.trim() || "";
     const reloadStores = () => {
+      lastStoresSearch = storesSearchEl?.value.trim() || "";
       state.storesPage = 1;
       loadStores();
     };
-    document.getElementById("stores-search").addEventListener("input", debounce(reloadStores, 280));
+    const debouncedReloadStores = debounce(reloadStores, 280);
+    storesSearchEl.addEventListener("input", () => {
+      updateResetButtonState("stores");
+      debouncedReloadStores();
+    });
+    storesSearchEl.addEventListener("change", () => {
+      updateResetButtonState("stores");
+      if (storesSearchEl.value.trim() !== lastStoresSearch) {
+        reloadStores();
+      }
+    });
     [
       "stores-filter-status",
       "stores-filter-sigungu",
@@ -3634,7 +3647,18 @@
       }
       reloadFailures();
     });
-    document.getElementById("failures-search").addEventListener("input", debounce(reloadFailures, 280));
+    const debouncedReloadFailures = debounce(reloadFailures, 280);
+    const failuresSearchEl = document.getElementById("failures-search");
+    failuresSearchEl.addEventListener("input", () => {
+      updateResetButtonState("failures");
+      debouncedReloadFailures();
+    });
+    failuresSearchEl.addEventListener("change", () => {
+      updateResetButtonState("failures");
+      if (failuresSearchEl.value.trim() !== state.failuresSearch) {
+        reloadFailures();
+      }
+    });
     document.getElementById("failures-filter-reset").addEventListener("click", () => {
       document.getElementById("failures-filter-run").value = "";
       document.getElementById("failures-filter-reason").value = "";

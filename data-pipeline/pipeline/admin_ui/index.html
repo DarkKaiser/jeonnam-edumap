@@ -194,8 +194,22 @@
         </div>
         <div class="dist-header-actions">
           <div class="segmented" id="dist-mode-switch">
-            <button type="button" class="seg-btn active" data-dist-mode="sigungu">시·군별</button>
-            <button type="button" class="seg-btn" data-dist-mode="category">업종별</button>
+            <button type="button" class="seg-btn active" data-dist-mode="sigungu">
+              <svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                <circle cx="12" cy="10" r="3"></circle>
+              </svg>
+              <span>시·군별</span>
+            </button>
+            <button type="button" class="seg-btn" data-dist-mode="category">
+              <svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              </svg>
+              <span>업종별</span>
+            </button>
           </div>
         </div>
       </div>
@@ -358,7 +372,7 @@
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
               <polyline points="3 3 3 8 8 8"></polyline>
             </svg>
-            <span class="btn-reset-label">필터 초기화</span>
+            <span class="btn-reset-label">초기화</span>
           </button>
           <div class="toolbar-page-size">
             <select id="stores-page-size" class="select page-size-select" data-page-size-select="stores" aria-label="페이지당 출력 개수">
@@ -446,7 +460,7 @@
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
               <polyline points="3 3 3 8 8 8"></polyline>
             </svg>
-            <span class="btn-reset-label">필터 초기화</span>
+            <span class="btn-reset-label">초기화</span>
           </button>
           <div class="toolbar-page-size">
             <select id="failures-page-size" class="select page-size-select" data-page-size-select="failures" aria-label="페이지당 출력 개수">
@@ -487,7 +501,7 @@
         <aside class="panel-card logs-sidebar">
           <div class="panel-header">
             <h2>로그 파일</h2>
-            <button id="btn-reload-log-files" class="btn btn-ghost btn-sm" type="button">갱신</button>
+            <button id="btn-reload-log-files" class="btn btn-ghost btn-sm" type="button" title="로그 파일 목록 새로고침">목록 갱신</button>
           </div>
           <div id="log-files-list" class="runs-list">
             <div class="empty-state">로그 목록을 불러오는 중...</div>
@@ -545,7 +559,7 @@
               type="search"
               placeholder="로그 키워드 필터 (예: ERROR, 수집, 지오코딩)..."
             />
-            <button id="btn-reload-log-content" class="btn btn-ghost" type="button">다시 읽기</button>
+            <button id="btn-reload-log-content" class="btn btn-ghost" type="button" title="선택한 로그 파일 내용 다시 읽기">다시 읽기</button>
           </div>
 
           <pre id="log-content-box" class="log-box">좌측에서 로그 파일을 선택해 주세요.</pre>

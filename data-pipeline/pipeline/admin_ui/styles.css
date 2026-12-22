@@ -22,6 +22,7 @@
   --primary-solid: #0d9488;
   --primary-solid-hover: #0f766e;
   --primary-soft: rgba(20, 184, 166, 0.16);
+  --filter-active-bg-solid: #0f2d33;
   --primary-border: rgba(45, 212, 191, 0.42);
   --brand-gradient: linear-gradient(90deg, #10b981, #14b8a6, #0ea5e9);
   --green: #34d399;
@@ -89,6 +90,7 @@
   --primary-solid: #0d9488;
   --primary-solid-hover: #0f766e;
   --primary-soft: rgba(13, 148, 136, 0.11);
+  --filter-active-bg-solid: #e4f3f2;
   --primary-border: rgba(13, 148, 136, 0.38);
   --brand-gradient: linear-gradient(90deg, #10b981, #14b8a6, #0ea5e9);
   --green: #059669;
@@ -921,6 +923,10 @@ a {
 }
 
 .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
   color: var(--text-muted);
   border: none;
@@ -929,6 +935,12 @@ a {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.seg-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 .seg-btn.active {
@@ -2121,6 +2133,39 @@ a {
 .toolbar .select.is-filter-active option {
   background: var(--surface);
   color: var(--text);
+}
+
+/* 브라우저 자동완성(이전 입력 기록) 선택 시에도 기본/활성 필터 바탕색 유지 */
+.toolbar .input:-webkit-autofill,
+.toolbar .input:-webkit-autofill:hover,
+.toolbar .input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  box-shadow: 0 0 0 1000px var(--bg-elevated) inset;
+  caret-color: var(--text);
+  transition: background-color 99999s ease-out 0s;
+}
+
+.toolbar .input.is-filter-active:-webkit-autofill,
+.toolbar .input.is-filter-active:-webkit-autofill:hover,
+.toolbar .input.is-filter-active:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text-strong);
+  box-shadow: 0 0 0 1px var(--primary-border), 0 0 0 1000px var(--filter-active-bg-solid) inset;
+  caret-color: var(--text-strong);
+  transition: background-color 99999s ease-out 0s;
+}
+
+.toolbar .input:autofill,
+.toolbar .input:autofill:hover,
+.toolbar .input:autofill:focus {
+  box-shadow: 0 0 0 1000px var(--bg-elevated) inset;
+  caret-color: var(--text);
+}
+
+.toolbar .input.is-filter-active:autofill,
+.toolbar .input.is-filter-active:autofill:hover,
+.toolbar .input.is-filter-active:autofill:focus {
+  box-shadow: 0 0 0 1px var(--primary-border), 0 0 0 1000px var(--filter-active-bg-solid) inset;
+  caret-color: var(--text-strong);
 }
 
 /* ==================================================================
