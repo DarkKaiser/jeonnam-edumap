@@ -792,6 +792,10 @@
     return Boolean(err && err.name === "AbortError");
   }
 
+  const MAP_ICON_KAKAO = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C7.86 2 4.5 5.36 4.5 9.5c0 5.33 6.67 11.73 6.95 12a.78.78 0 0 0 1.1 0c.28-.27 6.95-6.67 6.95-12C19.5 5.36 16.14 2 12 2zm0 10.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg>`;
+  const MAP_ICON_NAVER = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm2.5 4.2v9.6h3.05v-4.88l3.08 4.88h2.87V7.2h-3.05v4.88L10.37 7.2H7.5z" clip-rule="evenodd"/></svg>`;
+  const MAP_ICON_GOOGLE = `<svg class="map-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.24 10.285V14.4h6.806c-.275 1.765-2.056 5.174-6.806 5.174-4.095 0-7.439-3.389-7.439-7.574s3.345-7.574 7.439-7.574c2.33 0 3.891.989 4.785 1.849l3.254-3.138C18.189 1.186 15.479 0 12.24 0c-6.635 0-12 5.365-12 12s5.365 12 12 12c6.926 0 11.52-4.869 11.52-11.726 0-.788-.085-1.39-.189-1.989H12.24z"/></svg>`;
+
   function buildMapLinks(item, { extended = false } = {}) {
     const name = item.name || "";
     const sigungu = item.sigungu || "";
@@ -814,7 +818,7 @@
     if (!extended) {
       return `
         <div class="map-links">
-          <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
+          <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">${MAP_ICON_KAKAO}<span>카카오맵</span></a>
         </div>
       `;
     }
@@ -828,9 +832,9 @@
 
     return `
       <div class="map-links">
-        <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">카카오맵</a>
-        <a class="map-btn map-btn-naver" href="${esc(naverUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "네이버지도 좌표 위치 보기" : "네이버지도 상호 검색"}">네이버지도</a>
-        <a class="map-btn map-btn-google" href="${esc(googleUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "구글맵 좌표 위치 보기" : "구글맵 상호 검색"}">구글맵</a>
+        <a class="map-btn map-btn-kakao" href="${esc(kakaoUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "카카오맵 좌표 위치 보기" : "카카오맵 상호 검색"}">${MAP_ICON_KAKAO}<span>카카오맵</span></a>
+        <a class="map-btn map-btn-naver" href="${esc(naverUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "네이버지도 좌표 위치 보기" : "네이버지도 상호 검색"}">${MAP_ICON_NAVER}<span>네이버지도</span></a>
+        <a class="map-btn map-btn-google" href="${esc(googleUrl)}" target="_blank" rel="noopener noreferrer" title="${hasCoords ? "구글맵 좌표 위치 보기" : "구글맵 상호 검색"}">${MAP_ICON_GOOGLE}<span>구글맵</span></a>
       </div>
     `;
   }
@@ -1783,6 +1787,7 @@
     const retryBtn = document.getElementById("btn-failures-bulk-retry");
     const clearBtn = document.getElementById("btn-failures-bulk-clear");
     const selectAllChk = document.getElementById("failures-select-all");
+    const bulkSelectAllChk = document.getElementById("failures-bulk-select-all");
     const rowChks = Array.from(document.querySelectorAll(".failure-row-check"));
     const selectedCount = state.selectedFailureIds.size;
     const canRetry = Boolean(state.overview?.canGeocodeRetry);
@@ -1793,12 +1798,15 @@
     const MAX_FAILURES_BATCH = 50;
     const trimBtn = document.getElementById("btn-failures-bulk-trim");
     const overLimit = selectedCount > MAX_FAILURES_BATCH;
+    const isVisible = state.activeTab === "failures" && (bulkRunning || selectedCount > 0);
 
     if (bar && countEl) {
-      bar.classList.toggle("hidden", !bulkRunning && selectedCount === 0);
-      countEl.textContent = bulkRunning
-        ? `일괄 재시도 진행 중 (${fmtNum(state.failuresBulkRunningCount)}건 처리 중 — 완료 시 자동 갱신)`
-        : `선택 ${fmtNum(selectedCount)}건`;
+      bar.classList.toggle("is-visible", isVisible);
+      bar.setAttribute("aria-hidden", isVisible ? "false" : "true");
+      document.body.classList.toggle("has-bulk-bar", isVisible);
+      countEl.innerHTML = bulkRunning
+        ? `일괄 재시도 진행 중 (<strong>${fmtNum(state.failuresBulkRunningCount)}</strong>건 처리 중)`
+        : `<strong>${fmtNum(selectedCount)}</strong>건 선택됨`;
     }
     if (trimBtn) {
       trimBtn.classList.toggle("hidden", bulkRunning || !overLimit);
@@ -1835,19 +1843,20 @@
         chk.removeAttribute("title");
       }
     });
-    if (selectAllChk) {
-      selectAllChk.disabled = bulkRunning || pastRun || rowChks.length === 0;
+    const checkedCount = rowChks.filter((c) => c.checked).length;
+    [selectAllChk, bulkSelectAllChk].forEach((chk) => {
+      if (!chk) return;
+      chk.disabled = bulkRunning || pastRun || rowChks.length === 0;
       if (pastRun) {
-        selectAllChk.checked = false;
-        selectAllChk.indeterminate = false;
-        selectAllChk.title = "일괄 재시도는 최신 회차에서만 가능합니다.";
+        chk.checked = false;
+        chk.indeterminate = false;
+        chk.title = "일괄 재시도는 최신 회차에서만 가능합니다.";
       } else {
-        const checkedCount = rowChks.filter((c) => c.checked).length;
-        selectAllChk.checked = rowChks.length > 0 && checkedCount === rowChks.length;
-        selectAllChk.indeterminate = checkedCount > 0 && checkedCount < rowChks.length;
-        selectAllChk.removeAttribute("title");
+        chk.checked = rowChks.length > 0 && checkedCount === rowChks.length;
+        chk.indeterminate = checkedCount > 0 && checkedCount < rowChks.length;
+        chk.removeAttribute("title");
       }
-    }
+    });
     const retryFailedBtn = document.getElementById("btn-bulk-retry-failed");
     if (retryFailedBtn) {
       const failedCount = state.lastFailedBatchIds.length;
@@ -3211,6 +3220,7 @@
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `panel-${tabName}`);
     });
+    updateFailuresBulkBar();
 
     if (tabName === "runs") loadRuns();
     else if (tabName === "stores") loadStores();
@@ -3607,7 +3617,7 @@
       const qs = buildFailureQueryParams(false);
       downloadWithAuth(`/api/geocode-failures/export.csv?${qs.toString()}`, "geocode_failures.csv");
     });
-    document.getElementById("failures-select-all")?.addEventListener("change", (e) => {
+    const handleFailuresSelectAllChange = (e) => {
       if (state.failuresBulkRunning || state.failuresViewingPastRun) return;
       const checked = Boolean(e.target?.checked);
       document.querySelectorAll(".failure-row-check").forEach((chk) => {
@@ -3619,7 +3629,9 @@
         else state.selectedFailureIds.delete(sid);
       });
       updateFailuresBulkBar();
-    });
+    };
+    document.getElementById("failures-select-all")?.addEventListener("change", handleFailuresSelectAllChange);
+    document.getElementById("failures-bulk-select-all")?.addEventListener("change", handleFailuresSelectAllChange);
     document.getElementById("btn-failures-bulk-trim")?.addEventListener("click", () => {
       if (state.failuresBulkRunning || state.failuresViewingPastRun) return;
       const keepIds = new Set(Array.from(state.selectedFailureIds).slice(0, 50));
@@ -3792,6 +3804,18 @@
         const activeEl = document.activeElement;
         if (activeEl && activeEl.tagName === "INPUT" && activeEl.type === "search") {
           activeEl.blur();
+          return;
+        }
+        if (
+          state.activeTab === "failures" &&
+          state.selectedFailureIds.size > 0 &&
+          !state.failuresBulkRunning
+        ) {
+          state.selectedFailureIds.clear();
+          document.querySelectorAll(".failure-row-check").forEach((chk) => {
+            chk.checked = false;
+          });
+          updateFailuresBulkBar();
         }
         return;
       }

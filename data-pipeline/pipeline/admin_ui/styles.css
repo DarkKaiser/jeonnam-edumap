@@ -349,32 +349,6 @@ a {
   border-color: #818cf8;
 }
 
-/* 일괄 재시도 버튼: 선명한 블루 강조색 (틸 배경 bulk-bar 위에서 명확히 구분) */
-.btn-bulk-retry {
-  background: #2563eb;
-  color: #fff;
-  border-color: #3b82f6;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
-}
-
-.btn-bulk-retry:hover:not(:disabled) {
-  background: #1d4ed8;
-  border-color: #60a5fa;
-}
-
-/* 선택 해제 버튼: 불투명 표면 + 선명한 테두리로 버튼 가시성 확보 */
-.btn-bulk-clear {
-  background: var(--surface);
-  color: var(--text-strong);
-  border-color: var(--border-strong);
-}
-
-.btn-bulk-clear:hover:not(:disabled) {
-  background: var(--red-bg);
-  color: var(--red);
-  border-color: var(--red);
-}
-
 .btn-secondary {
   background: var(--surface-hover);
   color: var(--text);
@@ -1107,12 +1081,20 @@ a {
 .map-btn {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 3px 8px;
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: 700;
   border: 1px solid transparent;
   white-space: nowrap;
+}
+
+.map-btn-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .map-btn-kakao {
@@ -2255,30 +2237,196 @@ a {
   vertical-align: middle;
 }
 
-.bulk-bar {
+/* 지오코딩 실패 하단 중앙 1줄 플로팅 일괄 작업 바 (notify-server 대시보드 동일 패턴) */
+.bulk-action-bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translate(-50%, 18px);
+  z-index: 38;
+  max-width: calc(100vw - 24px);
+  padding: 9px 14px;
+  border-radius: 16px;
+  background: rgba(17, 20, 30, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.36);
+  color: #f3f4f6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.18s ease, visibility 0.18s ease;
+}
+
+.bulk-action-bar.is-visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.bulk-bar-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  border-radius: 8px;
-  background: var(--primary-soft);
-  border: 1px solid var(--primary-border);
+  white-space: nowrap;
+}
+
+.bulk-bar-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: #f8fafc;
+}
+
+.bulk-bar-select-all input[type="checkbox"] {
+  display: block;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #2dd4bf;
+  cursor: pointer;
 }
 
 .bulk-bar-count {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: #f8fafc;
   font-variant-numeric: tabular-nums;
 }
 
+.bulk-bar-count strong {
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.bulk-bar-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.bulk-bar-divider-close {
+  margin: 0 4px;
+}
+
 .bulk-bar-actions {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+}
+
+.bulk-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+
+.bulk-act-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.bulk-act-neutral {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f1f5f9;
+}
+
+.bulk-act-neutral:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.bulk-act-teal {
+  background: rgba(8, 145, 178, 0.28);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #a5f3fc;
+}
+
+.bulk-act-teal:hover:not(:disabled) {
+  background: rgba(8, 145, 178, 0.45);
+  border-color: rgba(34, 211, 238, 0.72);
+  color: #cffafe;
+}
+
+.bulk-bar-close-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.bulk-bar-close-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.bulk-bar-close-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+body.has-bulk-bar .container {
+  padding-bottom: 96px;
+}
+
+@media (max-width: 768px) {
+  .bulk-action-bar {
+    bottom: 12px;
+    max-width: calc(100vw - 16px);
+    padding: 8px 12px;
+    border-radius: 14px;
+  }
+  .bulk-bar-row {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 8px;
+  }
+  .bulk-bar-divider {
+    display: none;
+  }
+  .bulk-act-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
+  body.has-bulk-bar .scroll-top-btn {
+    bottom: 92px;
+  }
 }
 
 .bulk-result-box {
