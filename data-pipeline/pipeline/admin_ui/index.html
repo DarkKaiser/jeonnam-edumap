@@ -15,7 +15,7 @@
       <img class="brand-logo" src="/static/logo.svg" alt="전남학생교육수당 사용처 로고" width="34" height="34" />
       <div>
         <div class="topbar-title">전남학생교육수당 사용처 데이터 서버</div>
-        <div class="topbar-meta" id="build-meta-text">로딩 중...</div>
+        <div class="topbar-meta" id="build-meta-text">연결 상태 확인 중...</div>
       </div>
       <button id="server-status-pill" class="status-pill status-idle" type="button" title="상태 상세 보기">
         <span class="pulse-dot"></span>
@@ -30,15 +30,92 @@
       <button id="btn-test-notify" class="btn btn-secondary" type="button" title="텔레그램(notify-server) 테스트 알림 발송">
         알림 테스트
       </button>
-      <button id="btn-refresh-all" class="btn btn-ghost" type="button" title="데이터 새로고침">
-        새로고침
-      </button>
-      <button id="btn-theme-toggle" class="btn btn-ghost" type="button" title="다크/라이트 테마 전환">
-        ☀️ 라이트
-      </button>
-      <span class="topbar-divider" aria-hidden="true"></span>
-      <span class="user-chip" id="user-chip">admin</span>
-      <button id="btn-logout" class="btn btn-ghost" type="button">로그아웃</button>
+      <div id="refresh-split-group" class="refresh-split-group" data-countdown="">
+        <button id="btn-refresh-all" class="btn btn-ghost refresh-split-main" type="button" title="새로고침 (r)">
+          <svg class="refresh-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span id="refresh-btn-label">새로고침</span>
+        </button>
+        <span class="refresh-split-divider" aria-hidden="true"></span>
+        <div class="action-menu-wrap auto-refresh-menu-wrap">
+          <button id="auto-refresh-menu-btn" class="btn btn-ghost refresh-split-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="auto-refresh-menu" aria-label="자동 갱신 주기 설정" title="자동 갱신 주기 설정">
+            <span id="auto-refresh-dot" class="auto-refresh-dot hidden" aria-hidden="true"></span>
+            <span id="auto-refresh-label" class="auto-refresh-label">수동</span>
+            <span class="auto-refresh-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="auto-refresh-menu" class="action-menu auto-refresh-menu hidden" role="menu" aria-label="자동 갱신 주기">
+            <button type="button" class="action-menu-item auto-refresh-option active" role="menuitemradio" aria-checked="true" data-auto-refresh-sec="0">
+              <span>수동 (꺼짐)</span>
+              <span class="auto-refresh-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="action-menu-item auto-refresh-option" role="menuitemradio" aria-checked="false" data-auto-refresh-sec="60">
+              <span>1분마다</span>
+              <span class="auto-refresh-check" aria-hidden="true">✓</span>
+            </button>
+            <button type="button" class="action-menu-item auto-refresh-option" role="menuitemradio" aria-checked="false" data-auto-refresh-sec="300">
+              <span>5분마다</span>
+              <span class="auto-refresh-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="action-menu-wrap settings-menu-wrap">
+        <button id="settings-menu-btn" class="btn btn-ghost" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu" aria-label="설정" title="테마, 키보드 단축키 및 서버 정보">
+          <svg class="settings-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>설정 ▾</span>
+        </button>
+        <div id="settings-menu" class="action-menu settings-menu hidden" role="menu" aria-label="설정">
+          <button id="btn-theme-toggle" class="action-menu-item" type="button" role="menuitem" title="다크/라이트 테마 전환 (t)">☀️ 라이트 모드</button>
+          <div class="action-menu-divider" role="separator"></div>
+          <button id="btn-shortcut-help" class="action-menu-item" type="button" role="menuitem" title="키보드 단축키 안내 (?)">키보드 단축키 (?)</button>
+          <div class="action-menu-divider" role="separator"></div>
+          <div id="settings-server-info" class="settings-server-info" aria-label="서버 상태 및 버전">
+            <div class="settings-server-row">
+              <span class="settings-menu-label">서버 상태</span>
+              <span id="settings-server-status" class="settings-server-val">확인 중...</span>
+            </div>
+            <div class="settings-server-row">
+              <span class="settings-menu-label">빌드 버전</span>
+              <span id="settings-server-version" class="settings-server-val tabular-nums">-</span>
+            </div>
+            <div class="settings-server-row">
+              <span class="settings-menu-label">커밋</span>
+              <span id="settings-server-commit" class="settings-server-val cell-mono">-</span>
+            </div>
+          </div>
+          <div class="action-menu-divider mobile-only-menu-item" role="separator"></div>
+          <button id="menu-refresh-btn" class="action-menu-item mobile-only-menu-item" type="button" role="menuitem">새로고침 (r)</button>
+          <div id="menu-auto-refresh-row" class="settings-menu-row mobile-only-menu-item">
+            <span class="settings-menu-label">자동 갱신</span>
+            <div class="mobile-auto-refresh-group" role="group" aria-label="모바일 자동 갱신 주기">
+              <button type="button" class="btn-inline mobile-auto-refresh-btn active" data-auto-refresh-sec="0" aria-pressed="true">수동</button>
+              <button type="button" class="btn-inline mobile-auto-refresh-btn" data-auto-refresh-sec="60" aria-pressed="false">1분</button>
+              <button type="button" class="btn-inline mobile-auto-refresh-btn" data-auto-refresh-sec="300" aria-pressed="false">5분</button>
+            </div>
+          </div>
+          <div id="menu-user-row" class="settings-menu-row mobile-only-menu-item">
+            <span class="settings-menu-label">계정</span>
+            <span id="menu-user-badge" class="settings-menu-user">admin</span>
+          </div>
+          <button id="menu-logout-btn" class="action-menu-item action-menu-danger mobile-only-menu-item" type="button" role="menuitem">로그아웃</button>
+        </div>
+      </div>
+      <div class="topbar-account" aria-label="로그인 계정">
+        <span class="topbar-divider" aria-hidden="true"></span>
+        <span class="user-chip" id="user-chip" title="로그인 계정">
+          <svg class="user-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <span id="user-chip-name">admin</span>
+        </span>
+        <button id="btn-logout" class="btn btn-ghost" type="button">로그아웃</button>
+      </div>
     </div>
   </header>
 
@@ -480,6 +557,80 @@
       </label>
     </div>
   </aside>
+
+  <!-- 단축키 안내 모달 -->
+  <div id="shortcut-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcut-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="shortcut-modal-title">키보드 단축키 안내</h2>
+        <button type="button" class="modal-close" data-close-modal="shortcut-modal" aria-label="닫기">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcut-sections">
+          <section class="shortcut-section" aria-label="탐색 및 탭 전환">
+            <h3 class="shortcut-section-title">탐색 및 탭 전환</h3>
+            <ul class="shortcut-list">
+              <li>
+                <span class="shortcut-desc">메인 탭 전환 (수집 이력 · 전체 사용처 · 지오코딩 실패 · 서버 로그)</span>
+                <span class="shortcut-keys"><kbd>1</kbd> ~ <kbd>4</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">현재 탭 검색창 포커스</span>
+                <span class="shortcut-keys"><kbd>/</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">사용처 분포 현황 접기/펼치기</span>
+                <span class="shortcut-keys"><kbd>d</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">탭 바 포커스 시 좌/우 탭 이동</span>
+                <span class="shortcut-keys"><kbd>←</kbd> / <kbd>→</kbd></span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="shortcut-section" aria-label="사용처 상세 드로어">
+            <h3 class="shortcut-section-title">사용처 상세 드로어</h3>
+            <ul class="shortcut-list">
+              <li>
+                <span class="shortcut-desc">이전 / 다음 사용처로 연속 이동</span>
+                <span class="shortcut-keys"><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">상세 드로어 닫기</span>
+                <span class="shortcut-keys"><kbd>Esc</kbd></span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="shortcut-section" aria-label="전역 동작">
+            <h3 class="shortcut-section-title">전역 동작</h3>
+            <ul class="shortcut-list">
+              <li>
+                <span class="shortcut-desc">최신 대시보드 데이터 새로고침</span>
+                <span class="shortcut-keys"><kbd>r</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">다크 / 라이트 테마 전환</span>
+                <span class="shortcut-keys"><kbd>t</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">모달·메뉴·드로어 닫기 또는 검색창 포커스 해제</span>
+                <span class="shortcut-keys"><kbd>Esc</kbd></span>
+              </li>
+              <li>
+                <span class="shortcut-desc">이 단축키 안내 창 열기</span>
+                <span class="shortcut-keys"><kbd>?</kbd></span>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close-modal="shortcut-modal">확인</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 맨 위로 플로팅 버튼 -->
   <button id="btn-scroll-top" class="scroll-top-btn hidden" type="button" aria-label="맨 위로 이동" title="맨 위로 이동">↑</button>

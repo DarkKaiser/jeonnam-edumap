@@ -215,10 +215,27 @@ def test_admin_server_auth_dashboard_apis_logs_and_trigger(tmp_path: Path):
         assert "SameSite=Strict" in r_ok.headers["Set-Cookie"]
 
         # 3. 대시보드 HTML 및 핵심 API 검증
-        assert http.get(f"{base}/", timeout=5).status_code == 200
+        r_dash = http.get(f"{base}/", timeout=5)
+        assert r_dash.status_code == 200
+        assert "<script>" not in r_dash.text
+        assert 'id="auto-refresh-menu"' in r_dash.text
+        assert 'data-auto-refresh-sec="60"' in r_dash.text
+        assert 'data-auto-refresh-sec="300"' in r_dash.text
+        assert 'id="settings-menu"' in r_dash.text
+        assert 'id="settings-server-status"' in r_dash.text
+        assert 'id="settings-server-version"' in r_dash.text
+        assert 'id="shortcut-modal"' in r_dash.text
+
+        css_text = r_css.text.lower()
+        assert "#5f0080" not in css_text
+        assert "#b975f5" not in css_text
+        assert "#0d9488" in css_text
+
         ov = http.get(f"{base}/api/overview", timeout=5).json()
         assert ov["history"]["activeStoreCount"] == 2
         assert ov["canTriggerSync"] is True
+        assert isinstance(ov["uptimeSeconds"], int)
+        assert ov["uptimeSeconds"] >= 0
 
         runs = http.get(f"{base}/api/runs", timeout=5).json()
         assert runs["total"] == 1

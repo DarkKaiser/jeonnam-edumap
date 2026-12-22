@@ -6,9 +6,19 @@
   const DIST_EXPANDED_STORAGE_KEY = "edumap_admin_dist_expanded";
   const DRAWER_AUTO_NEXT_KEY = "edumap_admin_drawer_auto_next";
   const LOG_WRAP_KEY = "edumap_admin_log_wrap";
+  const AUTO_REFRESH_STORAGE_KEY = "edumap_admin_auto_refresh_sec";
+  const VALID_AUTO_REFRESH_SECS = [0, 60, 300];
   const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
   const VALID_TABS = ["runs", "stores", "failures", "logs"];
   const REASON_ONLINE_URL = "ONLINE_URL";
+
+  function loadSavedAutoRefreshSec() {
+    try {
+      const parsed = Number(localStorage.getItem(AUTO_REFRESH_STORAGE_KEY));
+      if (VALID_AUTO_REFRESH_SECS.includes(parsed)) return parsed;
+    } catch (_e) {}
+    return 0;
+  }
 
   function loadSavedPageSize() {
     try {
@@ -213,6 +223,13 @@
     overview: null,
     wasSyncInProgress: false,
     pollTimer: null,
+    autoRefreshSec: loadSavedAutoRefreshSec(),
+    autoRefreshTimer: null,
+    autoRefreshCountdownTimer: null,
+    nextAutoRefreshAt: 0,
+    lastLoadedAt: 0,
+    isRefreshing: false,
+    lastModalFocusedEl: null,
     pageSize: loadSavedPageSize(),
     distMode: "sigungu",
     distExpanded: loadSavedDistExpanded(),
@@ -258,11 +275,262 @@
     document.documentElement.setAttribute("data-theme", next);
     const btn = document.getElementById("btn-theme-toggle");
     if (btn) {
-      btn.textContent = next === "light" ? "🌙 다크" : "☀️ 라이트";
+      btn.textContent = next === "light" ? "🌙 다크 모드" : "☀️ 라이트 모드";
     }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, next);
     } catch (_e) {}
+  }
+
+  function formatUptime(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    const days = Math.floor(s / 86400);
+    const hours = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (days > 0) return `${days}일 ${hours}시간`;
+    if (hours > 0) return `${hours}시간 ${mins}분`;
+    if (mins > 0) return `${mins}분`;
+    return `${s}초`;
+  }
+
+  function formatAutoRefreshLabel(sec) {
+    if (sec <= 0) return "수동";
+    return sec >= 60 ? `${sec / 60}분` : `${sec}초`;
+  }
+
+  function formatAutoRefreshCountdown(remainSec) {
+    const safeSec = Math.max(1, Math.ceil(remainSec));
+    if (safeSec >= 60) {
+      const mins = Math.floor(safeSec / 60);
+      const secs = safeSec % 60;
+      return secs > 0 ? `다음 자동 갱신까지 ${mins}분 ${secs}초` : `다음 자동 갱신까지 ${mins}분`;
+    }
+    return `다음 자동 갱신까지 ${safeSec}초`;
+  }
+
+  function updateAutoRefreshCountdownTooltip() {
+    const group = document.getElementById("refresh-split-group");
+    const menuBtn = document.getElementById("auto-refresh-menu-btn");
+    if (!group) return;
+    if (state.autoRefreshSec <= 0 || state.nextAutoRefreshAt <= 0) {
+      group.dataset.countdown = "";
+      if (menuBtn) menuBtn.title = "자동 갱신 주기 설정 (현재 수동)";
+      return;
+    }
+    const remainSec = Math.max(1, Math.ceil((state.nextAutoRefreshAt - Date.now()) / 1000));
+    const text = formatAutoRefreshCountdown(remainSec);
+    group.dataset.countdown = text;
+    if (menuBtn) menuBtn.title = text;
+  }
+
+  function updateAutoRefreshUI() {
+    const isActive = state.autoRefreshSec > 0;
+    const group = document.getElementById("refresh-split-group");
+    const dot = document.getElementById("auto-refresh-dot");
+    const label = document.getElementById("auto-refresh-label");
+    const menu = document.getElementById("auto-refresh-menu");
+    if (group) group.classList.toggle("is-auto-active", isActive);
+    if (dot) dot.classList.toggle("hidden", !isActive);
+    if (label) label.textContent = formatAutoRefreshLabel(state.autoRefreshSec);
+    if (menu) {
+      menu.querySelectorAll(".auto-refresh-option").forEach((opt) => {
+        const active = Number(opt.dataset.autoRefreshSec) === state.autoRefreshSec;
+        opt.classList.toggle("active", active);
+        opt.setAttribute("aria-checked", active ? "true" : "false");
+      });
+    }
+    document.querySelectorAll(".mobile-auto-refresh-btn").forEach((btn) => {
+      const active = Number(btn.dataset.autoRefreshSec) === state.autoRefreshSec;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    updateAutoRefreshCountdownTooltip();
+  }
+
+  function stopAutoRefresh() {
+    if (state.autoRefreshTimer) {
+      clearInterval(state.autoRefreshTimer);
+      state.autoRefreshTimer = null;
+    }
+    if (state.autoRefreshCountdownTimer) {
+      clearInterval(state.autoRefreshCountdownTimer);
+      state.autoRefreshCountdownTimer = null;
+    }
+    state.nextAutoRefreshAt = 0;
+    updateAutoRefreshCountdownTooltip();
+  }
+
+  function isShortcutModalOpen() {
+    const modal = document.getElementById("shortcut-modal");
+    return Boolean(modal && !modal.classList.contains("hidden"));
+  }
+
+  function closeSettingsMenu() {
+    const menu = document.getElementById("settings-menu");
+    const btn = document.getElementById("settings-menu-btn");
+    if (menu) menu.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function closeAutoRefreshMenu() {
+    const menu = document.getElementById("auto-refresh-menu");
+    const btn = document.getElementById("auto-refresh-menu-btn");
+    const group = document.getElementById("refresh-split-group");
+    if (menu) menu.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if (group) group.classList.remove("is-menu-open");
+  }
+
+  function closeAllMenus(except = "") {
+    if (except !== "settings") closeSettingsMenu();
+    if (except !== "autoRefresh") closeAutoRefreshMenu();
+  }
+
+  function toggleDropdownMenu(menuEl, btnEl, key) {
+    if (!menuEl || !btnEl) return;
+    const isHidden = menuEl.classList.contains("hidden");
+    if (!isHidden) {
+      menuEl.classList.add("hidden");
+      btnEl.setAttribute("aria-expanded", "false");
+      return;
+    }
+    closeAllMenus(key);
+    menuEl.classList.remove("is-align-left");
+    menuEl.classList.remove("hidden");
+    btnEl.setAttribute("aria-expanded", "true");
+    const rect = menuEl.getBoundingClientRect();
+    if (rect.left < 12) {
+      menuEl.classList.add("is-align-left");
+      const shifted = menuEl.getBoundingClientRect();
+      if (shifted.right > window.innerWidth - 12) {
+        menuEl.classList.remove("is-align-left");
+      }
+    }
+  }
+
+  function openShortcutModal(returnFocusEl = null) {
+    const modal = document.getElementById("shortcut-modal");
+    if (!modal) return;
+    const activeEl = returnFocusEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const settingsMenu = document.getElementById("settings-menu");
+    const settingsBtn = document.getElementById("settings-menu-btn");
+    state.lastModalFocusedEl = activeEl && settingsMenu?.contains(activeEl) ? settingsBtn : activeEl;
+    closeAllMenus();
+    modal.classList.remove("hidden");
+    document.body.classList.add("is-modal-open");
+    const focusTarget = modal.querySelector('button:not([disabled]):not(.modal-close), .modal-close:not([disabled])');
+    if (focusTarget) {
+      requestAnimationFrame(() => focusTarget.focus());
+    }
+  }
+
+  function closeShortcutModal() {
+    const modal = document.getElementById("shortcut-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    document.body.classList.remove("is-modal-open");
+    if (state.lastModalFocusedEl && document.contains(state.lastModalFocusedEl)) {
+      state.lastModalFocusedEl.focus();
+      state.lastModalFocusedEl = null;
+    }
+  }
+
+  function isImeComposing(e) {
+    return Boolean(e && (e.isComposing || e.keyCode === 229));
+  }
+
+  function canRunAutoRefresh() {
+    const settingsMenu = document.getElementById("settings-menu");
+    const autoMenu = document.getElementById("auto-refresh-menu");
+    const isMenuOpen = Boolean(
+      (settingsMenu && !settingsMenu.classList.contains("hidden")) ||
+      (autoMenu && !autoMenu.classList.contains("hidden"))
+    );
+    const activeTag = (document.activeElement?.tagName || "").toUpperCase();
+    const isEditingInput =
+      activeTag === "INPUT" ||
+      activeTag === "TEXTAREA" ||
+      activeTag === "SELECT" ||
+      Boolean(document.activeElement?.isContentEditable);
+    return (
+      document.visibilityState === "visible" &&
+      !state.isRefreshing &&
+      !state.overview?.sync?.syncInProgress &&
+      !state.failuresBulkRunning &&
+      !state.drawerMutating &&
+      !state.drawerGeocodeRunning &&
+      !isDrawerDirty() &&
+      !isShortcutModalOpen() &&
+      !isMenuOpen &&
+      !isEditingInput
+    );
+  }
+
+  async function refreshDashboard({ manual = false } = {}) {
+    if (state.isRefreshing) return;
+    const refreshBtn = document.getElementById("btn-refresh-all");
+    const refreshLabel = document.getElementById("refresh-btn-label");
+    state.isRefreshing = true;
+    if (manual && refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add("is-spinning");
+      if (refreshLabel) refreshLabel.textContent = "갱신 중...";
+    }
+    try {
+      await loadOverview();
+      if (state.activeTab === "runs") {
+        await loadRuns();
+      } else if (state.activeTab === "stores") {
+        await loadStores();
+      } else if (state.activeTab === "failures") {
+        await loadFailures();
+      } else if (state.activeTab === "logs") {
+        if (manual || !state.logFollow) {
+          await loadLogFiles(state.selectedLogFile);
+        }
+      }
+      if (manual) {
+        if (state.autoRefreshSec > 0) {
+          startAutoRefresh(state.autoRefreshSec);
+        }
+        showToast("최신 상태로 새로고침했습니다.");
+      }
+    } finally {
+      state.isRefreshing = false;
+      if (manual && refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.classList.remove("is-spinning");
+        if (refreshLabel) refreshLabel.textContent = "새로고침";
+      }
+    }
+  }
+
+  function startAutoRefresh(sec) {
+    stopAutoRefresh();
+    const parsed = Number(sec);
+    const nextSec = VALID_AUTO_REFRESH_SECS.includes(parsed) ? parsed : 0;
+    state.autoRefreshSec = nextSec;
+    try {
+      localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, String(nextSec));
+    } catch (_e) {}
+    if (nextSec <= 0) {
+      updateAutoRefreshUI();
+      return;
+    }
+
+    state.nextAutoRefreshAt = Date.now() + nextSec * 1000;
+    updateAutoRefreshUI();
+
+    state.autoRefreshCountdownTimer = setInterval(() => {
+      updateAutoRefreshCountdownTooltip();
+    }, 1000);
+
+    state.autoRefreshTimer = setInterval(() => {
+      state.nextAutoRefreshAt = Date.now() + nextSec * 1000;
+      updateAutoRefreshCountdownTooltip();
+      if (!canRunAutoRefresh()) return;
+      refreshDashboard({ manual: false }).catch(() => {});
+    }, nextSec * 1000);
   }
 
   const SYNC_PHASE_ORDER = ["starting", "fetching", "normalizing", "geocoding", "building"];
@@ -649,17 +917,57 @@
 
   async function loadOverview() {
     const mySeq = ++reqSeq.overview;
-    let nextPollMs = 30000;
+    let shouldScheduleSyncPoll = false;
     try {
       const data = await apiJson("/api/overview");
       if (mySeq !== reqSeq.overview) return;
       state.overview = data;
+      state.lastLoadedAt = Date.now();
       state.csrfToken = data.user?.csrfToken || "";
 
-      document.getElementById("user-chip").textContent = data.user?.username || "admin";
+      const username = data.user?.username || "admin";
+      const userChipName = document.getElementById("user-chip-name");
+      if (userChipName) userChipName.textContent = username;
+      const menuUserBadge = document.getElementById("menu-user-badge");
+      if (menuUserBadge) menuUserBadge.textContent = username;
+
       const bm = data.buildMeta || {};
-      document.getElementById("build-meta-text").textContent =
-        `v${bm.version || "dev"} · commit ${bm.gitCommit || "-"} · build #${bm.buildNumber || "-"}`;
+      const metaEl = document.getElementById("build-meta-text");
+      if (metaEl) {
+        metaEl.textContent = `마지막 확인: ${fmtDateTime(data.serverTime)}`;
+      }
+
+      // 설정 메뉴: 서버 상태 / 빌드 버전 / 커밋 업데이트
+      const settingsStatusEl = document.getElementById("settings-server-status");
+      if (settingsStatusEl) {
+        const uptimeStr = typeof data.uptimeSeconds === "number" ? ` · 가동 ${formatUptime(data.uptimeSeconds)}` : "";
+        let statusText = "대기";
+        let statusCls = "is-idle";
+        if (data.serverStatus === "ok") {
+          statusText = "정상";
+          statusCls = "is-healthy";
+        } else if (data.serverStatus === "running") {
+          statusText = "수집 중";
+          statusCls = "is-running";
+        } else if (data.serverStatus === "error") {
+          statusText = "오류";
+          statusCls = "is-unhealthy";
+        }
+        settingsStatusEl.textContent = `${statusText}${uptimeStr}`;
+        settingsStatusEl.className = `settings-server-val ${statusCls}`;
+      }
+      const settingsVersionEl = document.getElementById("settings-server-version");
+      if (settingsVersionEl) {
+        const rawVer = String(bm.version || "dev");
+        const verStr = rawVer.startsWith("v") ? rawVer : `v${rawVer}`;
+        const rawBuild = bm.buildNumber && bm.buildNumber !== "unknown" ? String(bm.buildNumber) : "";
+        const buildSuffix = rawBuild ? (/^\d+$/.test(rawBuild) ? ` (#${rawBuild})` : ` (${rawBuild})`) : "";
+        settingsVersionEl.textContent = `${verStr}${buildSuffix}`;
+      }
+      const settingsCommitEl = document.getElementById("settings-server-commit");
+      if (settingsCommitEl) {
+        settingsCommitEl.textContent = bm.gitCommit && bm.gitCommit !== "unknown" ? bm.gitCommit : "-";
+      }
 
       // 서버 상태 배지
       const pill = document.getElementById("server-status-pill");
@@ -854,10 +1162,10 @@
         }
       }
 
-      // 폴링 주기 동적 조정 (수집 중 2.5초, 평상시 30초)
+      // 수집 진행 중일 때만 2.5초 상태 폴링 유지 (평상시에는 사용자 자동 갱신 주기를 따름)
       const finishedJustNow = state.wasSyncInProgress && !inProgress;
       state.wasSyncInProgress = inProgress;
-      nextPollMs = inProgress ? 2500 : 30000;
+      shouldScheduleSyncPoll = inProgress;
 
       if (finishedJustNow) {
         if (data.serverStatus === "error") {
@@ -883,19 +1191,28 @@
     } catch (err) {
       if (err && err.message === "unauthorized") {
         clearTimeout(state.pollTimer);
+        stopAutoRefresh();
         return;
       }
       if (mySeq !== reqSeq.overview) return;
-      nextPollMs = 30000;
+      shouldScheduleSyncPoll = state.wasSyncInProgress;
+      const settingsStatusEl = document.getElementById("settings-server-status");
+      if (settingsStatusEl) {
+        settingsStatusEl.textContent = "연결 확인 필요";
+        settingsStatusEl.className = "settings-server-val is-unhealthy";
+      }
       if (!state.overview) {
-        showToast(err?.message || "서버 상태를 불러오지 못했습니다. 잠시 후 자동 재시도합니다.", true);
+        showToast(err?.message || "서버 상태를 불러오지 못했습니다. 새로고침으로 다시 시도해 주세요.", true);
       }
     } finally {
       if (mySeq === reqSeq.overview) {
         clearTimeout(state.pollTimer);
-        state.pollTimer = setTimeout(() => {
-          loadOverview().catch(() => {});
-        }, nextPollMs);
+        state.pollTimer = null;
+        if (shouldScheduleSyncPoll) {
+          state.pollTimer = setTimeout(() => {
+            loadOverview().catch(() => {});
+          }, 2500);
+        }
       }
     }
   }
@@ -2886,15 +3203,132 @@
       }
     });
 
-    document.getElementById("btn-refresh-all").addEventListener("click", async () => {
-      await loadOverview();
-      switchTab(state.activeTab);
-      showToast("최신 상태로 새로고침했습니다.");
+    document.getElementById("btn-refresh-all").addEventListener("click", () => {
+      refreshDashboard({ manual: true }).catch(() => {});
     });
 
+    // 자동 갱신 주기 드롭다운 메뉴
+    const autoRefreshBtn = document.getElementById("auto-refresh-menu-btn");
+    const autoRefreshMenu = document.getElementById("auto-refresh-menu");
+    const refreshSplitGroup = document.getElementById("refresh-split-group");
+    if (autoRefreshBtn && autoRefreshMenu) {
+      autoRefreshBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleDropdownMenu(autoRefreshMenu, autoRefreshBtn, "autoRefresh");
+        if (refreshSplitGroup) {
+          refreshSplitGroup.classList.toggle("is-menu-open", !autoRefreshMenu.classList.contains("hidden"));
+        }
+      });
+      autoRefreshMenu.querySelectorAll(".auto-refresh-option").forEach((opt) => {
+        opt.addEventListener("click", () => {
+          startAutoRefresh(opt.dataset.autoRefreshSec);
+          closeAutoRefreshMenu();
+          const sec = state.autoRefreshSec;
+          showToast(sec > 0 ? `대시보드를 ${sec >= 60 ? `${sec / 60}분` : `${sec}초`}마다 자동 새로고침합니다.` : "자동 새로고침을 껐습니다.");
+        });
+      });
+      document.querySelectorAll(".mobile-auto-refresh-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          startAutoRefresh(btn.dataset.autoRefreshSec);
+          const sec = state.autoRefreshSec;
+          showToast(sec > 0 ? `대시보드를 ${sec >= 60 ? `${sec / 60}분` : `${sec}초`}마다 자동 새로고침합니다.` : "자동 새로고침을 껐습니다.");
+        });
+      });
+      const handleOutsideAutoRefresh = (e) => {
+        if (!e.target.closest(".auto-refresh-menu-wrap")) {
+          closeAutoRefreshMenu();
+        }
+      };
+      document.addEventListener("click", handleOutsideAutoRefresh);
+      document.addEventListener("pointerdown", handleOutsideAutoRefresh);
+    }
+    if (refreshSplitGroup) {
+      refreshSplitGroup.addEventListener("mouseenter", updateAutoRefreshCountdownTooltip);
+    }
+
+    // 설정 드롭다운 메뉴
+    const settingsBtn = document.getElementById("settings-menu-btn");
+    const settingsMenu = document.getElementById("settings-menu");
+    if (settingsBtn && settingsMenu) {
+      settingsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleDropdownMenu(settingsMenu, settingsBtn, "settings");
+      });
+      const handleOutsideSettings = (e) => {
+        if (!e.target.closest(".settings-menu-wrap")) {
+          closeSettingsMenu();
+        }
+      };
+      document.addEventListener("click", handleOutsideSettings);
+      document.addEventListener("pointerdown", handleOutsideSettings);
+    }
+
     document.getElementById("btn-theme-toggle").addEventListener("click", () => {
+      closeSettingsMenu();
       const cur = document.documentElement.getAttribute("data-theme") || "dark";
       applyTheme(cur === "light" ? "dark" : "light");
+    });
+
+    document.getElementById("btn-shortcut-help")?.addEventListener("click", () => {
+      closeSettingsMenu();
+      openShortcutModal(settingsBtn);
+    });
+
+    document.getElementById("menu-refresh-btn")?.addEventListener("click", () => {
+      closeSettingsMenu();
+      refreshDashboard({ manual: true }).catch(() => {});
+    });
+
+    document.getElementById("menu-logout-btn")?.addEventListener("click", () => {
+      closeSettingsMenu();
+      document.getElementById("btn-logout")?.click();
+    });
+
+    // 단축키 안내 모달 닫기 버튼 & 배경 클릭 닫기
+    const shortcutModal = document.getElementById("shortcut-modal");
+    document.querySelectorAll('[data-close-modal="shortcut-modal"]').forEach((btn) => {
+      btn.addEventListener("click", closeShortcutModal);
+    });
+    if (shortcutModal) {
+      let backdropDown = false;
+      shortcutModal.addEventListener("pointerdown", (e) => {
+        backdropDown = e.target === shortcutModal;
+      });
+      shortcutModal.addEventListener("click", (e) => {
+        if (backdropDown && e.target === shortcutModal) {
+          closeShortcutModal();
+        }
+        backdropDown = false;
+      });
+    }
+
+    // 탭 복귀 시 자동 갱신 주기가 경과했으면 즉시 동기화
+    document.addEventListener("visibilitychange", () => {
+      if (
+        state.autoRefreshSec > 0 &&
+        canRunAutoRefresh() &&
+        state.lastLoadedAt > 0 &&
+        Date.now() - state.lastLoadedAt >= state.autoRefreshSec * 1000
+      ) {
+        state.nextAutoRefreshAt = Date.now() + state.autoRefreshSec * 1000;
+        updateAutoRefreshCountdownTooltip();
+        refreshDashboard({ manual: false }).catch(() => {});
+      }
+    });
+
+    // WAI-ARIA tablist 좌/우 화살표 키보드 내비게이션
+    document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+      tablist.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]:not([disabled])'));
+        if (tabs.length < 2) return;
+        const curIdx = tabs.indexOf(document.activeElement);
+        if (curIdx === -1) return;
+        e.preventDefault();
+        const nextIdx = e.key === "ArrowRight" ? (curIdx + 1) % tabs.length : (curIdx - 1 + tabs.length) % tabs.length;
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      });
     });
 
     document.getElementById("btn-trigger-sync").addEventListener("click", async () => {
@@ -2974,6 +3408,8 @@
 
     document.getElementById("btn-logout").addEventListener("click", async () => {
       stopLogFollow();
+      stopAutoRefresh();
+      clearTimeout(state.pollTimer);
       try {
         const resp = await apiFetch("/api/auth/logout", { method: "POST" });
         if (resp.ok) {
@@ -3234,12 +3670,69 @@
       });
     }
 
-    // 전역 키보드 단축키 (Esc: 드로어 닫기, Alt+←/→: 드로어 이전/다음, /: 현재 탭 검색창 포커스)
+    // 전역 키보드 단축키 (?, /, r, 1~4, d, t, Alt+←/→, Esc, 모달 Tab 트랩)
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        closeStoreDrawer();
+      const modalOpen = isShortcutModalOpen();
+      if (modalOpen && e.key === "Tab") {
+        const modal = document.getElementById("shortcut-modal");
+        const focusables = Array.from(
+          modal.querySelectorAll('button:not([disabled]):not(.hidden), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])')
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (!modal.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          } else if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
         return;
       }
+
+      if (isImeComposing(e)) return;
+
+      if (e.key === "Escape") {
+        if (modalOpen) {
+          closeShortcutModal();
+          return;
+        }
+        const autoMenuEl = document.getElementById("auto-refresh-menu");
+        if (autoMenuEl && !autoMenuEl.classList.contains("hidden")) {
+          closeAutoRefreshMenu();
+          document.getElementById("auto-refresh-menu-btn")?.focus();
+          return;
+        }
+        const settingsMenuEl = document.getElementById("settings-menu");
+        if (settingsMenuEl && !settingsMenuEl.classList.contains("hidden")) {
+          closeSettingsMenu();
+          document.getElementById("settings-menu-btn")?.focus();
+          return;
+        }
+        if (state.currentDrawerStoreId) {
+          closeStoreDrawer();
+          return;
+        }
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl.tagName === "INPUT" && activeEl.type === "search") {
+          activeEl.blur();
+        }
+        return;
+      }
+
+      if (modalOpen) {
+        if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          closeShortcutModal();
+        }
+        return;
+      }
+
       if (state.currentDrawerStoreId && e.altKey && !e.ctrlKey && !e.metaKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
@@ -3252,20 +3745,24 @@
           return;
         }
       }
-      if (
-        e.key === "/" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !state.currentDrawerStoreId
-      ) {
-        const tag = (document.activeElement?.tagName || "").toUpperCase();
-        const isEditable =
-          tag === "INPUT" ||
-          tag === "TEXTAREA" ||
-          tag === "SELECT" ||
-          Boolean(document.activeElement?.isContentEditable);
-        if (isEditable) return;
+
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(document.activeElement?.isContentEditable);
+      if (isEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "?") {
+        e.preventDefault();
+        openShortcutModal();
+        return;
+      }
+
+      if (state.currentDrawerStoreId) return;
+
+      if (e.key === "/") {
         const searchIdMap = {
           runs: "run-changes-search",
           stores: "stores-search",
@@ -3277,6 +3774,38 @@
           e.preventDefault();
           targetInput.focus();
           targetInput.select();
+        }
+        return;
+      }
+
+      const lowerKey = e.key.toLowerCase();
+      if (!e.repeat && !e.shiftKey && (lowerKey === "r" || e.code === "KeyR")) {
+        e.preventDefault();
+        refreshDashboard({ manual: true }).catch(() => {});
+        return;
+      }
+
+      if (!e.repeat && !e.shiftKey && (lowerKey === "d" || e.code === "KeyD")) {
+        e.preventDefault();
+        document.getElementById("btn-toggle-distribution")?.click();
+        return;
+      }
+
+      if (!e.repeat && !e.shiftKey && (lowerKey === "t" || e.code === "KeyT")) {
+        e.preventDefault();
+        const cur = document.documentElement.getAttribute("data-theme") || "dark";
+        const next = cur === "light" ? "dark" : "light";
+        applyTheme(next);
+        showToast(next === "light" ? "라이트 모드로 전환했습니다." : "다크 모드로 전환했습니다.");
+        return;
+      }
+
+      if (!e.repeat && !e.shiftKey && ["1", "2", "3", "4"].includes(e.key)) {
+        const tabIdx = Number(e.key) - 1;
+        const targetTab = VALID_TABS[tabIdx];
+        if (targetTab && targetTab !== state.activeTab) {
+          e.preventDefault();
+          document.querySelector(`.tab-btn[data-tab="${targetTab}"]`)?.click();
         }
       }
     });
@@ -3296,6 +3825,7 @@
   // 초기화
   async function init() {
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+    startAutoRefresh(state.autoRefreshSec);
     syncPageSizeSelects();
     applyDistExpandUi();
     applyLogWrapUi();

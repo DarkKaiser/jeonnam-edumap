@@ -135,6 +135,7 @@ class AdminHTTPServer(ThreadingHTTPServer):
         self.history_store = history_store
         self.sync_state = sync_state
         self.build_meta = build_meta
+        self.started_monotonic: float = time.monotonic()
         self.authenticator = authenticator
         self.log_dir = log_dir
         self.scheduler = scheduler
@@ -1001,6 +1002,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             {
                 "serverTime": datetime.now(KST).isoformat(timespec="seconds"),
                 "serverStatus": server_status,
+                "uptimeSeconds": max(0, int(time.monotonic() - self.server.started_monotonic)),
                 "user": {
                     "username": session.username,
                     "csrfToken": session.csrf_token,
