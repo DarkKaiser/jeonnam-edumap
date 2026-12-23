@@ -56,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -71,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,6 +98,12 @@ import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.ui.common.StoreRowItem
 import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
 
+private enum class PendingDetailNavigationAction {
+    DISMISS,
+    OPEN_MAP_SETTINGS,
+    OPEN_SAME_BUILDING,
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StoreDetailSheet(
@@ -118,14 +126,28 @@ fun StoreDetailSheet(
     val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scrollState = rememberScrollState()
     val noteFocusRequester = remember { FocusRequester() }
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
     var isEditingNote by rememberSaveable(store.id) { mutableStateOf(false) }
     var draftNote by rememberSaveable(store.id) { mutableStateOf(note) }
     var showDiscardNoteDialog by remember { mutableStateOf(false) }
+    var pendingNavigationAction by remember { mutableStateOf<PendingDetailNavigationAction?>(null) }
     val hasUnsavedNoteChanges = isEditingNote && draftNote.trim() != note.trim()
+    val currentHasUnsavedNoteChanges by rememberUpdatedState(hasUnsavedNoteChanges)
+
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { targetValue ->
+            if (targetValue == SheetValue.Hidden && currentHasUnsavedNoteChanges) {
+                pendingNavigationAction = PendingDetailNavigationAction.DISMISS
+                showDiscardNoteDialog = true
+                false
+            } else {
+                true
+            }
+        },
+    )
 
     val showSheetSnackbar: (String, (() -> Unit)?) -> Unit = { message, onUndo ->
         coroutineScope.launch {
@@ -141,11 +163,20 @@ fun StoreDetailSheet(
         }
     }
 
-    val requestClose: () -> Unit = {
+    val executeNavigationAction: (PendingDetailNavigationAction?) -> Unit = { action ->
+        when (action) {
+            PendingDetailNavigationAction.OPEN_MAP_SETTINGS -> onOpenMapSettings?.invoke()
+            PendingDetailNavigationAction.OPEN_SAME_BUILDING -> onOpenSameBuildingStores?.invoke()
+            PendingDetailNavigationAction.DISMISS, null -> onDismiss()
+        }
+    }
+
+    val requestNavigationAction: (PendingDetailNavigationAction) -> Unit = { action ->
         if (hasUnsavedNoteChanges) {
+            pendingNavigationAction = action
             showDiscardNoteDialog = true
         } else {
-            onDismiss()
+            executeNavigationAction(action)
         }
     }
 
@@ -171,11 +202,11 @@ fun StoreDetailSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = requestClose,
+        onDismissRequest = { requestNavigationAction(PendingDetailNavigationAction.DISMISS) },
         sheetState = sheetState,
     ) {
         BackHandler(enabled = hasUnsavedNoteChanges) {
-            showDiscardNoteDialog = true
+            requestNavigationAction(PendingDetailNavigationAction.DISMISS)
         }
 
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -383,7 +414,7 @@ fun StoreDetailSheet(
                     )
                     if (onOpenMapSettings != null) {
                         TextButton(
-                            onClick = onOpenMapSettings,
+                            onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
@@ -514,7 +545,7 @@ fun StoreDetailSheet(
                 )
                 if (!store.hasLocation && onOpenMapSettings != null) {
                     TextButton(
-                        onClick = onOpenMapSettings,
+                        onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
@@ -563,7 +594,7 @@ fun StoreDetailSheet(
             if (sameBuildingStores.size > 1 && onOpenSameBuildingStores != null) {
                 Spacer(modifier = Modifier.height(12.dp))
                 FilledTonalButton(
-                    onClick = onOpenSameBuildingStores,
+                    onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_SAME_BUILDING) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -718,20 +749,35 @@ fun StoreDetailSheet(
     }
 
     if (showDiscardNoteDialog) {
+        val actionToRun = pendingNavigationAction
+        val isClosing = actionToRun == null || actionToRun == PendingDetailNavigationAction.DISMISS
         AlertDialog(
-            onDismissRequest = { showDiscardNoteDialog = false },
+            onDismissRequest = {
+                showDiscardNoteDialog = false
+                pendingNavigationAction = null
+                coroutineScope.launch { runCatching { sheetState.show() } }
+            },
             title = { Text("작성 중인 메모가 있습니다") },
-            text = { Text("변경한 내용을 저장하지 않고 상세 화면을 닫을까요?") },
+            text = {
+                Text(
+                    if (isClosing) {
+                        "변경한 내용을 저장하지 않고 상세 화면을 닫을까요?"
+                    } else {
+                        "변경한 내용을 저장하지 않고 다른 화면으로 이동할까요?"
+                    },
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showDiscardNoteDialog = false
+                        pendingNavigationAction = null
                         onSaveNote?.invoke(draftNote)
                         isEditingNote = false
-                        onDismiss()
+                        executeNavigationAction(actionToRun)
                     },
                 ) {
-                    Text("저장 후 닫기")
+                    Text(if (isClosing) "저장 후 닫기" else "저장 후 이동")
                 }
             },
             dismissButton = {
@@ -739,14 +785,21 @@ fun StoreDetailSheet(
                     TextButton(
                         onClick = {
                             showDiscardNoteDialog = false
+                            pendingNavigationAction = null
                             draftNote = note
                             isEditingNote = false
-                            onDismiss()
+                            executeNavigationAction(actionToRun)
                         },
                     ) {
                         Text("버리기", color = MaterialTheme.colorScheme.error)
                     }
-                    TextButton(onClick = { showDiscardNoteDialog = false }) {
+                    TextButton(
+                        onClick = {
+                            showDiscardNoteDialog = false
+                            pendingNavigationAction = null
+                            coroutineScope.launch { runCatching { sheetState.show() } }
+                        },
+                    ) {
                         Text("계속 작성")
                     }
                 }

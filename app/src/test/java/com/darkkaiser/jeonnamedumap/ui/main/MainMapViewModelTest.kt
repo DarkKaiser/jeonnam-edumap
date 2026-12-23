@@ -633,6 +633,9 @@ class MainMapViewModelTest {
         override suspend fun recordRecentViewedStore(storeId: String) {
             recentViewedFlow.value = (listOf(storeId) + recentViewedFlow.value.filterNot { it == storeId }).take(10)
         }
+        override suspend fun restoreRecentViewedStores(storeIds: List<String>) {
+            recentViewedFlow.value = storeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        }
         override suspend fun clearRecentViewedStores() {
             recentViewedFlow.value = emptyList()
         }

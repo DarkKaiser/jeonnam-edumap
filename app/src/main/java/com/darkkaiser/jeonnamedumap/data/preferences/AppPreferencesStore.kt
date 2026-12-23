@@ -24,6 +24,7 @@ interface AppPreferencesStore {
     suspend fun setMapVisualStyle(style: MapVisualStyle)
     suspend fun setTravelMode(mode: TravelMode)
     suspend fun recordRecentViewedStore(storeId: String)
+    suspend fun restoreRecentViewedStores(storeIds: List<String>)
     suspend fun clearRecentViewedStores()
 }
 
@@ -83,6 +84,17 @@ class DataStoreAppPreferencesStore @Inject constructor(
             val current = parseStoreIdList(prefs[KEY_RECENT_VIEWED_STORE_IDS])
             val updated = (listOf(trimmed) + current.filterNot { it == trimmed }).take(MAX_RECENT_VIEWED)
             prefs[KEY_RECENT_VIEWED_STORE_IDS] = updated.joinToString(ID_SEPARATOR)
+        }
+    }
+
+    override suspend fun restoreRecentViewedStores(storeIds: List<String>) {
+        val cleaned = storeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_RECENT_VIEWED)
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(KEY_RECENT_VIEWED_STORE_IDS)
+            } else {
+                prefs[KEY_RECENT_VIEWED_STORE_IDS] = cleaned.joinToString(ID_SEPARATOR)
+            }
         }
     }
 

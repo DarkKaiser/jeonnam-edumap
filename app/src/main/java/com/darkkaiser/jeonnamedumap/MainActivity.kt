@@ -379,10 +379,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestLocationPermissions(fromUserAction: Boolean) {
-        if (fromUserAction && hasRequestedInitialLocationPermission && !canShowLocationRationale()) {
-            showLocationSettingsDialog = true
-            return
-        }
         hasRequestedInitialLocationPermission = true
         lastPermissionRequestFromUser = fromUserAction
         permissionLauncher.launch(

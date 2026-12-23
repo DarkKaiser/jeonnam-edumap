@@ -176,6 +176,49 @@ object ExternalMapIntents {
         }
     }
 
+    fun shareStoreList(
+        context: Context,
+        title: String,
+        stores: List<Store>,
+        storeNotes: Map<String, String> = emptyMap(),
+    ) {
+        if (stores.isEmpty()) return
+        val shareText = buildString {
+            appendLine("[전남학생교육수당 사용처] $title (${stores.size}곳)")
+            appendLine()
+            stores.forEachIndexed { index, store ->
+                val note = storeNotes[store.id]?.trim().orEmpty()
+                append("${index + 1}. ${store.name} (${store.category.displayName})")
+                if (store.address.isNotBlank()) {
+                    appendLine()
+                    append("   ${store.address}")
+                } else {
+                    appendLine()
+                    append("   ${store.sigungu}")
+                }
+                if (!store.phone.isNullOrBlank()) {
+                    append(" · ${store.phone}")
+                }
+                if (note.isNotEmpty()) {
+                    appendLine()
+                    append("   메모: $note")
+                }
+                if (index < stores.lastIndex) {
+                    appendLine()
+                    appendLine()
+                }
+            }
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "사용처 목록 공유"))
+        }
+    }
+
     private fun placeSearchKeyword(store: Store): String {
         return if (store.sigungu == "전남 외") store.name else "${store.sigungu} ${store.name}"
     }

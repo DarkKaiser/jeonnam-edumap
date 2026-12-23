@@ -149,6 +149,7 @@ import com.darkkaiser.jeonnamedumap.ui.menu.AppMenuDrawerSheet
 import com.darkkaiser.jeonnamedumap.ui.menu.BookmarksSheet
 import com.darkkaiser.jeonnamedumap.ui.search.SearchOverlayScreen
 import com.darkkaiser.jeonnamedumap.ui.splash.SplashScreen
+import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
@@ -186,8 +187,13 @@ fun MainScreen(
     val hasPreviewCard = uiState.previewStore != null
 
     val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val fontScale = LocalConfiguration.current.fontScale.coerceIn(1.0f, 1.4f)
+    val configuration = LocalConfiguration.current
+    val fontScale = configuration.fontScale.coerceIn(1.0f, 1.4f)
+    val isCompactHeight = configuration.screenHeightDp < 520
     val dynamicSheetPeekHeight = (86.dp * fontScale.coerceAtMost(1.22f)) + navBottomDp
+    val hasGeocodedMatchingResult = remember(uiState.searchResults) {
+        uiState.searchResults.any { it.hasLocation }
+    }
 
     val activeSnackbarHostState = if (uiState.isSearchActive) searchSnackbarHostState else snackbarHostState
 
@@ -355,6 +361,8 @@ fun MainScreen(
                         filterResetKey = uiState.filter,
                         sortOptionLabel = uiState.filter.sortOption.label,
                         hasActiveFilters = uiState.filter.hasActiveFilters,
+                        totalMatchingCount = uiState.searchResults.size,
+                        hasGeocodedMatchingResult = hasGeocodedMatchingResult,
                         hasUserLocation = uiState.userLocation != null,
                         isExpanded = isSheetExpanded,
                         onToggleExpand = {
@@ -368,6 +376,14 @@ fun MainScreen(
                         },
                         onToggleSort = viewModel::toggleSortOption,
                         onRequestLocationForSort = showLocationForSortSnackbar,
+                        onFitMatchingStores = {
+                            coroutineScope.launch { scaffoldState.bottomSheetState.partialExpand() }
+                            viewModel.fitCameraToSearchResults()
+                        },
+                        onOpenSearchResults = {
+                            coroutineScope.launch { scaffoldState.bottomSheetState.partialExpand() }
+                            viewModel.setSearchActive(true)
+                        },
                         onClearAllFilters = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.clearAllFilters()
@@ -529,11 +545,18 @@ fun MainScreen(
                             }
                         }
 
-                        // 광역(시·군) 또는 클러스터 단계에서만 지도 상단에 가벼운 확대 안내 배지 노출 (상세 핀 모드에서는 자동 숨김)
-                        val zoomHintText = when (uiState.displayMode) {
-                            MapDisplayMode.SIGUNGU_BADGE -> "시·군을 누르거나 확대하면 사용처가 표시돼요"
-                            MapDisplayMode.CLUSTER -> "지도를 더 확대하면 사용처 이름이 표시돼요"
-                            MapDisplayMode.INDIVIDUAL_PIN -> null
+                        // 광역(시·군) 또는 클러스터 단계, 또는 현재 영역 0건일 때 탈출/확대 안내 배지 노출
+                        val hasOtherRegionMatches = uiState.storesInBounds.isEmpty() &&
+                            uiState.filter.hasActiveFilters &&
+                            uiState.searchResults.isNotEmpty()
+                        val zoomHintText = when {
+                            hasOtherRegionMatches ->
+                                "다른 지역에 ${uiState.searchResults.size}곳 있음 · 이동"
+                            uiState.displayMode == MapDisplayMode.SIGUNGU_BADGE ->
+                                "시·군을 누르거나 확대하면 사용처가 표시돼요"
+                            uiState.displayMode == MapDisplayMode.CLUSTER ->
+                                "지도를 더 확대하면 사용처 이름이 표시돼요"
+                            else -> null
                         }
                         AnimatedVisibility(
                             visible = zoomHintText != null && !isOffline && !hasPreviewCard,
@@ -549,13 +572,25 @@ fun MainScreen(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
-                                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
+                                            color = if (hasOtherRegionMatches) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.94f)
+                                            } else {
+                                                MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f)
+                                            },
                                             shadowElevation = 2.dp,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    viewModel.requestZoomIn()
+                                                    if (hasOtherRegionMatches) {
+                                                        if (hasGeocodedMatchingResult) {
+                                                            viewModel.fitCameraToSearchResults()
+                                                        } else {
+                                                            viewModel.setSearchActive(true)
+                                                        }
+                                                    } else {
+                                                        viewModel.requestZoomIn()
+                                                    }
                                                 },
                                         ) {
                                             Row(
@@ -564,16 +599,28 @@ fun MainScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.Add,
+                                                    imageVector = if (hasOtherRegionMatches) {
+                                                        Icons.Outlined.Public
+                                                    } else {
+                                                        Icons.Filled.Add
+                                                    },
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                                    tint = if (hasOtherRegionMatches) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.inverseOnSurface
+                                                    },
                                                     modifier = Modifier.size(13.dp),
                                                 )
                                                 Text(
                                                     text = zoomHintText,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (hasOtherRegionMatches) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.inverseOnSurface
+                                                    },
+                                                    fontWeight = if (hasOtherRegionMatches) FontWeight.SemiBold else FontWeight.Medium,
                                                 )
                                             }
                                         }
@@ -590,22 +637,28 @@ fun MainScreen(
                         16.dp
                     }
 
-                    // 좌측 하단 한 손용 지도 확대/축소(+/-) 컨트롤 (48dp 터치 영역 준수)
-                    MapZoomControls(
-                        onZoomIn = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.requestZoomIn()
-                        },
-                        onZoomOut = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.requestZoomOut()
-                        },
+                    // 좌측 하단 한 손용 지도 확대/축소(+/-) 컨트롤 (프리뷰 카드·컴팩트 높이에서는 겹침 방지를 위해 숨김)
+                    AnimatedVisibility(
+                        visible = !hasPreviewCard && !isCompactHeight,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(start = 16.dp, bottom = controlsBottomOffset),
-                    )
+                    ) {
+                        MapZoomControls(
+                            onZoomIn = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.requestZoomIn()
+                            },
+                            onZoomOut = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.requestZoomOut()
+                            },
+                        )
+                    }
 
-                    // 우측 하단 지도 컨트롤 (지도뷰/스카이뷰 원탭 전환 + 내 위치)
+                    // 우측 하단 지도 컨트롤 (프리뷰 카드·컴팩트 높이에서는 뷰 전환 토글을 숨겨 상단 오버레이와 겹침 방지)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -613,21 +666,33 @@ fun MainScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        MapViewModeToggle(
-                            selectedStyle = uiState.mapVisualStyle,
-                            onSelectStyle = { style ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.setMapVisualStyle(style)
-                            },
-                        )
+                        AnimatedVisibility(
+                            visible = !hasPreviewCard && !isCompactHeight,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            MapViewModeToggle(
+                                selectedStyle = uiState.mapVisualStyle,
+                                onSelectStyle = { style ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setMapVisualStyle(style)
+                                },
+                            )
+                        }
 
-                        MyLocationFab(
-                            locationStatus = locationStatus,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onMyLocationAction()
-                            },
-                        )
+                        AnimatedVisibility(
+                            visible = !isCompactHeight || !hasPreviewCard,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            MyLocationFab(
+                                locationStatus = locationStatus,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onMyLocationAction()
+                                },
+                            )
+                        }
                     }
 
                     // 핀 1차 탭 시 표시되는 경량 플로팅 요약 카드 (지도 조작 유지 + 이전/다음 탐색 + 원탭 길찾기)
@@ -705,6 +770,8 @@ fun MainScreen(
                     onClearBookmarked = {
                         if (uiState.filter.onlyBookmarked) viewModel.toggleOnlyBookmarked()
                     },
+                    onOpenSigunguPicker = { viewModel.setShowSigunguPicker(true) },
+                    onOpenCategoryPicker = { viewModel.setShowCategoryPicker(true) },
                     onClearAllFilters = viewModel::clearAllFilters,
                     onQueryChange = viewModel::onQueryChanged,
                     onSubmitSearch = viewModel::onSearchSubmit,
@@ -721,7 +788,15 @@ fun MainScreen(
                             }
                         }
                     },
-                    onClearRecentViewed = viewModel::clearRecentViewedStores,
+                    onClearRecentViewed = {
+                        val snapshot = uiState.recentViewedStores.map { it.id }
+                        viewModel.clearRecentViewedStores()
+                        if (snapshot.isNotEmpty()) {
+                            showUndoSnackbar("최근 본 사용처 기록을 비웠습니다.") {
+                                viewModel.restoreRecentViewedStores(snapshot)
+                            }
+                        }
+                    },
                     onStoreClick = { store -> viewModel.onStoreSelected(store, moveCamera = true) },
                     onToggleBookmark = { storeId ->
                         val target = uiState.searchResults.firstOrNull { it.id == storeId }
@@ -833,6 +908,14 @@ fun MainScreen(
                     onToggleBookmark = { store -> viewModel.toggleBookmark(store.id) },
                     onQuickDirections = handleQuickDirections,
                     onClearRecentViewed = viewModel::clearRecentViewedStores,
+                    onRestoreRecentViewed = viewModel::restoreRecentViewedStores,
+                    onShowAllOnMap = { targetStores, isBookmarkTab, category ->
+                        viewModel.fitCameraToStores(
+                            stores = targetStores,
+                            applyBookmarkedFilter = isBookmarkTab,
+                            category = category,
+                        )
+                    },
                     onDismiss = { viewModel.setShowBookmarksSheet(false) },
                 )
             }
@@ -1203,10 +1286,25 @@ private fun FilterChipBar(
     onOpenCategoryPicker: () -> Unit,
     onCategoryToggle: (StoreCategory) -> Unit,
 ) {
-    val categorySummaryLabel = if (selectedCategories.isEmpty()) {
-        "업종 12종"
-    } else {
-        "업종 · ${selectedCategories.size}"
+    val isDark = LocalIsDarkTheme.current
+    val orderedCategories = remember(selectedCategories) {
+        StoreCategory.officialCategories.sortedByDescending { it in selectedCategories }
+    }
+    val categorySummaryLabel = when (selectedCategories.size) {
+        0 -> "업종 12종"
+        1 -> StoreCategory.officialCategories.firstOrNull { it in selectedCategories }?.shortLabel
+            ?: "업종 · 1"
+        else -> {
+            val firstLabel = StoreCategory.officialCategories
+                .firstOrNull { it in selectedCategories }
+                ?.shortLabel
+                .orEmpty()
+            if (firstLabel.isNotBlank()) {
+                "$firstLabel 외 ${selectedCategories.size - 1}"
+            } else {
+                "업종 · ${selectedCategories.size}"
+            }
+        }
     }
 
     LazyRow(
@@ -1274,12 +1372,14 @@ private fun FilterChipBar(
                 leadingIcon = Icons.Outlined.Category,
             )
         }
-        items(StoreCategory.officialCategories, key = { it.code }) { category ->
+        items(orderedCategories, key = { it.code }) { category ->
+            val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
             MapOverlayFilterChip(
                 selected = category in selectedCategories,
                 onClick = { onCategoryToggle(category) },
                 label = category.shortLabel,
                 leadingIcon = category.icon,
+                leadingIconTint = categoryColor,
             )
         }
     }
@@ -1294,6 +1394,7 @@ private fun MapOverlayFilterChip(
     onClick: () -> Unit,
     label: String,
     leadingIcon: ImageVector? = null,
+    leadingIconTint: Color? = null,
 ) {
     FilterChip(
         selected = selected,
@@ -1317,7 +1418,7 @@ private fun MapOverlayFilterChip(
         colors = FilterChipDefaults.filterChipColors(
             containerColor = MaterialTheme.colorScheme.surface,
             labelColor = MaterialTheme.colorScheme.onSurface,
-            iconColor = MaterialTheme.colorScheme.primary,
+            iconColor = leadingIconTint ?: MaterialTheme.colorScheme.primary,
             selectedContainerColor = MaterialTheme.colorScheme.primary,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
             selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
@@ -1345,11 +1446,15 @@ private fun StoreListBottomSheetContent(
     filterResetKey: Any,
     sortOptionLabel: String,
     hasActiveFilters: Boolean,
+    totalMatchingCount: Int = 0,
+    hasGeocodedMatchingResult: Boolean = false,
     hasUserLocation: Boolean,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onToggleSort: () -> Unit,
     onRequestLocationForSort: () -> Unit,
+    onFitMatchingStores: () -> Unit = {},
+    onOpenSearchResults: () -> Unit = {},
     onClearAllFilters: () -> Unit,
     onResetToJeonnamOverview: () -> Unit,
     onMoveToMyLocation: () -> Unit,
@@ -1358,7 +1463,7 @@ private fun StoreListBottomSheetContent(
     onQuickDirections: (Store) -> Unit,
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val expandedSheetHeight = (screenHeightDp * 0.72f).dp.coerceIn(360.dp, 640.dp)
+    val expandedSheetHeight = (screenHeightDp * 0.72f).dp.coerceIn(220.dp, 640.dp)
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val showScrollToTop by remember {
@@ -1437,14 +1542,19 @@ private fun StoreListBottomSheetContent(
         HorizontalDivider()
 
         if (stores.isEmpty()) {
+            val hasOtherRegionMatches = hasActiveFilters && totalMatchingCount > 0
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "현재 지도 영역에 조건과 일치하는 사용처가 없습니다.\n지도를 이동하거나 필터를 조정해 보세요.",
+                    text = if (hasOtherRegionMatches) {
+                        "현재 지도 영역에는 사용처가 없지만,\n다른 지역에 조건 일치 사용처가 ${totalMatchingCount}곳 있어요."
+                    } else {
+                        "현재 지도 영역에 조건과 일치하는 사용처가 없습니다.\n지도를 이동하거나 필터를 조정해 보세요."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -1454,15 +1564,49 @@ private fun StoreListBottomSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (hasActiveFilters) {
-                        Button(onClick = onClearAllFilters) {
+                    if (hasOtherRegionMatches && hasGeocodedMatchingResult) {
+                        Button(onClick = onFitMatchingStores) {
                             Icon(
-                                imageVector = Icons.Filled.RestartAlt,
+                                imageVector = Icons.Outlined.Map,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("필터 초기화")
+                            Text("일치 사용처 위치로 이동")
+                        }
+                    }
+                    if (hasOtherRegionMatches) {
+                        FilledTonalButton(onClick = onOpenSearchResults) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("전체 목록 보기")
+                        }
+                    }
+                    if (hasActiveFilters) {
+                        if (hasOtherRegionMatches) {
+                            OutlinedButton(onClick = onClearAllFilters) {
+                                Icon(
+                                    imageVector = Icons.Filled.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("필터 초기화")
+                            }
+                        } else {
+                            Button(onClick = onClearAllFilters) {
+                                Icon(
+                                    imageVector = Icons.Filled.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("필터 초기화")
+                            }
                         }
                     }
                     OutlinedButton(onClick = onResetToJeonnamOverview) {
@@ -1747,7 +1891,8 @@ private fun CategoryPickerSheet(
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val maxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(240.dp, 400.dp)
+    val isDark = LocalIsDarkTheme.current
+    val maxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(220.dp, 400.dp)
     val numberFormat = remember { NumberFormat.getNumberInstance(Locale.KOREA) }
     val regionScopeLabel = selectedSigungu ?: "전남 전체"
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1794,6 +1939,7 @@ private fun CategoryPickerSheet(
                     val isSelected = category in selectedCategories
                     val count = categoryCounts[category] ?: 0
                     val isEmpty = count == 0 && categoryCounts.isNotEmpty()
+                    val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
                     FilterChip(
                         selected = isSelected,
                         onClick = { onToggle(category) },
@@ -1807,7 +1953,7 @@ private fun CategoryPickerSheet(
                                 } else if (isEmpty) {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                                 } else {
-                                    MaterialTheme.colorScheme.primary
+                                    categoryColor
                                 },
                             )
                         },

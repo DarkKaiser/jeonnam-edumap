@@ -918,6 +918,49 @@ class MainMapViewModel @Inject constructor(
         }
     }
 
+    fun restoreRecentViewedStores(storeIds: List<String>) {
+        if (storeIds.isEmpty()) return
+        viewModelScope.launch {
+            appPreferencesStore.restoreRecentViewedStores(storeIds)
+        }
+    }
+
+    /**
+     * 즐겨찾기·메모·최근 본 목록 등 전달받은 사용처들이 모두 보이도록 지도 카메라를 맞춘다.
+     */
+    fun fitCameraToStores(
+        stores: List<Store>,
+        applyBookmarkedFilter: Boolean = false,
+        category: StoreCategory? = null,
+    ) {
+        val geocodedPoints = stores.mapNotNull { store ->
+            val lat = store.latitude ?: return@mapNotNull null
+            val lng = store.longitude ?: return@mapNotNull null
+            LatLngPoint(lat, lng)
+        }
+        if (applyBookmarkedFilter) {
+            filterState.update { current ->
+                current.copy(
+                    query = "",
+                    selectedSigungu = null,
+                    selectedCategories = setOfNotNull(category),
+                    onlyBookmarked = true,
+                )
+            }
+        }
+        overlayState.update { current ->
+            current.copy(
+                showBookmarksSheet = false,
+                isSearchActive = false,
+                pendingBoundsCommand = if (geocodedPoints.isNotEmpty()) {
+                    CameraBoundsCommand(points = geocodedPoints)
+                } else {
+                    current.pendingBoundsCommand
+                },
+            )
+        }
+    }
+
     fun openSameBuildingStores(stores: List<Store>) {
         if (stores.size <= 1) return
         overlayState.update {

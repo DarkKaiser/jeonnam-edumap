@@ -35,7 +35,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.LocationCity
 import androidx.compose.material.icons.outlined.LocationOff
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Search
@@ -115,6 +117,8 @@ fun SearchOverlayScreen(
     onClearSigungu: () -> Unit = {},
     onRemoveCategory: (StoreCategory) -> Unit = {},
     onClearBookmarked: () -> Unit = {},
+    onOpenSigunguPicker: () -> Unit = {},
+    onOpenCategoryPicker: () -> Unit = {},
     onClearAllFilters: (() -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
@@ -127,9 +131,10 @@ fun SearchOverlayScreen(
     onQuickDirections: ((Store) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
-    val shouldShowResults = query.isNotBlank() || showResultsWhenBlank
     val hasFilterChips = onlyBookmarked || selectedSigungu != null || selectedCategories.isNotEmpty()
     val hasAnyFilter = hasFilterChips || query.isNotBlank()
+    var showFilterResults by rememberSaveable { mutableStateOf(false) }
+    val shouldShowResults = query.isNotBlank() || showResultsWhenBlank || (hasFilterChips && showFilterResults)
     var onlyUngeocoded by rememberSaveable { mutableStateOf(false) }
     val ungeocodedCount = remember(results) { results.count { !it.hasLocation } }
     val displayedResults = remember(results, onlyUngeocoded) {
@@ -142,6 +147,12 @@ fun SearchOverlayScreen(
     val resultsListState = rememberLazyListState()
     val showScrollToTop by remember {
         derivedStateOf { resultsListState.firstVisibleItemIndex >= 4 }
+    }
+
+    LaunchedEffect(hasFilterChips) {
+        if (!hasFilterChips) {
+            showFilterResults = false
+        }
     }
 
     LaunchedEffect(resultsListState.isScrollInProgress) {
@@ -157,7 +168,7 @@ fun SearchOverlayScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!showResultsWhenBlank) {
+        if (!showResultsWhenBlank && query.isBlank()) {
             focusRequester.requestFocus()
             keyboardController?.show()
         }
@@ -212,78 +223,109 @@ fun SearchOverlayScreen(
                 )
             }
 
-            // 활성 필터 즉시 해제 칩 바
-            if (hasFilterChips) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                ) {
-                    if (onlyBookmarked) {
-                        item(key = "filter_bookmarked") {
-                            InputChip(
-                                selected = true,
-                                onClick = onClearBookmarked,
-                                label = { Text("즐겨찾기") },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "즐겨찾기 필터 해제",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    if (selectedSigungu != null) {
-                        item(key = "filter_sigungu") {
-                            InputChip(
-                                selected = true,
-                                onClick = onClearSigungu,
-                                label = { Text(selectedSigungu) },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "지역 필터 해제",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    items(
-                        StoreCategory.officialCategories.filter { it in selectedCategories },
-                        key = { "filter_cat_${it.code}" },
-                    ) { category ->
-                        InputChip(
-                            selected = true,
-                            onClick = { onRemoveCategory(category) },
-                            label = { Text(category.shortLabel) },
-                            trailingIcon = {
+            // 필터 추가 및 활성 필터 즉시 해제 칩 바
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                if (selectedSigungu == null) {
+                    item(key = "add_sigungu_filter") {
+                        AssistChip(
+                            onClick = {
+                                keyboardController?.hide()
+                                onOpenSigunguPicker()
+                            },
+                            label = { Text("지역") },
+                            leadingIcon = {
                                 Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "${category.shortLabel} 필터 해제",
+                                    imageVector = Icons.Outlined.LocationCity,
+                                    contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
                         )
                     }
-                    if (onClearAllFilters != null) {
-                        item(key = "filter_clear_all") {
-                            TextButton(
-                                onClick = onClearAllFilters,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Text("모두 해제", style = MaterialTheme.typography.labelMedium)
-                            }
+                } else {
+                    item(key = "filter_sigungu") {
+                        InputChip(
+                            selected = true,
+                            onClick = onClearSigungu,
+                            label = { Text(selectedSigungu) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "지역 필터 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                item(key = "add_category_filter") {
+                    AssistChip(
+                        onClick = {
+                            keyboardController?.hide()
+                            onOpenCategoryPicker()
+                        },
+                        label = { Text(if (selectedCategories.isEmpty()) "업종" else "업종 추가") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Category,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+                if (onlyBookmarked) {
+                    item(key = "filter_bookmarked") {
+                        InputChip(
+                            selected = true,
+                            onClick = onClearBookmarked,
+                            label = { Text("즐겨찾기") },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "즐겨찾기 필터 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                items(
+                    StoreCategory.officialCategories.filter { it in selectedCategories },
+                    key = { "filter_cat_${it.code}" },
+                ) { category ->
+                    InputChip(
+                        selected = true,
+                        onClick = { onRemoveCategory(category) },
+                        label = { Text(category.shortLabel) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "${category.shortLabel} 필터 해제",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+                if (hasFilterChips && onClearAllFilters != null) {
+                    item(key = "filter_clear_all") {
+                        TextButton(
+                            onClick = onClearAllFilters,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Text("모두 해제", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
-                HorizontalDivider()
             }
+            HorizontalDivider()
 
             if (!shouldShowResults) {
                 Column(
@@ -291,6 +333,32 @@ fun SearchOverlayScreen(
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
                 ) {
+                    if (hasFilterChips) {
+                        val filterCountText = if (results.size >= MainMapViewModel.SEARCH_RESULT_LIMIT) {
+                            "${MainMapViewModel.SEARCH_RESULT_LIMIT}곳 이상"
+                        } else {
+                            "${results.size}곳"
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                showFilterResults = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .defaultMinSize(minHeight = 46.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("선택한 필터 사용처 $filterCountText 바로 보기")
+                        }
+                        HorizontalDivider()
+                    }
                     // 최근 검색어 (행 단위 리스트로 48dp 삭제 터치 영역을 분리해 오탭 방지)
                     if (recentSearches.isNotEmpty()) {
                         Column(

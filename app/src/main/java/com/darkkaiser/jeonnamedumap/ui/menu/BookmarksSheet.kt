@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -20,12 +22,16 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -45,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +59,7 @@ import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.ui.common.StoreRowItem
+import com.darkkaiser.jeonnamedumap.ui.detail.ExternalMapIntents
 import com.darkkaiser.jeonnamedumap.ui.detail.icon
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,8 +73,11 @@ fun BookmarksSheet(
     onToggleBookmark: (Store) -> Unit,
     onQuickDirections: ((Store) -> Unit)? = null,
     onClearRecentViewed: () -> Unit = {},
+    onRestoreRecentViewed: (List<String>) -> Unit = {},
+    onShowAllOnMap: (stores: List<Store>, isBookmarkTab: Boolean, category: StoreCategory?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedCategoryCode by rememberSaveable(selectedTab) { mutableStateOf<String?>(null) }
     val selectedCategory = remember(selectedCategoryCode) {
@@ -88,7 +99,19 @@ fun BookmarksSheet(
         val cat = selectedCategory
         if (cat == null) baseStores else baseStores.filter { it.category == cat }
     }
-    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(260.dp, 460.dp)
+    val hasGeocodedActiveStore = remember(activeStores) {
+        activeStores.any { it.hasLocation }
+    }
+    val shareTitle = remember(selectedTab, selectedCategory) {
+        val tabName = when (selectedTab) {
+            0 -> "내 즐겨찾기"
+            1 -> "메모한 사용처"
+            else -> "최근 본 사용처"
+        }
+        val cat = selectedCategory
+        if (cat != null) "$tabName · ${cat.shortLabel}" else tabName
+    }
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(240.dp, 460.dp)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -126,7 +149,25 @@ fun BookmarksSheet(
                     )
                 }
                 if (selectedTab == 2 && recentViewedStores.isNotEmpty()) {
-                    TextButton(onClick = onClearRecentViewed) {
+                    TextButton(
+                        onClick = {
+                            val snapshot = recentViewedStores.map { it.id }
+                            onClearRecentViewed()
+                            if (snapshot.isNotEmpty()) {
+                                coroutineScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "최근 본 사용처 기록을 비웠습니다.",
+                                        actionLabel = "실행 취소",
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        onRestoreRecentViewed(snapshot)
+                                    }
+                                }
+                            }
+                        },
+                    ) {
                         Text("비우기", style = MaterialTheme.typography.labelMedium)
                     }
                 }
@@ -184,6 +225,57 @@ fun BookmarksSheet(
                             },
                             label = { Text("${category.shortLabel} ($count)") },
                         )
+                    }
+                }
+            }
+
+            if (activeStores.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hasGeocodedActiveStore) {
+                        FilledTonalButton(
+                            onClick = {
+                                onShowAllOnMap(activeStores, selectedTab == 0, selectedCategory)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Map,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("지도에서 모두 보기", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            ExternalMapIntents.shareStoreList(
+                                context = context,
+                                title = shareTitle,
+                                stores = activeStores,
+                                storeNotes = storeNotes,
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(if (hasGeocodedActiveStore) 0.72f else 1f)
+                            .defaultMinSize(minHeight = 40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("목록 공유", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
