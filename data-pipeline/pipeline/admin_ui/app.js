@@ -837,6 +837,11 @@
   const COPY_HINT_ICON_SVG = `<span class="copy-hint" aria-hidden="true"><svg class="copy-hint-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>`;
   const BTN_ICON_COPY = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
   const BTN_ICON_PIN = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`;
+  const BTN_ICON_UNPIN = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"></line><line x1="12" y1="17" x2="12" y2="22"></line><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h12"></path><path d="M15 9.34V6h1a2 2 0 0 0 0-4H7.89"></path></svg>`;
+  const BTN_ICON_REFRESH = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>`;
+  const BTN_ICON_SEARCH = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
+  const SEG_ICON_SEARCH = `<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
+  const SEG_ICON_CROSSHAIR = `<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="22" y1="12" x2="18" y2="12"></line><line x1="6" y1="12" x2="2" y2="12"></line><line x1="12" y1="6" x2="12" y2="2"></line><line x1="12" y1="22" x2="12" y2="18"></line></svg>`;
 
   function buildMapLinks(item, { extended = false } = {}) {
     const name = item.name || "";
@@ -2474,7 +2479,6 @@
     const clearBtn = document.getElementById("btn-clear-manual-coords");
     const retryBtn = document.getElementById("btn-single-geocode-retry");
     const previewBtn = document.getElementById("btn-custom-geocode-preview");
-    const customBtn = document.getElementById("btn-custom-geocode-search");
     const applyPreviewBtn = document.getElementById("btn-apply-preview-coords");
     const syncWarnEl = document.getElementById("drawer-sync-warning");
 
@@ -2485,25 +2489,23 @@
       saveBtn.disabled = blockWrite;
       const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
       saveLabel.textContent = isDeleted
-        ? "수동 좌표로 고정 (앱 배포 제외)"
-        : "수동 좌표로 고정 (앱에 즉시 반영)";
+        ? "입력한 좌표로 고정 저장 (앱 배포 제외)"
+        : "입력한 좌표로 고정 저장 (앱 즉시 반영)";
     }
     if (clearBtn && !clearBtn.dataset.submitting) {
       clearBtn.disabled = blockWrite;
     }
     if (retryBtn) retryBtn.disabled = !canRetry || blockWrite;
-    if (customBtn) customBtn.disabled = !canRetry || blockWrite;
     if (previewBtn) previewBtn.disabled = !canRetry || geoBusy;
-    if (applyPreviewBtn) {
+    if (applyPreviewBtn && !applyPreviewBtn.dataset.submitting) {
       applyPreviewBtn.disabled = blockWrite;
-      applyPreviewBtn.title = blockWrite
-        ? "데이터 수집이 진행 중이므로 완료 후 확정할 수 있습니다."
-        : "";
-    }
-    if (customBtn) {
-      customBtn.textContent = isDeleted
-        ? "검색 후 바로 저장 (앱 배포 제외)"
-        : "검색 후 바로 저장 (앱에 즉시 반영)";
+      applyPreviewBtn.title = syncBusy
+        ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
+        : "확인한 위치를 수동 좌표로 영구 고정합니다";
+      const applyLabel = applyPreviewBtn.querySelector("#apply-preview-coords-label") || applyPreviewBtn;
+      applyLabel.textContent = isDeleted
+        ? "이 위치로 좌표 저장 (앱 배포 제외)"
+        : "이 위치로 좌표 저장 (앱 즉시 반영)";
     }
   }
 
@@ -2769,9 +2771,18 @@
         `
         : "";
 
-    const manualMetaHtml = manual
-      ? `<div class="drawer-hint" style="margin-bottom:8px;">현재 수동 좌표 고정 중 · 수정자 <strong>${esc(manual.updatedBy)}</strong> · ${esc(fmtDateTime(manual.updatedAt))}${manual.memo ? ` · 메모: ${esc(manual.memo)}` : ""}</div>`
-      : `<div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 저장 즉시 앱 배포 데이터에도 반영됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>`;
+    const manualBannerHtml = manual
+      ? `
+        <div class="drawer-manual-banner">
+          <div class="drawer-manual-banner-text">
+            <strong>수동 좌표 고정 중</strong> · 수정자 <strong>${esc(manual.updatedBy)}</strong> · ${esc(fmtDateTime(manual.updatedAt))}${manual.memo ? `<div class="cell-sub">메모: ${esc(manual.memo)}</div>` : ""}
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords" ${syncBusy ? "disabled" : ""} title="수동 좌표 고정을 해제하고 미확인 상태로 되돌립니다">
+            ${BTN_ICON_UNPIN}<span id="clear-manual-coords-label">수동 고정 해제</span>
+          </button>
+        </div>
+      `
+      : "";
 
     const timelineHtml = timeline.length
       ? timeline
@@ -2800,15 +2811,16 @@
     };
     const suggestedQuery = s.address || `${s.sigungu || ""} ${s.name || ""}`.trim();
     const saveBtnLabel = isDeleted
-      ? "수동 좌표로 고정 (앱 배포 제외)"
-      : "수동 좌표로 고정 (앱에 즉시 반영)";
-    const customSaveLabel = isDeleted
-      ? "검색 후 바로 저장 (앱 배포 제외)"
-      : "검색 후 바로 저장 (앱에 즉시 반영)";
+      ? "입력한 좌표로 고정 저장 (앱 배포 제외)"
+      : "입력한 좌표로 고정 저장 (앱 즉시 반영)";
+    const previewSaveBtnLabel = isDeleted
+      ? "이 위치로 좌표 저장 (앱 배포 제외)"
+      : "이 위치로 좌표 저장 (앱 즉시 반영)";
+    const defaultCoordMode = canRetry ? "search" : "manual";
 
     body.innerHTML = `
       <div id="drawer-sync-warning" class="drawer-alert drawer-alert-warn${syncBusy ? "" : " hidden"}">
-        데이터 수집이 진행 중입니다. 수집 완료 전까지 좌표 저장·해제·즉시 반영을 할 수 없습니다. (<strong>좌표 미리 조회</strong>만 사용 가능)
+        데이터 수집이 진행 중입니다. 수집 완료 전까지 좌표 저장·해제·자동 재시도를 할 수 없습니다. (<strong>좌표 검색</strong>만 사용 가능)
       </div>
       ${isDeleted ? `<div class="drawer-alert drawer-alert-muted">이 사용처는 <strong>삭제된 상태</strong>입니다. 앱 배포 데이터에서는 제외되므로 좌표 수정 내용은 이력 DB에만 저장됩니다.</div>` : ""}
 
@@ -2845,51 +2857,53 @@
       </div>
 
       <div class="drawer-section">
-        <h4>단건 지오코딩 재시도 / 커스텀 검색</h4>
-        <div class="drawer-hint">전체 수집을 기다리지 않고 이 사용처 1건만 즉시 좌표 변환을 재시도하거나, 수정한 주소·상호로 <strong>미리 조회 후 지도 확인</strong> 또는 바로 저장할 수 있습니다. 바로 저장은 <strong>자동 변환 결과</strong>라서 이후 수집에서 다시 계산될 수 있습니다. 항상 같은 위치로 유지하려면 아래 <strong>수동 좌표</strong>를 사용하세요.</div>
-        <div class="drawer-form-actions">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-single-geocode-retry" ${!canRetry || syncBusy ? "disabled" : ""}>
-            자동 지오코딩 재시도
+        <div class="drawer-section-header">
+          <h4>좌표 수정</h4>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-single-geocode-retry" ${!canRetry || syncBusy ? "disabled" : ""} title="저장된 원본 주소·상호로 자동 지오코딩(3단계)을 즉시 재시도합니다">
+            ${BTN_ICON_REFRESH}<span>원본 주소 자동 재시도</span>
           </button>
         </div>
-        <div class="custom-query-row">
-          <input id="custom-geo-query" class="input" type="text" placeholder="수정할 주소 또는 상호 (예: ${esc(suggestedQuery)})" value="${esc(suggestedQuery)}" ${canRetry ? "" : "disabled"} />
+        ${manualBannerHtml}
+        <div class="segmented coord-mode-tabs" id="coord-mode-tabs" role="tablist" aria-label="좌표 수정 방식">
+          <button type="button" class="seg-btn${defaultCoordMode === "search" ? " active" : ""}" data-coord-mode="search" role="tab" aria-selected="${defaultCoordMode === "search" ? "true" : "false"}">${SEG_ICON_SEARCH}<span>주소·상호로 찾기</span></button>
+          <button type="button" class="seg-btn${defaultCoordMode === "manual" ? " active" : ""}" data-coord-mode="manual" role="tab" aria-selected="${defaultCoordMode === "manual" ? "true" : "false"}">${SEG_ICON_CROSSHAIR}<span>위도·경도 직접 입력</span></button>
         </div>
-        <div class="drawer-form-actions">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="저장하지 않고 좌표만 먼저 조회해 지도에서 확인합니다">
-            좌표 미리 조회
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-search" ${!canRetry || syncBusy ? "disabled" : ""}>
-            ${customSaveLabel}
-          </button>
-        </div>
-        ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다.</div>`}
-        <div id="geocode-retry-result" class="retry-result-box hidden"></div>
-      </div>
 
-      <div class="drawer-section">
-        <h4>수동 좌표 지정 (자동 수집 시 유지)</h4>
-        ${manualMetaHtml}
-        <form id="manual-coords-form">
-          <div class="drawer-form-grid">
-            <div class="drawer-field">
-              <label for="manual-lat">위도 (Latitude)</label>
-              <input id="manual-lat" class="input" type="text" inputmode="decimal" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
+        <div id="coord-panel-search" class="${defaultCoordMode === "search" ? "" : "hidden"}">
+          <div class="drawer-hint">주소나 상호를 고쳐 검색한 뒤, 지도에서 위치를 확인하고 저장하세요. 저장 시 수동 좌표로 고정되어 자동 수집에서도 유지됩니다.</div>
+          <div class="custom-query-row">
+            <input id="custom-geo-query" class="input" type="text" placeholder="수정할 주소 또는 상호 (예: ${esc(suggestedQuery)})" value="${esc(suggestedQuery)}" ${canRetry ? "" : "disabled"} />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="저장하지 않고 입력한 주소·상호의 좌표를 먼저 조회합니다">
+              ${BTN_ICON_SEARCH}<span>좌표 검색</span>
+            </button>
+          </div>
+          ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다. '위도·경도 직접 입력' 탭을 이용해 주세요.</div>`}
+        </div>
+
+        <div id="geocode-retry-result" class="retry-result-box hidden"></div>
+
+        <div id="coord-panel-manual" class="${defaultCoordMode === "manual" ? "" : "hidden"}">
+          <div class="drawer-hint" style="margin-bottom:8px;">위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다. 저장 시 수동 좌표로 고정되어 자동 수집에서도 유지됩니다.</div>
+          <form id="manual-coords-form">
+            <div class="drawer-form-grid">
+              <div class="drawer-field">
+                <label for="manual-lat">위도 (Latitude)</label>
+                <input id="manual-lat" class="input" type="text" inputmode="decimal" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
+              </div>
+              <div class="drawer-field">
+                <label for="manual-lng">경도 (Longitude)</label>
+                <input id="manual-lng" class="input" type="text" inputmode="decimal" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
+              </div>
             </div>
             <div class="drawer-field">
-              <label for="manual-lng">경도 (Longitude)</label>
-              <input id="manual-lng" class="input" type="text" inputmode="decimal" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
+              <label for="manual-memo">메모 (선택)</label>
+              <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
             </div>
-          </div>
-          <div class="drawer-field">
-            <label for="manual-memo">메모 (선택)</label>
-            <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
-          </div>
-          <div class="drawer-form-actions">
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${BTN_ICON_PIN}<span id="save-manual-coords-label">${saveBtnLabel}</span></button>
-            ${manual ? `<button type="button" class="btn btn-danger btn-sm" id="btn-clear-manual-coords" ${syncBusy ? "disabled" : ""}>수동 좌표 해제</button>` : ""}
-          </div>
-        </form>
+            <div class="drawer-form-actions">
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${BTN_ICON_PIN}<span id="save-manual-coords-label">${saveBtnLabel}</span></button>
+            </div>
+          </form>
+        </div>
       </div>
 
       <div class="drawer-section">
@@ -2925,11 +2939,35 @@
       showToast(ok ? "좌표를 클립보드에 복사했습니다." : "복사에 실패했습니다.", !ok);
     });
 
-    // 시도 쿼리 클릭 시 커스텀 검색 입력창에 즉시 채우기 (접두사 stageX: 제거)
+    // 좌표 수정 탭 전환 헬퍼 (주소·상호로 찾기 / 위도·경도 직접 입력)
+    const switchCoordMode = (mode) => {
+      const searchPanel = document.getElementById("coord-panel-search");
+      const manualPanel = document.getElementById("coord-panel-manual");
+      const resBox = document.getElementById("geocode-retry-result");
+      body.querySelectorAll("#coord-mode-tabs .seg-btn").forEach((btn) => {
+        const active = btn.getAttribute("data-coord-mode") === mode;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      searchPanel?.classList.toggle("hidden", mode !== "search");
+      manualPanel?.classList.toggle("hidden", mode !== "manual");
+      if (resBox && resBox.dataset.mode === "preview") {
+        resBox.classList.toggle("hidden", mode !== "search");
+      }
+    };
+
+    body.querySelectorAll("#coord-mode-tabs .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchCoordMode(btn.getAttribute("data-coord-mode") || "search");
+      });
+    });
+
+    // 시도 쿼리 클릭 시 검색 탭으로 전환 후 입력창에 즉시 채우기 (접두사 stageX: 제거)
     body.querySelectorAll(".query-fill-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const rawQuery = btn.getAttribute("data-fill-query") || "";
         const cleaned = rawQuery.replace(/^stage\d+[a-z_]*:/i, "").trim() || rawQuery;
+        switchCoordMode("search");
         const input = document.getElementById("custom-geo-query");
         if (input && !input.disabled) {
           input.value = cleaned;
@@ -2966,12 +3004,17 @@
       updateDrawerDirtyBadge();
     });
     [latInput, lngInput, memoInput].forEach((el) => {
-      el?.addEventListener("input", updateDrawerDirtyBadge);
+      el?.addEventListener("input", () => {
+        const previewMemo = document.getElementById("preview-memo");
+        if (el === memoInput && previewMemo && previewMemo.value !== memoInput.value) {
+          previewMemo.value = memoInput.value;
+        }
+        updateDrawerDirtyBadge();
+      });
     });
 
-    // 수동 좌표 저장
-    document.getElementById("manual-coords-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    // 수동 좌표 고정 저장 공통 핸들러 (검색 결과 확정 / 직접 입력 저장 공용)
+    const submitManualCoords = async (triggerBtn = null) => {
       if (state.drawerMutating) return;
       if (state.overview?.sync?.syncInProgress) {
         showToast("데이터 수집이 진행 중입니다. 수집 완료 후 다시 시도해 주세요.", true);
@@ -2986,6 +3029,10 @@
       }
       const lat = Number(rawLat);
       const lng = Number(rawLng);
+      const previewMemo = document.getElementById("preview-memo");
+      if (previewMemo && previewMemo.value.trim() && !memoInput.value.trim()) {
+        memoInput.value = previewMemo.value;
+      }
       const memo = memoInput.value.trim();
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
         showToast("위도와 경도를 올바른 숫자로 입력해 주세요.", true);
@@ -2994,12 +3041,16 @@
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
       const myMutationToken = ++drawerMutationSeq;
-      const saveBtn = document.getElementById("btn-save-manual-coords");
+      const activeBtn = triggerBtn || document.getElementById("btn-save-manual-coords");
+      const activeLabel =
+        activeBtn?.querySelector("#apply-preview-coords-label, #save-manual-coords-label") ||
+        activeBtn;
       state.drawerMutating = true;
-      saveBtn.disabled = true;
-      saveBtn.dataset.submitting = "1";
-      const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
-      saveLabel.textContent = "저장 및 앱 반영 중...";
+      if (activeBtn) {
+        activeBtn.disabled = true;
+        activeBtn.dataset.submitting = "1";
+      }
+      if (activeLabel) activeLabel.textContent = "저장 및 앱 반영 중...";
       syncDrawerMutationAvailability();
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/manual-coords`, {
@@ -3018,8 +3069,8 @@
       } catch (err) {
         if (err && err.message === "unauthorized") return;
         showToast(err?.message || "수동 좌표 저장에 실패했습니다.", true);
-        if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
-          delete saveBtn.dataset.submitting;
+        if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq && activeBtn) {
+          delete activeBtn.dataset.submitting;
         }
       } finally {
         if (myMutationToken === drawerMutationSeq) {
@@ -3029,14 +3080,19 @@
           }
         }
       }
+    };
+
+    document.getElementById("manual-coords-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await submitManualCoords(document.getElementById("btn-save-manual-coords"));
     });
 
-    // 수동 좌표 해제
+    // 수동 좌표 고정 해제
     document.getElementById("btn-clear-manual-coords")?.addEventListener("click", async () => {
       if (state.drawerMutating) return;
       const confirmMsg = isDeleted
-        ? "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아갑니다."
-        : "수동 좌표 지정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.";
+        ? "수동 좌표 고정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아갑니다."
+        : "수동 좌표 고정을 해제하시겠습니까? 해제 시 미확인 상태로 돌아가며 앱 배포 데이터가 즉시 갱신됩니다.";
       if (!window.confirm(confirmMsg)) {
         return;
       }
@@ -3044,10 +3100,11 @@
       const myDrawerSeq = drawerRequestSeq;
       const myMutationToken = ++drawerMutationSeq;
       const delBtn = document.getElementById("btn-clear-manual-coords");
+      const delLabel = delBtn?.querySelector("#clear-manual-coords-label") || delBtn;
       state.drawerMutating = true;
       delBtn.disabled = true;
       delBtn.dataset.submitting = "1";
-      delBtn.textContent = "해제 중...";
+      if (delLabel) delLabel.textContent = "해제 중...";
       syncDrawerMutationAvailability();
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/manual-coords/delete`, {
@@ -3065,7 +3122,7 @@
         showToast(err?.message || "수동 좌표 해제에 실패했습니다.", true);
         if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
           delete delBtn.dataset.submitting;
-          delBtn.textContent = "수동 좌표 해제";
+          if (delLabel) delLabel.textContent = "수동 고정 해제";
         }
       } finally {
         if (myMutationToken === drawerMutationSeq) {
@@ -3077,7 +3134,7 @@
       }
     });
 
-    // 단건 지오코딩 재시도 / 커스텀 검색(미리 조회 / 바로 반영) 공통 핸들러
+    // 단건 지오코딩 재시도 / 주소·상호 좌표 검색 공통 핸들러
     const runSingleGeocode = async (customQuery, apply = true, allowOverwriteManual = false) => {
       if (state.drawerGeocodeRunning || state.drawerMutating) return;
       const targetStoreId = s.id;
@@ -3088,10 +3145,11 @@
       state.drawerMutating = true;
       syncDrawerMutationAvailability();
       if (resBox) {
+        resBox.dataset.mode = apply ? "auto" : "preview";
         resBox.className = "retry-result-box";
         resBox.textContent = customQuery
-          ? `'${customQuery}' 쿼리로 좌표를 ${apply ? "검색·반영" : "미리 조회"}하는 중...`
-          : "자동 지오코딩 3단계 폴백을 재시도하는 중...";
+          ? `'${customQuery}' 쿼리로 좌표를 검색하는 중...`
+          : "원본 주소로 자동 지오코딩(3단계)을 재시도하는 중...";
       }
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/geocode-retry`, {
@@ -3112,8 +3170,9 @@
               renderStoreDrawerContent(res.detail);
               const nextBox = document.getElementById("geocode-retry-result");
               if (nextBox) {
+                nextBox.dataset.mode = "auto";
                 nextBox.className = "retry-result-box is-success";
-                nextBox.innerHTML = `<strong>좌표 반영 완료</strong> · ${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} (${esc(res.stage || "-")} / API ${fmtNum(res.apiCalls)}회)`;
+                nextBox.innerHTML = `<strong>자동 변환 반영 완료</strong> · ${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} (${esc(res.stage || "-")} / API ${fmtNum(res.apiCalls)}회)`;
               }
             }
           }
@@ -3121,7 +3180,7 @@
           await refreshAfterStoreMutation({ resolvedStoreId: isSameDrawer ? targetStoreId : null });
         } else if (res.matched && !res.applied) {
           if (!isSameDrawer) return;
-          // 미리 조회 성공: 수동 입력란에 좌표를 채우고 지도 미리보기 링크 제공 (저장 전)
+          // 검색 성공: 수동 입력란에 좌표를 채우고 지도 확인 + 저장 카드 제공
           if (latInput) latInput.value = Number(res.latitude).toFixed(6);
           if (lngInput) lngInput.value = Number(res.longitude).toFixed(6);
           state.drawerPreviewPending = true;
@@ -3134,23 +3193,33 @@
           };
           const syncBusyNow = Boolean(state.overview?.sync?.syncInProgress);
           if (resBox) {
+            resBox.dataset.mode = "preview";
             resBox.className = "retry-result-box is-success";
             resBox.innerHTML = `
-              <strong>좌표 미리 조회 성공 (아직 미반영)</strong>
+              <strong>검색 결과 확인 (아직 미저장)</strong>
               <div class="cell-mono" style="margin:4px 0;">${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} · ${esc(res.matchedQuery || customQuery)}</div>
               <div style="margin:6px 0;">${buildMapLinks(previewItem, { extended: true })}</div>
-              <div class="drawer-hint">위 지도 링크로 위치가 맞는지 확인한 뒤, 아래 버튼으로 확정하세요. (확정 전까지는 앱에 반영되지 않습니다)</div>
-              <div class="drawer-form-actions"><button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords" ${syncBusyNow ? "disabled" : ""}>이 좌표를 수동 좌표로 확정</button></div>
+              <div class="drawer-field preview-memo-field">
+                <label for="preview-memo">메모 (선택)</label>
+                <input id="preview-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 주소 수정 지정" value="${esc(memoInput?.value || "")}" />
+              </div>
+              <div class="drawer-form-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords" ${syncBusyNow ? "disabled" : ""} title="확인한 위치를 수동 좌표로 영구 고정합니다">
+                  ${BTN_ICON_PIN}<span id="apply-preview-coords-label">${previewSaveBtnLabel}</span>
+                </button>
+              </div>
+              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요. 저장하면 수동 좌표로 고정되어 이후 자동 수집에서도 유지됩니다.</div>
             `;
           }
-          document.getElementById("btn-apply-preview-coords")?.addEventListener("click", () => {
-            if (state.overview?.sync?.syncInProgress) {
-              showToast("데이터 수집이 진행 중입니다. 수집 완료 후 확정해 주세요.", true);
-              return;
-            }
-            document.getElementById("manual-coords-form")?.requestSubmit();
+          const previewMemoInput = document.getElementById("preview-memo");
+          previewMemoInput?.addEventListener("input", () => {
+            if (memoInput) memoInput.value = previewMemoInput.value;
+            updateDrawerDirtyBadge();
           });
-          showToast("좌표를 미리 조회했습니다. 지도로 확인 후 확정해 주세요.");
+          document.getElementById("btn-apply-preview-coords")?.addEventListener("click", (ev) => {
+            submitManualCoords(ev.currentTarget);
+          });
+          showToast("좌표를 찾았습니다. 지도에서 위치 확인 후 저장해 주세요.");
         } else {
           if (!isSameDrawer) return;
           if (resBox) {
@@ -3185,7 +3254,7 @@
     const confirmManualOverwrite = () => {
       if (!(manual || s.isManualCoordinate)) return true;
       return window.confirm(
-        "현재 수동으로 고정된 좌표가 있습니다.\n자동/커스텀 검색으로 바로 저장하면 기존 수동 고정이 해제되고 새 자동 변환 좌표로 덮어써집니다. 계속하시겠습니까?"
+        "현재 수동으로 고정된 좌표가 있습니다.\n원본 주소 자동 재시도로 저장하면 기존 수동 고정이 해제되고 새 자동 변환 좌표로 덮어써집니다. 계속하시겠습니까?"
       );
     };
 
@@ -3201,16 +3270,6 @@
         return;
       }
       runSingleGeocode(qVal, false, false);
-    });
-    document.getElementById("btn-custom-geocode-search")?.addEventListener("click", () => {
-      const qVal = document.getElementById("custom-geo-query")?.value.trim() || "";
-      if (!qVal) {
-        showToast("검색할 주소 또는 상호를 입력해 주세요.", true);
-        return;
-      }
-      const hasManual = Boolean(manual || s.isManualCoordinate);
-      if (hasManual && !confirmManualOverwrite()) return;
-      runSingleGeocode(qVal, true, hasManual);
     });
     document.getElementById("custom-geo-query")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {

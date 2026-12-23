@@ -1400,7 +1400,52 @@ a {
   background: var(--primary);
 }
 
-/* 상세 드로어 수동 좌표 / 단건 지오코딩 폼 */
+/* 상세 드로어 좌표 수정 (검색·수동 통합) 폼 */
+.drawer-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.drawer-section-header h4 {
+  margin: 0;
+}
+
+.drawer-manual-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--primary-bg, rgba(99, 102, 241, 0.1));
+  border: 1px solid rgba(99, 102, 241, 0.32);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.drawer-manual-banner-text {
+  flex: 1;
+  min-width: 180px;
+}
+
+.coord-mode-tabs {
+  display: flex;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.coord-mode-tabs .seg-btn {
+  flex: 1;
+  padding: 6px 10px;
+}
+
 .drawer-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1458,14 +1503,25 @@ a {
   background: var(--red-bg);
 }
 
+.preview-memo-field {
+  margin-top: 8px;
+}
+
 .custom-query-row {
   display: flex;
   gap: 8px;
   margin-top: 8px;
+  align-items: stretch;
 }
 
 .custom-query-row .input {
   flex: 1;
+  min-width: 0;
+}
+
+.custom-query-row .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* KPI 수동 지정 칩 */
