@@ -2482,15 +2482,20 @@
     const applyPreviewBtn = document.getElementById("btn-apply-preview-coords");
     const syncWarnEl = document.getElementById("drawer-sync-warning");
 
+    const manualSaveTitle = syncBusy
+      ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
+      : "이 좌표를 수동 좌표로 영구 고정합니다";
+
     if (syncWarnEl) {
       syncWarnEl.classList.toggle("hidden", !syncBusy);
     }
     if (saveBtn && !saveBtn.dataset.submitting) {
       saveBtn.disabled = blockWrite;
+      saveBtn.title = manualSaveTitle;
       const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
       saveLabel.textContent = isDeleted
-        ? "입력한 좌표로 고정 저장 (앱 배포 제외)"
-        : "입력한 좌표로 고정 저장 (앱 즉시 반영)";
+        ? "입력 좌표로 수동 고정 (앱 배포 제외)"
+        : "입력 좌표로 수동 고정 (앱 즉시 반영)";
     }
     if (clearBtn && !clearBtn.dataset.submitting) {
       clearBtn.disabled = blockWrite;
@@ -2499,13 +2504,11 @@
     if (previewBtn) previewBtn.disabled = !canRetry || geoBusy;
     if (applyPreviewBtn && !applyPreviewBtn.dataset.submitting) {
       applyPreviewBtn.disabled = blockWrite;
-      applyPreviewBtn.title = syncBusy
-        ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
-        : "확인한 위치를 수동 좌표로 영구 고정합니다";
+      applyPreviewBtn.title = manualSaveTitle;
       const applyLabel = applyPreviewBtn.querySelector("#apply-preview-coords-label") || applyPreviewBtn;
       applyLabel.textContent = isDeleted
-        ? "이 위치로 좌표 저장 (앱 배포 제외)"
-        : "이 위치로 좌표 저장 (앱 즉시 반영)";
+        ? "이 좌표로 수동 고정 (앱 배포 제외)"
+        : "이 좌표로 수동 고정 (앱 즉시 반영)";
     }
   }
 
@@ -2811,16 +2814,19 @@
     };
     const suggestedQuery = s.address || `${s.sigungu || ""} ${s.name || ""}`.trim();
     const saveBtnLabel = isDeleted
-      ? "입력한 좌표로 고정 저장 (앱 배포 제외)"
-      : "입력한 좌표로 고정 저장 (앱 즉시 반영)";
+      ? "입력 좌표로 수동 고정 (앱 배포 제외)"
+      : "입력 좌표로 수동 고정 (앱 즉시 반영)";
     const previewSaveBtnLabel = isDeleted
-      ? "이 위치로 좌표 저장 (앱 배포 제외)"
-      : "이 위치로 좌표 저장 (앱 즉시 반영)";
+      ? "이 좌표로 수동 고정 (앱 배포 제외)"
+      : "이 좌표로 수동 고정 (앱 즉시 반영)";
+    const manualSaveTooltip = syncBusy
+      ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
+      : "이 좌표를 수동 좌표로 영구 고정합니다";
     const defaultCoordMode = canRetry ? "search" : "manual";
 
     body.innerHTML = `
       <div id="drawer-sync-warning" class="drawer-alert drawer-alert-warn${syncBusy ? "" : " hidden"}">
-        데이터 수집이 진행 중입니다. 수집 완료 전까지 좌표 저장·해제·자동 재시도를 할 수 없습니다. (<strong>좌표 검색</strong>만 사용 가능)
+        데이터 수집이 진행 중입니다. 수집 완료 전까지 좌표 저장·해제·좌표 재변환을 할 수 없습니다. (<strong>좌표 검색</strong>만 사용 가능)
       </div>
       ${isDeleted ? `<div class="drawer-alert drawer-alert-muted">이 사용처는 <strong>삭제된 상태</strong>입니다. 앱 배포 데이터에서는 제외되므로 좌표 수정 내용은 이력 DB에만 저장됩니다.</div>` : ""}
 
@@ -2859,8 +2865,8 @@
       <div class="drawer-section">
         <div class="drawer-section-header">
           <h4>좌표 수정</h4>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-single-geocode-retry" ${!canRetry || syncBusy ? "disabled" : ""} title="저장된 원본 주소·상호로 자동 지오코딩(3단계)을 즉시 재시도합니다">
-            ${BTN_ICON_REFRESH}<span>원본 주소 자동 재시도</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-single-geocode-retry" ${!canRetry || syncBusy ? "disabled" : ""} title="DB에 저장된 원본 주소·상호로 자동 좌표 변환(지오코딩 3단계)을 다시 실행합니다 (수동 고정 아님)">
+            ${BTN_ICON_REFRESH}<span>원본 주소로 좌표 재변환</span>
           </button>
         </div>
         ${manualBannerHtml}
@@ -2883,16 +2889,16 @@
         <div id="geocode-retry-result" class="retry-result-box hidden"></div>
 
         <div id="coord-panel-manual" class="${defaultCoordMode === "manual" ? "" : "hidden"}">
-          <div class="drawer-hint" style="margin-bottom:8px;">위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다. 저장 시 수동 좌표로 고정되어 자동 수집에서도 유지됩니다.</div>
+          <div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>
           <form id="manual-coords-form">
             <div class="drawer-form-grid">
               <div class="drawer-field">
                 <label for="manual-lat">위도 (Latitude)</label>
-                <input id="manual-lat" class="input" type="text" inputmode="decimal" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
+                <input id="manual-lat" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="예: 34.760400 또는 34.7604, 127.6622" value="${esc(defaultLat)}" />
               </div>
               <div class="drawer-field">
                 <label for="manual-lng">경도 (Longitude)</label>
-                <input id="manual-lng" class="input" type="text" inputmode="decimal" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
+                <input id="manual-lng" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="예: 127.662200" value="${esc(defaultLng)}" />
               </div>
             </div>
             <div class="drawer-field">
@@ -2900,7 +2906,7 @@
               <input id="manual-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 직접 지정" value="${esc(defaultMemo)}" />
             </div>
             <div class="drawer-form-actions">
-              <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""}>${BTN_ICON_PIN}<span id="save-manual-coords-label">${saveBtnLabel}</span></button>
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-save-manual-coords" ${syncBusy ? "disabled" : ""} title="${esc(manualSaveTooltip)}">${BTN_ICON_PIN}<span id="save-manual-coords-label">${saveBtnLabel}</span></button>
             </div>
           </form>
         </div>
@@ -2978,10 +2984,27 @@
       });
     });
 
-    // 위도/경도 "34.7604, 127.6622" 일괄 붙여넣기 자동 분리 + Dirty State 감지
+    // 위도/경도 숫자·소수점·선행 부호만 허용 + "34.7604, 127.6622" 일괄 붙여넣기 자동 분리 + Dirty State 감지
     const latInput = document.getElementById("manual-lat");
     const lngInput = document.getElementById("manual-lng");
     const memoInput = document.getElementById("manual-memo");
+    const sanitizeDecimalInput = (raw) => {
+      const str = String(raw || "");
+      let out = "";
+      let hasDot = false;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch >= "0" && ch <= "9") {
+          out += ch;
+        } else if (ch === "." && !hasDot) {
+          hasDot = true;
+          out += ch;
+        } else if (ch === "-" && out.length === 0) {
+          out += ch;
+        }
+      }
+      return out;
+    };
     const autoSplitCoords = (val) => {
       const parsed = parseCoordinatePair(val);
       if (parsed) {
@@ -2991,26 +3014,76 @@
       }
       return false;
     };
+    const applySanitizedCoord = (el, { allowPairSplit = false } = {}) => {
+      if (!el) return;
+      if (allowPairSplit && autoSplitCoords(el.value)) {
+        return;
+      }
+      const cleaned = sanitizeDecimalInput(el.value);
+      if (el.value !== cleaned) {
+        const pos = el.selectionStart;
+        const diff = el.value.length - cleaned.length;
+        el.value = cleaned;
+        if (typeof pos === "number") {
+          const nextPos = Math.max(0, pos - diff);
+          try {
+            el.setSelectionRange(nextPos, nextPos);
+          } catch (_e) {}
+        }
+      }
+    };
+    const insertSanitizedPaste = (el, text) => {
+      const start = typeof el.selectionStart === "number" ? el.selectionStart : el.value.length;
+      const end = typeof el.selectionEnd === "number" ? el.selectionEnd : el.value.length;
+      const merged = el.value.slice(0, start) + text + el.value.slice(end);
+      el.value = sanitizeDecimalInput(merged);
+    };
     latInput?.addEventListener("paste", (e) => {
       const text = e.clipboardData?.getData("text") || "";
+      e.preventDefault();
       if (autoSplitCoords(text)) {
-        e.preventDefault();
         showToast("붙여넣은 위도·경도를 자동으로 분리했습니다.");
-        updateDrawerDirtyBadge();
+      } else {
+        insertSanitizedPaste(latInput, text);
       }
-    });
-    latInput?.addEventListener("change", () => {
-      autoSplitCoords(latInput.value);
       updateDrawerDirtyBadge();
     });
-    [latInput, lngInput, memoInput].forEach((el) => {
-      el?.addEventListener("input", () => {
-        const previewMemo = document.getElementById("preview-memo");
-        if (el === memoInput && previewMemo && previewMemo.value !== memoInput.value) {
-          previewMemo.value = memoInput.value;
-        }
-        updateDrawerDirtyBadge();
-      });
+    lngInput?.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text") || "";
+      e.preventDefault();
+      insertSanitizedPaste(lngInput, text);
+      updateDrawerDirtyBadge();
+    });
+    latInput?.addEventListener("change", () => {
+      applySanitizedCoord(latInput, { allowPairSplit: true });
+      updateDrawerDirtyBadge();
+    });
+    lngInput?.addEventListener("change", () => {
+      applySanitizedCoord(lngInput);
+      updateDrawerDirtyBadge();
+    });
+    latInput?.addEventListener("input", (e) => {
+      if (!e.isComposing) applySanitizedCoord(latInput, { allowPairSplit: true });
+      updateDrawerDirtyBadge();
+    });
+    latInput?.addEventListener("compositionend", () => {
+      applySanitizedCoord(latInput, { allowPairSplit: true });
+      updateDrawerDirtyBadge();
+    });
+    lngInput?.addEventListener("input", (e) => {
+      if (!e.isComposing) applySanitizedCoord(lngInput);
+      updateDrawerDirtyBadge();
+    });
+    lngInput?.addEventListener("compositionend", () => {
+      applySanitizedCoord(lngInput);
+      updateDrawerDirtyBadge();
+    });
+    memoInput?.addEventListener("input", () => {
+      const previewMemo = document.getElementById("preview-memo");
+      if (previewMemo && previewMemo.value !== memoInput.value) {
+        previewMemo.value = memoInput.value;
+      }
+      updateDrawerDirtyBadge();
     });
 
     // 수동 좌표 고정 저장 공통 핸들러 (검색 결과 확정 / 직접 입력 저장 공용)
@@ -3192,6 +3265,9 @@
             longitude: res.longitude,
           };
           const syncBusyNow = Boolean(state.overview?.sync?.syncInProgress);
+          const previewSaveTooltip = syncBusyNow
+            ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
+            : "이 좌표를 수동 좌표로 영구 고정합니다";
           if (resBox) {
             resBox.dataset.mode = "preview";
             resBox.className = "retry-result-box is-success";
@@ -3204,11 +3280,11 @@
                 <input id="preview-memo" class="input" type="text" maxlength="300" placeholder="예: 카카오맵 확인 후 주소 수정 지정" value="${esc(memoInput?.value || "")}" />
               </div>
               <div class="drawer-form-actions">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords" ${syncBusyNow ? "disabled" : ""} title="확인한 위치를 수동 좌표로 영구 고정합니다">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-apply-preview-coords" ${syncBusyNow ? "disabled" : ""} title="${esc(previewSaveTooltip)}">
                   ${BTN_ICON_PIN}<span id="apply-preview-coords-label">${previewSaveBtnLabel}</span>
                 </button>
               </div>
-              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요. 저장하면 수동 좌표로 고정되어 이후 자동 수집에서도 유지됩니다.</div>
+              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요. 수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다.</div>
             `;
           }
           const previewMemoInput = document.getElementById("preview-memo");
@@ -3254,7 +3330,7 @@
     const confirmManualOverwrite = () => {
       if (!(manual || s.isManualCoordinate)) return true;
       return window.confirm(
-        "현재 수동으로 고정된 좌표가 있습니다.\n원본 주소 자동 재시도로 저장하면 기존 수동 고정이 해제되고 새 자동 변환 좌표로 덮어써집니다. 계속하시겠습니까?"
+        "현재 수동으로 고정된 좌표가 있습니다.\n원본 주소로 좌표 재변환을 실행하면 기존 수동 고정이 해제되고 새 자동 변환 좌표로 덮어써집니다. 계속하시겠습니까?"
       );
     };
 
