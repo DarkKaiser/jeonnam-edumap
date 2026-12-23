@@ -2484,6 +2484,9 @@
 
     const manualSaveTitle = syncBusy
       ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
+      : "입력된 좌표를 수동 좌표로 영구 고정합니다";
+    const previewSaveTitle = syncBusy
+      ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
       : "이 좌표를 수동 좌표로 영구 고정합니다";
 
     if (syncWarnEl) {
@@ -2504,7 +2507,7 @@
     if (previewBtn) previewBtn.disabled = !canRetry || geoBusy;
     if (applyPreviewBtn && !applyPreviewBtn.dataset.submitting) {
       applyPreviewBtn.disabled = blockWrite;
-      applyPreviewBtn.title = manualSaveTitle;
+      applyPreviewBtn.title = previewSaveTitle;
       const applyLabel = applyPreviewBtn.querySelector("#apply-preview-coords-label") || applyPreviewBtn;
       applyLabel.textContent = isDeleted
         ? "이 좌표로 수동 고정 (앱 배포 제외)"
@@ -2826,7 +2829,7 @@
       "수동 좌표로 고정하면 이후 정기·수동 수집이나 일괄 지오코딩이 실행되어도 덮어쓰지 않고 항상 이 좌표가 최우선으로 유지됩니다. 저장 즉시 앱 배포 데이터에 반영되며, 고정 후 상단에 표시되는 '수동 고정 해제' 버튼으로 언제든 해제할 수 있습니다.";
     const manualSaveTooltip = syncBusy
       ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
-      : "이 좌표를 수동 좌표로 영구 고정합니다";
+      : "입력된 좌표를 수동 좌표로 영구 고정합니다";
     const defaultCoordMode =
       coordMode === "manual" || coordMode === "search"
         ? coordMode
