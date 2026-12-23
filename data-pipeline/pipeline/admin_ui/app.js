@@ -2494,8 +2494,8 @@
       saveBtn.title = manualSaveTitle;
       const saveLabel = saveBtn.querySelector("#save-manual-coords-label") || saveBtn;
       saveLabel.textContent = isDeleted
-        ? "입력 좌표로 수동 고정 (앱 배포 제외)"
-        : "입력 좌표로 수동 고정 (앱 즉시 반영)";
+        ? "입력된 좌표로 수동 고정 (앱 배포 제외)"
+        : "입력된 좌표로 수동 고정 (앱 즉시 반영)";
     }
     if (clearBtn && !clearBtn.dataset.submitting) {
       clearBtn.disabled = blockWrite;
@@ -2814,11 +2814,13 @@
     };
     const suggestedQuery = s.address || `${s.sigungu || ""} ${s.name || ""}`.trim();
     const saveBtnLabel = isDeleted
-      ? "입력 좌표로 수동 고정 (앱 배포 제외)"
-      : "입력 좌표로 수동 고정 (앱 즉시 반영)";
+      ? "입력된 좌표로 수동 고정 (앱 배포 제외)"
+      : "입력된 좌표로 수동 고정 (앱 즉시 반영)";
     const previewSaveBtnLabel = isDeleted
       ? "이 좌표로 수동 고정 (앱 배포 제외)"
       : "이 좌표로 수동 고정 (앱 즉시 반영)";
+    const manualPinDetailHint =
+      "수동 좌표로 고정하면 이후 정기·수동 수집이나 일괄 지오코딩이 실행되어도 덮어쓰지 않고 항상 이 좌표가 최우선으로 유지됩니다. 저장 즉시 앱 배포 데이터에 반영되며, 상단의 '수동 고정 해제'로 언제든 해제할 수 있습니다.";
     const manualSaveTooltip = syncBusy
       ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
       : "이 좌표를 수동 좌표로 영구 고정합니다";
@@ -2869,6 +2871,7 @@
             ${BTN_ICON_REFRESH}<span>원본 주소로 좌표 재변환</span>
           </button>
         </div>
+        <div id="auto-retry-result" class="retry-result-box retry-result-box-top hidden"></div>
         ${manualBannerHtml}
         <div class="segmented coord-mode-tabs" id="coord-mode-tabs" role="tablist" aria-label="좌표 수정 방식">
           <button type="button" class="seg-btn${defaultCoordMode === "search" ? " active" : ""}" data-coord-mode="search" role="tab" aria-selected="${defaultCoordMode === "search" ? "true" : "false"}">${SEG_ICON_SEARCH}<span>주소·상호로 찾기</span></button>
@@ -2876,7 +2879,7 @@
         </div>
 
         <div id="coord-panel-search" class="${defaultCoordMode === "search" ? "" : "hidden"}">
-          <div class="drawer-hint">주소나 상호를 고쳐 검색한 뒤, 지도에서 위치를 확인하고 저장하세요. 저장 시 수동 좌표로 고정되어 자동 수집에서도 유지됩니다.</div>
+          <div class="drawer-hint">주소나 상호를 고쳐 검색한 뒤, 지도에서 위치를 확인하고 저장하세요.<br>${manualPinDetailHint}</div>
           <div class="custom-query-row">
             <input id="custom-geo-query" class="input" type="text" placeholder="수정할 주소 또는 상호 (예: ${esc(suggestedQuery)})" value="${esc(suggestedQuery)}" ${canRetry ? "" : "disabled"} />
             <button type="button" class="btn btn-secondary btn-sm" id="btn-custom-geocode-preview" ${canRetry ? "" : "disabled"} title="저장하지 않고 입력한 주소·상호의 좌표를 먼저 조회합니다">
@@ -2884,12 +2887,11 @@
             </button>
           </div>
           ${canRetry ? "" : `<div class="drawer-hint">현재 서버에 단건 지오코딩 공급자가 구성되어 있지 않습니다. '위도·경도 직접 입력' 탭을 이용해 주세요.</div>`}
+          <div id="geocode-retry-result" class="retry-result-box hidden"></div>
         </div>
 
-        <div id="geocode-retry-result" class="retry-result-box hidden"></div>
-
         <div id="coord-panel-manual" class="${defaultCoordMode === "manual" ? "" : "hidden"}">
-          <div class="drawer-hint" style="margin-bottom:8px;">수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다. 위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.</div>
+          <div class="drawer-hint" style="margin-bottom:8px;">위도 칸에 <code>34.7604, 127.6622</code> 형식으로 붙여넣으면 자동 분리됩니다.<br>${manualPinDetailHint}</div>
           <form id="manual-coords-form">
             <div class="drawer-form-grid">
               <div class="drawer-field">
@@ -2949,7 +2951,6 @@
     const switchCoordMode = (mode) => {
       const searchPanel = document.getElementById("coord-panel-search");
       const manualPanel = document.getElementById("coord-panel-manual");
-      const resBox = document.getElementById("geocode-retry-result");
       body.querySelectorAll("#coord-mode-tabs .seg-btn").forEach((btn) => {
         const active = btn.getAttribute("data-coord-mode") === mode;
         btn.classList.toggle("active", active);
@@ -2957,9 +2958,6 @@
       });
       searchPanel?.classList.toggle("hidden", mode !== "search");
       manualPanel?.classList.toggle("hidden", mode !== "manual");
-      if (resBox && resBox.dataset.mode === "preview") {
-        resBox.classList.toggle("hidden", mode !== "search");
-      }
     };
 
     body.querySelectorAll("#coord-mode-tabs .seg-btn").forEach((btn) => {
@@ -3208,21 +3206,31 @@
     });
 
     // 단건 지오코딩 재시도 / 주소·상호 좌표 검색 공통 핸들러
+    const bindResultBoxClose = (boxEl) => {
+      boxEl?.querySelector(".retry-result-close")?.addEventListener("click", () => {
+        boxEl.className = boxEl.id === "auto-retry-result"
+          ? "retry-result-box retry-result-box-top hidden"
+          : "retry-result-box hidden";
+        boxEl.innerHTML = "";
+      });
+    };
+
     const runSingleGeocode = async (customQuery, apply = true, allowOverwriteManual = false) => {
       if (state.drawerGeocodeRunning || state.drawerMutating) return;
       const targetStoreId = s.id;
       const myDrawerSeq = drawerRequestSeq;
       const myMutationToken = ++drawerMutationSeq;
-      const resBox = document.getElementById("geocode-retry-result");
+      const isAutoRetry = Boolean(apply);
+      const resBox = document.getElementById(isAutoRetry ? "auto-retry-result" : "geocode-retry-result");
+      const boxBaseClass = isAutoRetry ? "retry-result-box retry-result-box-top" : "retry-result-box";
       state.drawerGeocodeRunning = true;
       state.drawerMutating = true;
       syncDrawerMutationAvailability();
       if (resBox) {
-        resBox.dataset.mode = apply ? "auto" : "preview";
-        resBox.className = "retry-result-box";
+        resBox.className = boxBaseClass;
         resBox.textContent = customQuery
           ? `'${customQuery}' 쿼리로 좌표를 검색하는 중...`
-          : "원본 주소로 자동 지오코딩(3단계)을 재시도하는 중...";
+          : "원본 주소로 자동 좌표 변환(3단계)을 실행하는 중...";
       }
       try {
         const res = await apiJson(`/api/stores/${encodeURIComponent(targetStoreId)}/geocode-retry`, {
@@ -3241,11 +3249,16 @@
             state.drawerPreviewPending = false;
             if (res.detail) {
               renderStoreDrawerContent(res.detail);
-              const nextBox = document.getElementById("geocode-retry-result");
+              const nextBox = document.getElementById("auto-retry-result");
               if (nextBox) {
-                nextBox.dataset.mode = "auto";
-                nextBox.className = "retry-result-box is-success";
-                nextBox.innerHTML = `<strong>자동 변환 반영 완료</strong> · ${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} (${esc(res.stage || "-")} / API ${fmtNum(res.apiCalls)}회)`;
+                nextBox.className = "retry-result-box retry-result-box-top is-success";
+                nextBox.innerHTML = `
+                  <div class="retry-result-header">
+                    <div><strong>자동 변환 반영 완료</strong> · ${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} (${esc(res.stage || "-")} / API ${fmtNum(res.apiCalls)}회)</div>
+                    <button type="button" class="retry-result-close" aria-label="메시지 닫기" title="닫기">&times;</button>
+                  </div>
+                `;
+                bindResultBoxClose(nextBox);
               }
             }
           }
@@ -3269,8 +3282,7 @@
             ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
             : "이 좌표를 수동 좌표로 영구 고정합니다";
           if (resBox) {
-            resBox.dataset.mode = "preview";
-            resBox.className = "retry-result-box is-success";
+            resBox.className = `${boxBaseClass} is-success`;
             resBox.innerHTML = `
               <strong>검색 결과 확인 (아직 미저장)</strong>
               <div class="cell-mono" style="margin:4px 0;">${Number(res.latitude).toFixed(6)}, ${Number(res.longitude).toFixed(6)} · ${esc(res.matchedQuery || customQuery)}</div>
@@ -3284,7 +3296,7 @@
                   ${BTN_ICON_PIN}<span id="apply-preview-coords-label">${previewSaveBtnLabel}</span>
                 </button>
               </div>
-              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요. 수동 좌표로 고정하면 이후 자동 수집·지오코딩이 덮어쓰지 않고 항상 이 좌표가 우선 사용됩니다.</div>
+              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요.<br>${manualPinDetailHint}</div>
             `;
           }
           const previewMemoInput = document.getElementById("preview-memo");
@@ -3302,8 +3314,15 @@
             const tried = (res.attemptedQueries || []).length
               ? `<ol class="query-list">${res.attemptedQueries.map((q) => `<li>${esc(q)}</li>`).join("")}</ol>`
               : "";
-            resBox.className = "retry-result-box is-fail";
-            resBox.innerHTML = `<strong>좌표를 찾지 못했습니다</strong><div class="cell-sub">${esc(res.reasonDetail || res.message || "")}</div>${tried}`;
+            resBox.className = `${boxBaseClass} is-fail`;
+            resBox.innerHTML = `
+              <div class="retry-result-header">
+                <div><strong>좌표를 찾지 못했습니다</strong></div>
+                <button type="button" class="retry-result-close" aria-label="메시지 닫기" title="닫기">&times;</button>
+              </div>
+              <div class="cell-sub">${esc(res.reasonDetail || res.message || "")}</div>${tried}
+            `;
+            bindResultBoxClose(resBox);
           }
         }
       } catch (err) {
@@ -3312,8 +3331,14 @@
         showToast(msg, true);
         if (state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq) {
           if (resBox) {
-            resBox.className = "retry-result-box is-fail";
-            resBox.textContent = msg;
+            resBox.className = `${boxBaseClass} is-fail`;
+            resBox.innerHTML = `
+              <div class="retry-result-header">
+                <div>${esc(msg)}</div>
+                <button type="button" class="retry-result-close" aria-label="메시지 닫기" title="닫기">&times;</button>
+              </div>
+            `;
+            bindResultBoxClose(resBox);
           }
         }
       } finally {

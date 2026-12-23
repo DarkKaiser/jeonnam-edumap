@@ -1493,6 +1493,35 @@ a {
   border: 1px solid var(--border);
 }
 
+.retry-result-box-top {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.retry-result-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.retry-result-close {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.retry-result-close:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.16);
+}
+
 .retry-result-box.is-success {
   border-color: rgba(52, 211, 153, 0.45);
   background: var(--green-bg);
