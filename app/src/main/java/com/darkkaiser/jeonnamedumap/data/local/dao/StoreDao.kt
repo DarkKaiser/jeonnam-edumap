@@ -13,6 +13,11 @@ data class SigunguCountRow(
     val count: Int,
 )
 
+data class CategoryCountRow(
+    val category: String,
+    val count: Int,
+)
+
 data class StoreStatsRow(
     val totalCount: Int,
     val geocodedCount: Int,
@@ -122,6 +127,16 @@ interface StoreDao {
         """
     )
     fun observeAllSigunguTotals(): Flow<List<SigunguCountRow>>
+
+    @Query(
+        """
+        SELECT category AS category, COUNT(*) AS count
+        FROM stores
+        WHERE (:sigungu IS NULL OR sigungu = :sigungu)
+        GROUP BY category
+        """
+    )
+    fun observeCategoryCountsBySigungu(sigungu: String?): Flow<List<CategoryCountRow>>
 
     @Query(
         """

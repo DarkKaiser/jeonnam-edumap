@@ -40,16 +40,58 @@ object ExternalMapIntents {
         runCatching { context.startActivity(intent) }
     }
 
+    private const val NAVER_MAP_PACKAGE = "com.nhn.android.nmap"
+    private const val KAKAO_MAP_PACKAGE = "net.daum.android.map"
+
+    fun isNaverMapInstalled(context: Context): Boolean {
+        return isPackageInstalled(context, NAVER_MAP_PACKAGE)
+    }
+
+    fun isKakaoMapInstalled(context: Context): Boolean {
+        return isPackageInstalled(context, KAKAO_MAP_PACKAGE)
+    }
+
+    /**
+     * 원탭 길찾기 실행 시 즉시 실행할 지도 앱을 반환한다.
+     * '모두 표시(BOTH)' 설정에서 두 앱 모두 설치되어 있거나 모두 미설치된 경우 null을 반환해 선택 다이얼로그를 유도한다.
+     */
+    fun resolveQuickDirectionsApp(
+        context: Context,
+        preference: ExternalMapPreference,
+    ): ExternalMapPreference? {
+        return when (preference) {
+            ExternalMapPreference.NAVER -> ExternalMapPreference.NAVER
+            ExternalMapPreference.KAKAO -> ExternalMapPreference.KAKAO
+            ExternalMapPreference.BOTH -> {
+                val naverInstalled = isNaverMapInstalled(context)
+                val kakaoInstalled = isKakaoMapInstalled(context)
+                when {
+                    naverInstalled && !kakaoInstalled -> ExternalMapPreference.NAVER
+                    kakaoInstalled && !naverInstalled -> ExternalMapPreference.KAKAO
+                    else -> null
+                }
+            }
+        }
+    }
+
+    private fun isPackageInstalled(context: Context, packageName: String): Boolean {
+        return runCatching {
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        }.getOrDefault(false)
+    }
+
     fun openDirectionsWithPreference(
         context: Context,
         store: Store,
         preference: ExternalMapPreference,
         travelMode: TravelMode = TravelMode.CAR,
     ) {
-        when (preference) {
+        when (resolveQuickDirectionsApp(context, preference)) {
             ExternalMapPreference.KAKAO -> openKakaoDirections(context, store, travelMode)
             ExternalMapPreference.NAVER,
             ExternalMapPreference.BOTH,
+            null,
             -> openNaverDirections(context, store, travelMode)
         }
     }

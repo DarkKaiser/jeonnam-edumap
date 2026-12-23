@@ -487,10 +487,20 @@ class MainMapViewModelTest {
         advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
         advanceUntilIdle()
 
-        // 1. 시·군별 전체 등록 건수 검증
+        // 1. 시·군별 전체 등록 건수 및 지역 기준 업종별 건수 검증
         assertEquals(2, viewModel.uiState.value.allSigunguCounts["무안군"])
         assertEquals(1, viewModel.uiState.value.allSigunguCounts["여수시"])
         assertEquals(1, viewModel.uiState.value.allSigunguCounts[JeonnamSigungu.OUTSIDE_JEONNAM])
+        assertEquals(1, viewModel.uiState.value.categoryCounts[StoreCategory.EDUCATION])
+        assertEquals(1, viewModel.uiState.value.categoryCounts[StoreCategory.SPORTS_GOODS])
+
+        viewModel.onSigunguSelected("무안군")
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.categoryCounts[StoreCategory.EDUCATION])
+        assertEquals(1, viewModel.uiState.value.categoryCounts[StoreCategory.CAREER_APTITUDE])
+        assertEquals(null, viewModel.uiState.value.categoryCounts[StoreCategory.SPORTS_GOODS])
+        viewModel.onSigunguSelected(null)
+        advanceUntilIdle()
 
         // 2. 동일 건물(무안군 남악3로 82) 매장 선택 시 같은 건물 2곳 자동 조회
         val namakBookstore = viewModel.uiState.value.searchResults.first { it.id == "s1" }
@@ -724,6 +734,13 @@ class MainMapViewModelTest {
 
         override fun observeAllSigunguCounts(): Flow<Map<String, Int>> = MutableStateFlow(
             allStores.groupingBy { it.sigungu }.eachCount(),
+        )
+
+        override fun observeCategoryCounts(sigungu: String?): Flow<Map<StoreCategory, Int>> = MutableStateFlow(
+            allStores
+                .filter { sigungu == null || it.sigungu == sigungu }
+                .groupingBy { it.category }
+                .eachCount(),
         )
 
         override fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>> =

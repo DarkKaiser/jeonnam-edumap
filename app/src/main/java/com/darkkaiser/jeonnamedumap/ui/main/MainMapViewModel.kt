@@ -120,6 +120,7 @@ data class MainUiState(
     val coordinateGroups: List<SameLocationGroup> = emptyList(),
     val sigunguCounts: List<SigunguAggregate> = emptyList(),
     val allSigunguCounts: Map<String, Int> = emptyMap(),
+    val categoryCounts: Map<StoreCategory, Int> = emptyMap(),
     val searchResults: List<Store> = emptyList(),
     val bookmarkedStores: List<Store> = emptyList(),
     val notedStores: List<Store> = emptyList(),
@@ -324,11 +325,19 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
+    private val rawCategoryCounts = filterState
+        .map { it.selectedSigungu }
+        .distinctUntilChanged()
+        .flatMapLatest { sigungu ->
+            repository.observeCategoryCounts(sigungu)
+        }
+
     private val preferencesFlow = combine(
         prefCoreFlow,
         rawBookmarkedStores,
         repository.observeAllSigunguCounts(),
-    ) { core, bookmarkedStores, allSigunguCounts ->
+        rawCategoryCounts,
+    ) { core, bookmarkedStores, allSigunguCounts, categoryCounts ->
         PreferencesAndBookmarksBundle(
             externalMapPreference = core.externalMapPreference,
             travelMode = core.travelMode,
@@ -336,6 +345,7 @@ class MainMapViewModel @Inject constructor(
             mapVisualStyle = core.mapVisualStyle,
             bookmarkedStores = bookmarkedStores,
             allSigunguCounts = allSigunguCounts,
+            categoryCounts = categoryCounts,
         )
     }
 
@@ -449,6 +459,7 @@ class MainMapViewModel @Inject constructor(
             coordinateGroups = mapData.coordinateGroups,
             sigunguCounts = mapData.sigunguCounts,
             allSigunguCounts = prefBundle.allSigunguCounts,
+            categoryCounts = prefBundle.categoryCounts,
             searchResults = enrichedSearch,
             bookmarkedStores = enrichedBookmarks,
             notedStores = enrichedNoted,
@@ -1086,6 +1097,7 @@ class MainMapViewModel @Inject constructor(
         val mapVisualStyle: MapVisualStyle,
         val bookmarkedStores: List<Store>,
         val allSigunguCounts: Map<String, Int>,
+        val categoryCounts: Map<StoreCategory, Int>,
     )
 
     private data class SelectedAndNotesBundle(

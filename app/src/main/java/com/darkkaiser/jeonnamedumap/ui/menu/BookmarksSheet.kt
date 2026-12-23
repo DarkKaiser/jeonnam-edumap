@@ -1,6 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.menu
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +39,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +48,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.ui.common.StoreRowItem
@@ -59,8 +67,13 @@ fun BookmarksSheet(
     onClearRecentViewed: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedCategory by remember(selectedTab) { mutableStateOf<StoreCategory?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedCategoryCode by rememberSaveable(selectedTab) { mutableStateOf<String?>(null) }
+    val selectedCategory = remember(selectedCategoryCode) {
+        selectedCategoryCode?.let { StoreCategory.fromCode(it) }
+    }
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val baseStores = when (selectedTab) {
         0 -> stores
@@ -78,12 +91,13 @@ fun BookmarksSheet(
     val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(260.dp, 460.dp)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 20.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,7 +164,7 @@ fun BookmarksSheet(
                     item(key = "bm_cat_all") {
                         FilterChip(
                             selected = selectedCategory == null,
-                            onClick = { selectedCategory = null },
+                            onClick = { selectedCategoryCode = null },
                             label = { Text("전체 (${baseStores.size})") },
                         )
                     }
@@ -159,7 +173,7 @@ fun BookmarksSheet(
                         FilterChip(
                             selected = selectedCategory == category,
                             onClick = {
-                                selectedCategory = if (selectedCategory == category) null else category
+                                selectedCategoryCode = if (selectedCategory == category) null else category.code
                             },
                             leadingIcon = {
                                 Icon(
@@ -227,13 +241,38 @@ fun BookmarksSheet(
                             showSigunguWithDistance = true,
                             horizontalPadding = 20.dp,
                             onClick = { onStoreClick(store) },
-                            onToggleBookmark = { onToggleBookmark(store) },
+                            onToggleBookmark = {
+                                val wasBookmarked = store.isBookmarked
+                                onToggleBookmark(store)
+                                if (wasBookmarked) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val result = snackbarHostState.showSnackbar(
+                                            message = "'${store.name}' 즐겨찾기를 해제했습니다.",
+                                            actionLabel = "실행 취소",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            onToggleBookmark(store)
+                                        }
+                                    }
+                                }
+                            },
                             onQuickDirections = onQuickDirections?.let { action -> { action(store) } },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     }
                 }
             }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }

@@ -39,6 +39,8 @@ interface StoreRepository {
 
     fun observeAllSigunguCounts(): Flow<Map<String, Int>>
 
+    fun observeCategoryCounts(sigungu: String?): Flow<Map<StoreCategory, Int>>
+
     fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>>
 
     fun observeBookmarkedIds(): Flow<Set<String>>

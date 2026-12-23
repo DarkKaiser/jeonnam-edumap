@@ -114,6 +114,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        hasRequestedInitialLocationPermission =
+            savedInstanceState?.getBoolean(KEY_INITIAL_PERMISSION_REQUESTED, false) ?: false
+
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         hasLocationPermission = checkLocationPermission()
         isLocationServiceEnabled = checkLocationServiceEnabled()
@@ -213,6 +216,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_INITIAL_PERMISSION_REQUESTED, hasRequestedInitialLocationPermission)
     }
 
     override fun onStart() {
@@ -396,5 +404,9 @@ class MainActivity : ComponentActivity() {
     private fun openSystemLocationSettings() {
         val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
         runCatching { startActivity(intent) }
+    }
+
+    companion object {
+        private const val KEY_INITIAL_PERMISSION_REQUESTED = "key_initial_permission_requested"
     }
 }

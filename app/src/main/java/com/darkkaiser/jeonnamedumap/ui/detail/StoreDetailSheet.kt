@@ -1,5 +1,6 @@
 package com.darkkaiser.jeonnamedumap.ui.detail
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -55,6 +57,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +70,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +87,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
@@ -107,12 +116,44 @@ fun StoreDetailSheet(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scrollState = rememberScrollState()
     val noteFocusRequester = remember { FocusRequester() }
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
-    var isEditingNote by remember(store.id) { mutableStateOf(false) }
-    var draftNote by remember(store.id, note) { mutableStateOf(note) }
+    var isEditingNote by rememberSaveable(store.id) { mutableStateOf(false) }
+    var draftNote by rememberSaveable(store.id) { mutableStateOf(note) }
+    var showDiscardNoteDialog by remember { mutableStateOf(false) }
+    val hasUnsavedNoteChanges = isEditingNote && draftNote.trim() != note.trim()
+
+    val showSheetSnackbar: (String, (() -> Unit)?) -> Unit = { message, onUndo ->
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = if (onUndo != null) "실행 취소" else null,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onUndo?.invoke()
+            }
+        }
+    }
+
+    val requestClose: () -> Unit = {
+        if (hasUnsavedNoteChanges) {
+            showDiscardNoteDialog = true
+        } else {
+            onDismiss()
+        }
+    }
+
+    LaunchedEffect(note, isEditingNote) {
+        if (!isEditingNote) {
+            draftNote = note
+        }
+    }
 
     LaunchedEffect(isEditingNote) {
         if (isEditingNote) {
@@ -130,18 +171,23 @@ fun StoreDetailSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = 24.dp),
-        ) {
+        BackHandler(enabled = hasUnsavedNoteChanges) {
+            showDiscardNoteDialog = true
+        }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 24.dp),
+            ) {
             // 상단 배지 + 상호명 + 즐겨찾기
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -235,7 +281,13 @@ fun StoreDetailSheet(
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val wasBookmarked = store.isBookmarked
                             onToggleBookmark(store.id)
+                            if (wasBookmarked) {
+                                showSheetSnackbar("'${store.name}' 즐겨찾기를 해제했습니다.") {
+                                    onToggleBookmark(store.id)
+                                }
+                            }
                         },
                     ) {
                         Icon(
@@ -283,7 +335,10 @@ fun StoreDetailSheet(
                             ExternalMapIntents.copyAddress(
                                 context = context,
                                 address = store.address,
-                                onCopiedFeedback = onFeedbackMessage,
+                                onCopiedFeedback = { msg ->
+                                    showSheetSnackbar(msg, null)
+                                    onFeedbackMessage?.invoke(msg)
+                                },
                             )
                         },
                     ) {
@@ -579,6 +634,13 @@ fun StoreDetailSheet(
                                 value = draftNote,
                                 onValueChange = { if (it.length <= 120) draftNote = it },
                                 placeholder = { Text("예: 둘째 피아노 학원 · 매월 5일 결제") },
+                                supportingText = {
+                                    Text(
+                                        text = "${draftNote.length} / 120",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    )
+                                },
                                 singleLine = false,
                                 maxLines = 3,
                                 shape = RoundedCornerShape(10.dp),
@@ -597,6 +659,9 @@ fun StoreDetailSheet(
                                         onClick = {
                                             val previous = note
                                             onSaveNote("")
+                                            showSheetSnackbar("메모를 삭제했습니다.") {
+                                                onSaveNote(previous)
+                                            }
                                             onDeleteNoteWithUndo?.invoke(previous)
                                             draftNote = ""
                                             isEditingNote = false
@@ -639,7 +704,54 @@ fun StoreDetailSheet(
                     }
                 }
             }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
+    }
+
+    if (showDiscardNoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardNoteDialog = false },
+            title = { Text("작성 중인 메모가 있습니다") },
+            text = { Text("변경한 내용을 저장하지 않고 상세 화면을 닫을까요?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardNoteDialog = false
+                        onSaveNote?.invoke(draftNote)
+                        isEditingNote = false
+                        onDismiss()
+                    },
+                ) {
+                    Text("저장 후 닫기")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showDiscardNoteDialog = false
+                            draftNote = note
+                            isEditingNote = false
+                            onDismiss()
+                        },
+                    ) {
+                        Text("버리기", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { showDiscardNoteDialog = false }) {
+                        Text("계속 작성")
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -654,51 +766,79 @@ fun BuildingStoresSheet(
     onQuickDirections: ((Store) -> Unit)? = null,
 ) {
     val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(240.dp, 460.dp)
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 20.dp),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Text(
-                    text = "같은 위치 사용처 ${stores.size}곳",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                val baseAddress = stores.firstOrNull()?.address.orEmpty()
-                if (baseAddress.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = baseAddress,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider()
-
-            LazyColumn(
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxListHeight),
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
             ) {
-                items(stores, key = { it.id }) { store ->
-                    StoreRowItem(
-                        store = store,
-                        note = storeNotes[store.id],
-                        showRawCategory = true,
-                        horizontalPadding = 20.dp,
-                        onClick = { onStoreClick(store) },
-                        onToggleBookmark = { onToggleBookmark(store.id) },
-                        onQuickDirections = onQuickDirections?.let { action -> { action(store) } },
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Text(
+                        text = "같은 위치 사용처 ${stores.size}곳",
+                        style = MaterialTheme.typography.titleMedium,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    val baseAddress = stores.firstOrNull()?.address.orEmpty()
+                    if (baseAddress.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = baseAddress,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider()
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxListHeight),
+                ) {
+                    items(stores, key = { it.id }) { store ->
+                        StoreRowItem(
+                            store = store,
+                            note = storeNotes[store.id],
+                            showRawCategory = true,
+                            horizontalPadding = 20.dp,
+                            onClick = { onStoreClick(store) },
+                            onToggleBookmark = {
+                                val wasBookmarked = store.isBookmarked
+                                onToggleBookmark(store.id)
+                                if (wasBookmarked) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val result = snackbarHostState.showSnackbar(
+                                            message = "'${store.name}' 즐겨찾기를 해제했습니다.",
+                                            actionLabel = "실행 취소",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            onToggleBookmark(store.id)
+                                        }
+                                    }
+                                }
+                            },
+                            onQuickDirections = onQuickDirections?.let { action -> { action(store) } },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }

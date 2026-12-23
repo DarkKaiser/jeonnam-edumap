@@ -147,6 +147,17 @@ class StoreRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun observeCategoryCounts(sigungu: String?): Flow<Map<StoreCategory, Int>> {
+        return storeDao.observeCategoryCountsBySigungu(sigungu).map { rows ->
+            buildMap {
+                rows.forEach { row ->
+                    val category = StoreCategory.fromCode(row.category)
+                    put(category, (get(category) ?: 0) + row.count)
+                }
+            }
+        }
+    }
+
     override fun observeSameBuildingStores(latitude: Double, longitude: Double): Flow<List<Store>> {
         val delta = SAME_BUILDING_COORD_DELTA
         return combine(
