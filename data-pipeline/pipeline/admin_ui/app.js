@@ -2820,7 +2820,7 @@
       ? "이 좌표로 수동 고정 (앱 배포 제외)"
       : "이 좌표로 수동 고정 (앱 즉시 반영)";
     const manualPinDetailHint =
-      "수동 좌표로 고정하면 이후 정기·수동 수집이나 일괄 지오코딩이 실행되어도 덮어쓰지 않고 항상 이 좌표가 최우선으로 유지됩니다. 저장 즉시 앱 배포 데이터에 반영되며, 상단의 '수동 고정 해제'로 언제든 해제할 수 있습니다.";
+      "수동 좌표로 고정하면 이후 정기·수동 수집이나 일괄 지오코딩이 실행되어도 덮어쓰지 않고 항상 이 좌표가 최우선으로 유지됩니다. 저장 즉시 앱 배포 데이터에 반영되며, 고정 후 상단에 표시되는 '수동 고정 해제' 버튼으로 언제든 해제할 수 있습니다.";
     const manualSaveTooltip = syncBusy
       ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
       : "이 좌표를 수동 좌표로 영구 고정합니다";
@@ -3296,7 +3296,6 @@
                   ${BTN_ICON_PIN}<span id="apply-preview-coords-label">${previewSaveBtnLabel}</span>
                 </button>
               </div>
-              <div class="drawer-hint">위 지도에서 위치가 맞는지 확인 후 저장하세요.<br>${manualPinDetailHint}</div>
             `;
           }
           const previewMemoInput = document.getElementById("preview-memo");
