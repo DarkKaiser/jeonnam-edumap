@@ -2714,8 +2714,9 @@
     }
   }
 
-  function renderStoreDrawerContent(data) {
+  function renderStoreDrawerContent(data, { preserveScroll = false, coordMode = null } = {}) {
     const body = document.getElementById("drawer-body");
+    const prevScrollTop = preserveScroll ? body.scrollTop : 0;
     const s = data.store;
     const timeline = data.timeline || [];
     const failure = s.geocodeStatus === "geocoded" ? null : data.latestGeocodeFailure;
@@ -2728,7 +2729,9 @@
     state.drawerPreviewPending = false;
     body.classList.remove("is-refreshing");
     body.dataset.loaded = "1";
-    body.scrollTop = 0;
+    if (!preserveScroll) {
+      body.scrollTop = 0;
+    }
     document.getElementById("drawer-title").textContent = s.name;
     document.getElementById("drawer-subtitle").innerHTML =
       `<span class="meta-code-group">ID:` +
@@ -2824,7 +2827,12 @@
     const manualSaveTooltip = syncBusy
       ? "데이터 수집이 진행 중이므로 완료 후 저장할 수 있습니다."
       : "이 좌표를 수동 좌표로 영구 고정합니다";
-    const defaultCoordMode = canRetry ? "search" : "manual";
+    const defaultCoordMode =
+      coordMode === "manual" || coordMode === "search"
+        ? coordMode
+        : canRetry
+        ? "search"
+        : "manual";
 
     body.innerHTML = `
       <div id="drawer-sync-warning" class="drawer-alert drawer-alert-warn${syncBusy ? "" : " hidden"}">
@@ -3133,7 +3141,11 @@
           state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq;
         if (isSameDrawer) {
           state.drawerPreviewPending = false;
-          if (res.detail) renderStoreDrawerContent(res.detail);
+          const activeMode =
+            document.querySelector("#coord-mode-tabs .seg-btn.active")?.getAttribute("data-coord-mode") || null;
+          if (res.detail) {
+            renderStoreDrawerContent(res.detail, { preserveScroll: true, coordMode: activeMode });
+          }
         }
         showToast(res.message || "수동 좌표를 저장했습니다.");
         await refreshAfterStoreMutation({ resolvedStoreId: isSameDrawer ? targetStoreId : null });
@@ -3184,7 +3196,9 @@
         const isSameDrawer =
           state.currentDrawerStoreId === targetStoreId && drawerRequestSeq === myDrawerSeq;
         if (isSameDrawer && res.detail) {
-          renderStoreDrawerContent(res.detail);
+          const activeMode =
+            document.querySelector("#coord-mode-tabs .seg-btn.active")?.getAttribute("data-coord-mode") || null;
+          renderStoreDrawerContent(res.detail, { preserveScroll: true, coordMode: activeMode });
         }
         showToast(res.message || "수동 좌표 지정을 해제했습니다.");
         await refreshAfterStoreMutation();
@@ -3248,7 +3262,10 @@
           if (isSameDrawer) {
             state.drawerPreviewPending = false;
             if (res.detail) {
-              renderStoreDrawerContent(res.detail);
+              const savedScrollTop = body.scrollTop;
+              const activeMode =
+                document.querySelector("#coord-mode-tabs .seg-btn.active")?.getAttribute("data-coord-mode") || null;
+              renderStoreDrawerContent(res.detail, { preserveScroll: true, coordMode: activeMode });
               const nextBox = document.getElementById("auto-retry-result");
               if (nextBox) {
                 nextBox.className = "retry-result-box retry-result-box-top is-success";
@@ -3260,6 +3277,7 @@
                 `;
                 bindResultBoxClose(nextBox);
               }
+              body.scrollTop = savedScrollTop;
             }
           }
           showToast(res.message || "좌표를 찾아 반영했습니다.");
@@ -3378,6 +3396,9 @@
       }
     });
     syncDrawerMutationAvailability();
+    if (preserveScroll) {
+      body.scrollTop = prevScrollTop;
+    }
   }
 
   function closeStoreDrawer({ force = false } = {}) {
