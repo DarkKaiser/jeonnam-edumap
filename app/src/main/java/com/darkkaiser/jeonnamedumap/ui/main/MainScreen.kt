@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -105,6 +107,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +121,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -382,6 +386,7 @@ fun MainScreen(
                     StoreListBottomSheetContent(
                         stores = uiState.storesInBounds,
                         storeNotes = uiState.storeNotes,
+                        filter = uiState.filter,
                         filterResetKey = uiState.filter,
                         sortOptionLabel = uiState.filter.sortOption.label,
                         hasActiveFilters = uiState.filter.hasActiveFilters,
@@ -412,6 +417,12 @@ fun MainScreen(
                         onOpenUngeocodedResults = {
                             coroutineScope.launch { scaffoldState.bottomSheetState.partialExpand() }
                             viewModel.openSearchWithUngeocodedOnly()
+                        },
+                        onClearQuery = { viewModel.onQueryChanged("") },
+                        onClearSigungu = { viewModel.onSigunguSelected(null) },
+                        onRemoveCategory = viewModel::onCategoryToggled,
+                        onClearBookmarked = {
+                            if (uiState.filter.onlyBookmarked) viewModel.toggleOnlyBookmarked()
                         },
                         onClearAllFilters = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -767,6 +778,14 @@ fun MainScreen(
                                     null
                                 },
                                 onOpenDetail = viewModel::openSelectedStoreDetail,
+                                onOpenSameBuilding = if (uiState.selectedStoreSameBuildingStores.size > 1) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.openSameBuildingStores(uiState.selectedStoreSameBuildingStores)
+                                    }
+                                } else {
+                                    null
+                                },
                                 onDirections = { handleQuickDirections(store) },
                                 onToggleBookmark = { handleToggleBookmarkWithUndo(store) },
                                 onDismiss = viewModel::dismissStorePreview,
@@ -880,7 +899,7 @@ fun MainScreen(
                     onOpenSameBuildingStores = {
                         viewModel.openSameBuildingStores(uiState.selectedStoreSameBuildingStores)
                     },
-                    onShowOnMap = if (store.hasLocation && uiState.isSearchActive) {
+                    onShowOnMap = if (store.hasLocation && uiState.canShowSelectedStoreOnMap) {
                         { viewModel.openSelectedStoreOnMap() }
                     } else {
                         null
@@ -1082,15 +1101,56 @@ private fun StorePreviewCard(
     onPrevious: (() -> Unit)?,
     onNext: (() -> Unit)?,
     onOpenDetail: () -> Unit,
+    onOpenSameBuilding: (() -> Unit)? = null,
     onDirections: () -> Unit,
     onToggleBookmark: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+    var dragAccumulatorPx by remember { mutableFloatStateOf(0f) }
+    var dragTriggered by remember { mutableStateOf(false) }
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
     val directionsButtonLabel = when (externalMapPreference) {
         ExternalMapPreference.KAKAO -> "카카오맵 길찾기"
         ExternalMapPreference.NAVER -> "네이버지도 길찾기"
         ExternalMapPreference.BOTH -> "길찾기 (${travelMode.label})"
+    }
+
+    val swipeModifier = if (onPrevious != null && onNext != null) {
+        Modifier.pointerInput(onPrevious, onNext, swipeThresholdPx) {
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    dragAccumulatorPx = 0f
+                    dragTriggered = false
+                },
+                onDragEnd = {
+                    dragAccumulatorPx = 0f
+                    dragTriggered = false
+                },
+                onDragCancel = {
+                    dragAccumulatorPx = 0f
+                    dragTriggered = false
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    if (dragTriggered) return@detectHorizontalDragGestures
+                    dragAccumulatorPx += dragAmount
+                    if (dragAccumulatorPx <= -swipeThresholdPx) {
+                        dragTriggered = true
+                        change.consume()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNext()
+                    } else if (dragAccumulatorPx >= swipeThresholdPx) {
+                        dragTriggered = true
+                        change.consume()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPrevious()
+                    }
+                },
+            )
+        }
+    } else {
+        Modifier
     }
 
     Surface(
@@ -1100,6 +1160,7 @@ private fun StorePreviewCard(
         shadowElevation = 8.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .then(swipeModifier)
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onOpenDetail),
     ) {
@@ -1130,15 +1191,46 @@ private fun StorePreviewCard(
                             )
                         }
                         if (sameBuildingCount > 1) {
-                            Text(
-                                text = "· 같은 건물 ${sameBuildingCount}곳",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
+                            if (onOpenSameBuilding != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterVertically)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onOpenSameBuilding),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "같은 건물 ${sameBuildingCount}곳",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "· 같은 건물 ${sameBuildingCount}곳",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(5.dp))
@@ -1523,6 +1615,7 @@ private fun MapOverlayFilterChip(
 private fun StoreListBottomSheetContent(
     stores: List<Store>,
     storeNotes: Map<String, String>,
+    filter: FilterState,
     filterResetKey: Any,
     sortOptionLabel: String,
     hasActiveFilters: Boolean,
@@ -1537,6 +1630,10 @@ private fun StoreListBottomSheetContent(
     onFitMatchingStores: () -> Unit = {},
     onOpenSearchResults: () -> Unit = {},
     onOpenUngeocodedResults: () -> Unit = {},
+    onClearQuery: () -> Unit = {},
+    onClearSigungu: () -> Unit = {},
+    onRemoveCategory: (StoreCategory) -> Unit = {},
+    onClearBookmarked: () -> Unit = {},
     onClearAllFilters: () -> Unit,
     onResetToJeonnamOverview: () -> Unit,
     onMoveToMyLocation: () -> Unit,
@@ -1619,6 +1716,96 @@ private fun StoreListBottomSheetContent(
                     text = displayedSortLabel,
                     maxLines = 1,
                 )
+            }
+        }
+        if (isExpanded && hasActiveFilters) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                if (filter.query.isNotBlank()) {
+                    item(key = "sheet_filter_query") {
+                        InputChip(
+                            selected = true,
+                            onClick = onClearQuery,
+                            label = {
+                                Text(
+                                    text = "\"${filter.query}\"",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "검색어 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                if (filter.onlyBookmarked) {
+                    item(key = "sheet_filter_bookmarked") {
+                        InputChip(
+                            selected = true,
+                            onClick = onClearBookmarked,
+                            label = { Text("즐겨찾기") },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "즐겨찾기 필터 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                filter.selectedSigungu?.let { sigungu ->
+                    item(key = "sheet_filter_sigungu") {
+                        InputChip(
+                            selected = true,
+                            onClick = onClearSigungu,
+                            label = { Text(sigungu) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "지역 필터 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                items(
+                    StoreCategory.officialCategories.filter { it in filter.selectedCategories },
+                    key = { "sheet_filter_cat_${it.code}" },
+                ) { category ->
+                    InputChip(
+                        selected = true,
+                        onClick = { onRemoveCategory(category) },
+                        label = { Text(category.shortLabel) },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "${category.shortLabel} 필터 해제",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+                item(key = "sheet_filter_clear_all") {
+                    TextButton(
+                        onClick = onClearAllFilters,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("초기화", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
         HorizontalDivider()

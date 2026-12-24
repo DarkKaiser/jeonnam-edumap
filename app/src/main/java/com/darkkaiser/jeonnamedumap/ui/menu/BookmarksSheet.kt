@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
@@ -48,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,6 +93,7 @@ fun BookmarksSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedCategoryCode by rememberSaveable(selectedTab) { mutableStateOf<String?>(null) }
     var searchQuery by rememberSaveable(selectedTab) { mutableStateOf("") }
@@ -96,6 +104,13 @@ fun BookmarksSheet(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            keyboardController?.hide()
+        }
+    }
 
     val baseStores = when (selectedTab) {
         0 -> stores
@@ -162,6 +177,7 @@ fun BookmarksSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(bottom = 20.dp),
             ) {
             Row(
@@ -247,6 +263,10 @@ fun BookmarksSheet(
                     placeholder = { Text("이름·주소·메모 검색") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { keyboardController?.hide() },
+                    ),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Search,
@@ -388,6 +408,7 @@ fun BookmarksSheet(
             }
 
             if (activeStores.isEmpty()) {
+                val isFilteredEmpty = baseStores.isNotEmpty()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -395,10 +416,14 @@ fun BookmarksSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
-                        imageVector = when (selectedTab) {
-                            0 -> Icons.Outlined.BookmarkBorder
-                            1 -> Icons.Outlined.EditNote
-                            else -> Icons.Outlined.History
+                        imageVector = if (isFilteredEmpty) {
+                            Icons.Outlined.Search
+                        } else {
+                            when (selectedTab) {
+                                0 -> Icons.Outlined.BookmarkBorder
+                                1 -> Icons.Outlined.EditNote
+                                else -> Icons.Outlined.History
+                            }
                         },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
@@ -406,28 +431,49 @@ fun BookmarksSheet(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = when (selectedTab) {
-                            0 -> "저장한 즐겨찾기 사용처가 없습니다"
-                            1 -> "메모를 작성한 사용처가 없습니다"
-                            else -> "최근 확인한 사용처가 없습니다"
+                        text = if (isFilteredEmpty) {
+                            "조건과 일치하는 사용처가 없습니다"
+                        } else {
+                            when (selectedTab) {
+                                0 -> "저장한 즐겨찾기 사용처가 없습니다"
+                                1 -> "메모를 작성한 사용처가 없습니다"
+                                else -> "최근 확인한 사용처가 없습니다"
+                            }
                         },
                         style = MaterialTheme.typography.titleSmall,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = when (selectedTab) {
-                            0 -> "자주 방문하는 서점·학원·체험처의 북마크 아이콘을 눌러 저장해 보세요."
-                            1 -> "사용처 상세 화면 하단의 '내 메모'에 결제 일정이나 방문 메모를 남겨 보세요."
-                            else -> "지도나 검색에서 사용처를 확인하면 이곳에 최근 10곳이 자동으로 기록됩니다."
+                        text = if (isFilteredEmpty) {
+                            "검색어나 선택한 업종 필터를 확인해 보세요."
+                        } else {
+                            when (selectedTab) {
+                                0 -> "자주 방문하는 서점·학원·체험처의 북마크 아이콘을 눌러 저장해 보세요."
+                                1 -> "사용처 상세 화면 하단의 '내 메모'에 결제 일정이나 방문 메모를 남겨 보세요."
+                                else -> "지도나 검색에서 사용처를 확인하면 이곳에 최근 10곳이 자동으로 기록됩니다."
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    if (isFilteredEmpty) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = {
+                                searchQuery = ""
+                                selectedCategoryCode = null
+                                keyboardController?.hide()
+                            },
+                        ) {
+                            Text("검색·필터 초기화")
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = maxListHeight),
@@ -470,6 +516,7 @@ fun BookmarksSheet(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }

@@ -150,6 +150,7 @@ data class MainUiState(
     val selectedStore: Store? = null,
     val previewNavigationStores: List<Store> = emptyList(),
     val isStoreDetailSheetOpen: Boolean = false,
+    val detailReturnTarget: DetailReturnTarget = DetailReturnTarget.NONE,
     val selectedStoreNote: String = "",
     val selectedStoreSameBuildingStores: List<Store> = emptyList(),
     val selectedBuildingStores: List<Store> = emptyList(),
@@ -177,6 +178,11 @@ data class MainUiState(
     /** 상세 바텀시트 대상. */
     val detailStore: Store?
         get() = if (selectedStore != null && isStoreDetailSheetOpen) selectedStore else null
+
+    /** 검색 또는 즐겨찾기·메모·최근 시트에서 연 상세 화면에서 지도로 바로 이동 가능 여부. */
+    val canShowSelectedStoreOnMap: Boolean
+        get() = detailReturnTarget == DetailReturnTarget.SEARCH ||
+            detailReturnTarget == DetailReturnTarget.BOOKMARKS
 }
 
 @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -508,6 +514,7 @@ class MainMapViewModel @Inject constructor(
             selectedStore = selectedStore,
             previewNavigationStores = previewNavStores,
             isStoreDetailSheetOpen = overlay.isStoreDetailSheetOpen,
+            detailReturnTarget = overlay.detailReturnTarget,
             selectedStoreNote = selectedNote,
             selectedStoreSameBuildingStores = enrichedSameBuilding,
             selectedBuildingStores = buildingStores,

@@ -1,7 +1,6 @@
 package com.darkkaiser.jeonnamedumap.ui.guide
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -27,6 +26,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,8 @@ import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.detail.CategoryBadge
 import com.darkkaiser.jeonnamedumap.ui.detail.ExternalMapIntents
+import com.darkkaiser.jeonnamedumap.ui.detail.icon
+import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -230,21 +233,34 @@ fun AllowanceGuideSheet(
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
+            val isDark = LocalIsDarkTheme.current
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 8.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 2.dp else 6.dp),
             ) {
                 StoreCategory.officialCategories.forEach { category ->
-                    CategoryBadge(
-                        category = category,
-                        modifier = if (onSelectCategory != null) {
-                            Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onSelectCategory(category) }
-                        } else {
-                            Modifier
-                        },
-                    )
+                    if (onSelectCategory != null) {
+                        val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
+                        AssistChip(
+                            onClick = { onSelectCategory(category) },
+                            label = {
+                                Text(
+                                    text = category.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = category.icon,
+                                    contentDescription = null,
+                                    tint = categoryColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    } else {
+                        CategoryBadge(category = category)
+                    }
                 }
             }
 
