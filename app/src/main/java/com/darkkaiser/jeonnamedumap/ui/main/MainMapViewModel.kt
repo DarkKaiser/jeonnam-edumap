@@ -953,6 +953,7 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun clearAllFilters() {
+        searchUngeocodedOnly.value = false
         filterState.update {
             it.copy(
                 query = "",
@@ -961,7 +962,12 @@ class MainMapViewModel @Inject constructor(
                 onlyBookmarked = false,
             )
         }
-        overlayState.update { it.copy(previewNavigationStores = emptyList()) }
+        overlayState.update {
+            it.copy(
+                openSearchUngeocodedOnly = false,
+                previewNavigationStores = emptyList(),
+            )
+        }
     }
 
     fun onSigunguSelected(sigungu: String?) {

@@ -37,6 +37,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.ui.main.LocationUiStatus
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
 import com.darkkaiser.jeonnamedumap.ui.main.MainScreen
+import com.darkkaiser.jeonnamedumap.ui.main.MainUiState
 import com.darkkaiser.jeonnamedumap.ui.theme.JeonnamEduMapTheme
 import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -57,6 +58,14 @@ private data class ActivityUiState(
     val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
     val isSearchActive: Boolean = false,
     val userLocation: LatLngPoint? = null,
+)
+
+private fun MainUiState.toActivityUiState(): ActivityUiState = ActivityUiState(
+    isSplashVisible = isSplashVisible,
+    appThemeMode = appThemeMode,
+    mapVisualStyle = mapVisualStyle,
+    isSearchActive = isSearchActive,
+    userLocation = userLocation,
 )
 
 @AndroidEntryPoint
@@ -142,19 +151,14 @@ class MainActivity : ComponentActivity() {
         isLocationServiceEnabled = checkLocationServiceEnabled()
 
         setContent {
+            val initialActivityState = remember(viewModel) {
+                viewModel.uiState.value.toActivityUiState()
+            }
             val activityUiState by remember(viewModel) {
                 viewModel.uiState
-                    .map { state ->
-                        ActivityUiState(
-                            isSplashVisible = state.isSplashVisible,
-                            appThemeMode = state.appThemeMode,
-                            mapVisualStyle = state.mapVisualStyle,
-                            isSearchActive = state.isSearchActive,
-                            userLocation = state.userLocation,
-                        )
-                    }
+                    .map { it.toActivityUiState() }
                     .distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = ActivityUiState())
+            }.collectAsStateWithLifecycle(initialValue = initialActivityState)
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (activityUiState.appThemeMode) {
                 AppThemeMode.SYSTEM -> systemDark

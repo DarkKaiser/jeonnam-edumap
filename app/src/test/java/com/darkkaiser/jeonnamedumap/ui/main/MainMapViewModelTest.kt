@@ -434,19 +434,24 @@ class MainMapViewModelTest {
         advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
         advanceUntilIdle()
 
-        // 1. 여러 필터 적용 후 원탭 초기화
+        // 1. 여러 필터 적용 후 원탭 초기화 (위치 미확인 전용 필터 포함)
         viewModel.onQueryChanged("서점")
         viewModel.onCategoryToggled(StoreCategory.EDUCATION)
         viewModel.onSigunguSelected("무안군")
         viewModel.toggleOnlyBookmarked()
+        viewModel.openSearchWithUngeocodedOnly()
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.filter.hasActiveFilters)
+        assertTrue(viewModel.uiState.value.searchUngeocodedOnly)
+        assertTrue(viewModel.uiState.value.openSearchUngeocodedOnly)
 
         viewModel.clearAllFilters()
         advanceUntilIdle()
         assertFalse(viewModel.uiState.value.filter.hasActiveFilters)
         assertEquals("", viewModel.uiState.value.filter.query)
         assertTrue(viewModel.uiState.value.filter.selectedCategories.isEmpty())
+        assertFalse(viewModel.uiState.value.searchUngeocodedOnly)
+        assertFalse(viewModel.uiState.value.openSearchUngeocodedOnly)
 
         // 2. 전남 전체 즐겨찾기 목록 관찰 및 시트 토글
         viewModel.toggleBookmark("s1")
