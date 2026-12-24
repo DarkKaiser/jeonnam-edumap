@@ -1,5 +1,6 @@
 package com.darkkaiser.jeonnamedumap.ui.main
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.darkkaiser.jeonnamedumap.data.preferences.AppPreferencesStore
@@ -24,7 +25,9 @@ import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import com.darkkaiser.jeonnamedumap.domain.util.ClusterItem
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
+import com.darkkaiser.jeonnamedumap.domain.util.StoreClusterer
 import com.darkkaiser.jeonnamedumap.domain.util.ZoomDisplayPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -134,6 +137,7 @@ data class MainUiState(
     val userLocation: LatLngPoint? = null,
     val storesInBounds: List<Store> = emptyList(),
     val coordinateGroups: List<SameLocationGroup> = emptyList(),
+    val clusterItems: List<ClusterItem> = emptyList(),
     val sigunguCounts: List<SigunguAggregate> = emptyList(),
     val allSigunguCounts: Map<String, Int> = emptyMap(),
     val categoryCounts: Map<StoreCategory, Int> = emptyMap(),
@@ -199,9 +203,10 @@ class MainMapViewModel @Inject constructor(
     private val syncManager: StoreSyncManager,
     private val appPreferencesStore: AppPreferencesStore,
     @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val filterState = MutableStateFlow(FilterState())
+    private val filterState = MutableStateFlow(restoreFilterState(savedStateHandle))
     private val searchUngeocodedOnly = MutableStateFlow(false)
     private val cameraState = MutableStateFlow(CameraState())
     private val userLocation = MutableStateFlow<LatLngPoint?>(null)
@@ -299,6 +304,11 @@ class MainMapViewModel @Inject constructor(
             zoom = cam.zoom,
             visibleGroupCount = groups.size,
         )
+        val clusterItems = if (displayMode == MapDisplayMode.CLUSTER) {
+            StoreClusterer.cluster(enriched, cam.zoom)
+        } else {
+            emptyList()
+        }
         MapDataBundle(
             filter = filter,
             cameraZoom = cam.zoom,
@@ -306,6 +316,7 @@ class MainMapViewModel @Inject constructor(
             userLocation = location,
             storesInBounds = enriched,
             coordinateGroups = groups,
+            clusterItems = clusterItems,
             sigunguCounts = sigungus,
         )
     }.flowOn(defaultDispatcher)
@@ -530,6 +541,7 @@ class MainMapViewModel @Inject constructor(
             userLocation = mapData.userLocation,
             storesInBounds = mapData.storesInBounds,
             coordinateGroups = mapData.coordinateGroups,
+            clusterItems = mapData.clusterItems,
             sigunguCounts = mapData.sigunguCounts,
             allSigunguCounts = prefBundle.allSigunguCounts,
             categoryCounts = prefBundle.categoryCounts,
@@ -580,8 +592,20 @@ class MainMapViewModel @Inject constructor(
         )
 
     init {
+        persistFilterStateChanges()
         initializeData()
         observeInitialDefaultSigungu()
+    }
+
+    private fun persistFilterStateChanges() {
+        viewModelScope.launch {
+            filterState.collect { filter ->
+                savedStateHandle[KEY_FILTER_QUERY] = filter.query
+                savedStateHandle[KEY_FILTER_SIGUNGU] = filter.selectedSigungu
+                savedStateHandle[KEY_FILTER_CATEGORIES] = ArrayList(filter.selectedCategories.map { it.code })
+                savedStateHandle[KEY_FILTER_ONLY_BOOKMARKED] = filter.onlyBookmarked
+            }
+        }
     }
 
     private fun observeInitialDefaultSigungu() {
@@ -1397,6 +1421,7 @@ class MainMapViewModel @Inject constructor(
         val userLocation: LatLngPoint?,
         val storesInBounds: List<Store>,
         val coordinateGroups: List<SameLocationGroup>,
+        val clusterItems: List<ClusterItem>,
         val sigunguCounts: List<SigunguAggregate>,
     )
 
@@ -1456,5 +1481,27 @@ class MainMapViewModel @Inject constructor(
         const val INITIAL_USER_LOCATION_ZOOM = 15.0
         const val JEONNAM_OVERVIEW_ZOOM = 9.5
         const val SEARCH_RESULT_LIMIT = 200
+
+        private const val KEY_FILTER_QUERY = "filter_query"
+        private const val KEY_FILTER_SIGUNGU = "filter_sigungu"
+        private const val KEY_FILTER_CATEGORIES = "filter_categories"
+        private const val KEY_FILTER_ONLY_BOOKMARKED = "filter_only_bookmarked"
+
+        private fun restoreFilterState(savedStateHandle: SavedStateHandle): FilterState {
+            val savedQuery = savedStateHandle.get<String>(KEY_FILTER_QUERY).orEmpty()
+            val savedSigungu = savedStateHandle.get<String>(KEY_FILTER_SIGUNGU)
+            val savedCategoryCodes = savedStateHandle.get<List<String>>(KEY_FILTER_CATEGORIES).orEmpty()
+            val savedCategories = savedCategoryCodes
+                .map { StoreCategory.fromCode(it) }
+                .filter { it != StoreCategory.OTHER }
+                .toSet()
+            val savedOnlyBookmarked = savedStateHandle.get<Boolean>(KEY_FILTER_ONLY_BOOKMARKED) ?: false
+            return FilterState(
+                query = savedQuery,
+                selectedCategories = savedCategories,
+                selectedSigungu = savedSigungu,
+                onlyBookmarked = savedOnlyBookmarked,
+            )
+        }
     }
 }

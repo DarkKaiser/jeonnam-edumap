@@ -473,6 +473,7 @@ fun MainScreen(
                         sigunguCounts = uiState.sigunguCounts,
                         storesInBounds = uiState.storesInBounds,
                         coordinateGroups = uiState.coordinateGroups,
+                        clusterItems = uiState.clusterItems,
                         selectedStore = uiState.selectedStore,
                         userLocation = uiState.userLocation,
                         pendingCameraCommand = uiState.pendingCameraCommand,

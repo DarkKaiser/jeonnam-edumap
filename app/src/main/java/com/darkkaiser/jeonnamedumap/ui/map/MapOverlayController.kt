@@ -50,7 +50,7 @@ class MapOverlayController(
     private val miniPinStyleCache = HashMap<String, LabelStyles>()
     private val pinStyleCache = HashMap<String, LabelStyles>()
     private val selectedPinStyleCache = HashMap<String, LabelStyles>()
-    private val multiPinStyleCache = HashMap<String, LabelStyles>()
+    private val multiPinStyleCache = LruCache<String, LabelStyles>(MAX_MULTI_PIN_CACHE_SIZE)
     private var userLocationStyle: LabelStyles? = null
 
     private var userLocationLayer: LabelLayer? = null
@@ -95,6 +95,7 @@ class MapOverlayController(
         sigunguCounts: List<SigunguAggregate>,
         storesInBounds: List<Store>,
         coordinateGroups: List<SameLocationGroup>,
+        clusterItems: List<ClusterItem>? = null,
         isSkyview: Boolean = false,
     ) {
         val signature = buildSignature(
@@ -113,7 +114,7 @@ class MapOverlayController(
 
         when (displayMode) {
             MapDisplayMode.SIGUNGU_BADGE -> renderSigunguBadges(kakaoMap, layer, sigunguCounts)
-            MapDisplayMode.CLUSTER -> renderClusters(kakaoMap, layer, storesInBounds, zoom)
+            MapDisplayMode.CLUSTER -> renderClusters(kakaoMap, layer, storesInBounds, zoom, clusterItems)
             MapDisplayMode.INDIVIDUAL_PIN -> renderIndividualAndBuildingPins(
                 kakaoMap = kakaoMap,
                 layer = layer,
@@ -177,7 +178,7 @@ class MapOverlayController(
         miniPinStyleCache.clear()
         pinStyleCache.clear()
         selectedPinStyleCache.clear()
-        multiPinStyleCache.clear()
+        multiPinStyleCache.evictAll()
         userLocationStyle = null
         userLocationLayer = null
         selectedStoreLayer = null
@@ -204,8 +205,9 @@ class MapOverlayController(
         layer: LabelLayer,
         stores: List<Store>,
         zoom: Double,
+        precomputedItems: List<ClusterItem>? = null,
     ) {
-        val items = StoreClusterer.cluster(stores, zoom)
+        val items = precomputedItems ?: StoreClusterer.cluster(stores, zoom)
         for (item in items) {
             when (item) {
                 is ClusterItem.Cluster -> {
@@ -545,7 +547,7 @@ class MapOverlayController(
     ): LabelStyles? {
         val scaleBucket = (effectiveFontScale * 10).toInt()
         val key = "$count:$hasBookmarked:$isSkyview:$scaleBucket"
-        multiPinStyleCache[key]?.let { return it }
+        multiPinStyleCache.get(key)?.let { return it }
 
         val label = "${count}곳"
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -578,7 +580,7 @@ class MapOverlayController(
             .setAnchorPoint(0.5f, 0.5f)
             .setTextStyles(captionTextStyle(isSkyview))
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { multiPinStyleCache[key] = it }
+            ?.also { multiPinStyleCache.put(key, it) }
     }
 
     private fun getOrCreateUserLocationStyle(kakaoMap: KakaoMap): LabelStyles? {
@@ -777,6 +779,7 @@ class MapOverlayController(
         private const val BOOKMARK_GOLD = 0xFFF59E0B.toInt()
         private const val MAX_SIGUNGU_CACHE_SIZE = 128
         private const val MAX_CLUSTER_CACHE_SIZE = 128
+        private const val MAX_MULTI_PIN_CACHE_SIZE = 128
         private const val CLUSTER_OVERFLOW_THRESHOLD = 1000
 
         internal fun buildSignature(

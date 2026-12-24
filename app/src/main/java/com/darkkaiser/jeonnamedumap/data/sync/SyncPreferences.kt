@@ -3,12 +3,15 @@ package com.darkkaiser.jeonnamedumap.data.sync
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,7 +26,11 @@ class DataStoreSyncMetadataStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : SyncMetadataStore {
 
-    override val metadataFlow: Flow<SyncMetadata> = dataStore.data.map { prefs ->
+    private val safeData: Flow<Preferences> = dataStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    override val metadataFlow: Flow<SyncMetadata> = safeData.map { prefs ->
         SyncMetadata(
             version = prefs[KEY_VERSION].orEmpty(),
             lastSyncedAtMillis = prefs[KEY_LAST_SYNCED_AT] ?: 0L,

@@ -118,6 +118,10 @@ class MainActivity : ComponentActivity() {
 
         hasRequestedInitialLocationPermission =
             savedInstanceState?.getBoolean(KEY_INITIAL_PERMISSION_REQUESTED, false) ?: false
+        lastPermissionRequestFromUser =
+            savedInstanceState?.getBoolean(KEY_LAST_PERMISSION_FROM_USER, false) ?: false
+        moveToUserOnNextFix =
+            savedInstanceState?.getBoolean(KEY_MOVE_TO_USER_ON_NEXT_FIX, false) ?: false
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         hasLocationPermission = checkLocationPermission()
@@ -226,6 +230,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_INITIAL_PERMISSION_REQUESTED, hasRequestedInitialLocationPermission)
+        outState.putBoolean(KEY_LAST_PERMISSION_FROM_USER, lastPermissionRequestFromUser)
+        outState.putBoolean(KEY_MOVE_TO_USER_ON_NEXT_FIX, moveToUserOnNextFix)
     }
 
     override fun onStart() {
@@ -422,5 +428,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_INITIAL_PERMISSION_REQUESTED = "key_initial_permission_requested"
+        private const val KEY_LAST_PERMISSION_FROM_USER = "key_last_permission_from_user"
+        private const val KEY_MOVE_TO_USER_ON_NEXT_FIX = "key_move_to_user_on_next_fix"
     }
 }

@@ -3,13 +3,16 @@ package com.darkkaiser.jeonnamedumap.data.preferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,27 +38,31 @@ class DataStoreAppPreferencesStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : AppPreferencesStore {
 
-    override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = dataStore.data.map { prefs ->
+    private val safeData: Flow<Preferences> = dataStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = safeData.map { prefs ->
         ExternalMapPreference.fromCode(prefs[KEY_EXTERNAL_MAP_PREFERENCE])
     }
 
-    override val appThemeModeFlow: Flow<AppThemeMode> = dataStore.data.map { prefs ->
+    override val appThemeModeFlow: Flow<AppThemeMode> = safeData.map { prefs ->
         AppThemeMode.fromCode(prefs[KEY_APP_THEME_MODE])
     }
 
-    override val mapVisualStyleFlow: Flow<MapVisualStyle> = dataStore.data.map { prefs ->
+    override val mapVisualStyleFlow: Flow<MapVisualStyle> = safeData.map { prefs ->
         MapVisualStyle.fromCode(prefs[KEY_MAP_VISUAL_STYLE])
     }
 
-    override val travelModeFlow: Flow<TravelMode> = dataStore.data.map { prefs ->
+    override val travelModeFlow: Flow<TravelMode> = safeData.map { prefs ->
         TravelMode.fromCode(prefs[KEY_TRAVEL_MODE])
     }
 
-    override val recentViewedStoreIdsFlow: Flow<List<String>> = dataStore.data.map { prefs ->
+    override val recentViewedStoreIdsFlow: Flow<List<String>> = safeData.map { prefs ->
         parseStoreIdList(prefs[KEY_RECENT_VIEWED_STORE_IDS])
     }
 
-    override val defaultSigunguFlow: Flow<String?> = dataStore.data.map { prefs ->
+    override val defaultSigunguFlow: Flow<String?> = safeData.map { prefs ->
         prefs[KEY_DEFAULT_SIGUNGU]?.trim()?.takeIf { it.isNotEmpty() }
     }
 

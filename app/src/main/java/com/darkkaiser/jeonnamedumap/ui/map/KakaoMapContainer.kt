@@ -1,5 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.map
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +57,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
 import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
+import com.darkkaiser.jeonnamedumap.domain.util.ClusterItem
 import com.darkkaiser.jeonnamedumap.ui.main.CameraBoundsCommand
 import com.darkkaiser.jeonnamedumap.ui.main.CameraMoveCommand
 import com.darkkaiser.jeonnamedumap.ui.main.ZoomStepCommand
@@ -79,6 +82,7 @@ fun KakaoMapContainer(
     sigunguCounts: List<SigunguAggregate>,
     storesInBounds: List<Store>,
     coordinateGroups: List<SameLocationGroup>,
+    clusterItems: List<ClusterItem>? = null,
     selectedStore: Store?,
     userLocation: LatLngPoint?,
     pendingCameraCommand: CameraMoveCommand?,
@@ -132,12 +136,14 @@ fun KakaoMapContainer(
     }
 
     val mapView = remember(retryNonce) { MapView(context) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var isMapStarted by remember(retryNonce) { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.resume()
-                Lifecycle.Event.ON_PAUSE -> mapView.pause()
+                Lifecycle.Event.ON_RESUME -> if (isMapStarted) mapView.resume()
+                Lifecycle.Event.ON_PAUSE -> if (isMapStarted) mapView.pause()
                 Lifecycle.Event.ON_DESTROY -> overlayController.clear()
                 else -> Unit
             }
@@ -145,11 +151,15 @@ fun KakaoMapContainer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            mainHandler.removeCallbacksAndMessages(null)
             overlayController.clear()
             runCatching {
-                mapView.pause()
-                mapView.finish()
+                if (isMapStarted) {
+                    mapView.pause()
+                    mapView.finish()
+                }
             }
+            isMapStarted = false
         }
     }
 
@@ -167,7 +177,7 @@ fun KakaoMapContainer(
         }
     }
 
-    LaunchedEffect(kakaoMapRef, displayMode, currentZoom, sigunguCounts, storesInBounds, coordinateGroups, isSkyview) {
+    LaunchedEffect(kakaoMapRef, displayMode, currentZoom, sigunguCounts, storesInBounds, coordinateGroups, clusterItems, isSkyview) {
         val map = kakaoMapRef ?: return@LaunchedEffect
         overlayController.render(
             kakaoMap = map,
@@ -176,6 +186,7 @@ fun KakaoMapContainer(
             sigunguCounts = sigunguCounts,
             storesInBounds = storesInBounds,
             coordinateGroups = coordinateGroups,
+            clusterItems = clusterItems,
             isSkyview = isSkyview,
         )
     }
@@ -249,13 +260,18 @@ fun KakaoMapContainer(
                         start(
                             object : MapLifeCycleCallback() {
                                 override fun onMapDestroy() {
-                                    overlayController.clear()
-                                    kakaoMapRef = null
+                                    mainHandler.post {
+                                        overlayController.clear()
+                                        kakaoMapRef = null
+                                    }
                                 }
 
                                 override fun onMapError(error: Exception?) {
                                     Log.e("KakaoMapContainer", "카카오맵 초기화 오류", error)
-                                    mapErrorMessage = error?.message ?: "지도를 불러오는 중 네트워크 오류가 발생했습니다."
+                                    val errorText = error?.message ?: "지도를 불러오는 중 네트워크 오류가 발생했습니다."
+                                    mainHandler.post {
+                                        mapErrorMessage = errorText
+                                    }
                                 }
                             },
                             object : KakaoMapReadyCallback() {
@@ -328,6 +344,10 @@ fun KakaoMapContainer(
                                 }
                             },
                         )
+                        isMapStarted = true
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            resume()
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

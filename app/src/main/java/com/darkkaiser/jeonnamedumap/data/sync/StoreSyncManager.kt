@@ -17,8 +17,9 @@ import kotlinx.serialization.json.decodeFromStream
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import javax.inject.Inject
@@ -58,6 +59,7 @@ class StoreSyncManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxBundleBytes: Long = DEFAULT_MAX_BUNDLE_BYTES,
+    private val tempDir: File? = null,
 ) {
     private val syncMutex = Mutex()
 
@@ -69,7 +71,8 @@ class StoreSyncManager(
      */
     suspend fun ensureSeedLoaded(
         onProgress: (SyncProgress) -> Unit = {},
-    ): SyncResult = withContext(ioDispatcher) {
+    ): SyncResult = syncMutex.withLock {
+        withContext(ioDispatcher) {
         onProgress(
             SyncProgress(
                 stage = SyncStage.PREPARING,
@@ -122,6 +125,7 @@ class StoreSyncManager(
         } catch (e: Exception) {
             SyncResult.Failed("초기 시드 데이터 로드 실패: ${e.message ?: e.javaClass.simpleName}")
         }
+        }
     }
 
     /**
@@ -149,6 +153,7 @@ class StoreSyncManager(
         val manifestHttpUrl = trimmedUrl.toHttpUrlOrNull()
             ?: return@withContext SyncResult.Failed("유효하지 않은 동기화 URL 형식입니다.")
 
+        val tempFiles = mutableListOf<File>()
         return@withContext try {
             val currentMeta = metadataStore.readMetadata()
             val hasLocalData = localWriter.countAll() > 0
@@ -230,9 +235,10 @@ class StoreSyncManager(
                 ),
             )
 
-            var gzipBytes = downloadBundle(manifestHttpUrl, manifest.dataFile) { readBytes, totalBytes ->
+            var bundle = downloadBundleToFile(manifestHttpUrl, manifest.dataFile) { readBytes, totalBytes ->
                 emitDownloadProgress(readBytes, totalBytes, onProgress)
             }.getOrElse { return@withContext SyncResult.Failed(it.message ?: "데이터 번들 다운로드 실패") }
+            tempFiles += bundle.file
 
             onProgress(
                 SyncProgress(
@@ -242,8 +248,7 @@ class StoreSyncManager(
                 ),
             )
 
-            var actualSha = sha256Hex(gzipBytes)
-            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+            if (!bundle.sha256.equals(expectedSha, ignoreCase = true)) {
                 // 서버의 원자적 교체(stores.json.gz -> manifest.json) 찰나에 걸린 경우 1회 재조회로 자동 복구한다.
                 val retryFetch = fetchManifest(
                     manifestHttpUrl = manifestHttpUrl,
@@ -256,30 +261,29 @@ class StoreSyncManager(
                         retryManifest.schemaVersion in 1..SUPPORTED_SCHEMA_VERSION &&
                         retryExpectedSha.isNotEmpty()
                     ) {
-                        if (actualSha.equals(retryExpectedSha, ignoreCase = true)) {
+                        if (bundle.sha256.equals(retryExpectedSha, ignoreCase = true)) {
                             manifest = retryManifest
                             responseEtag = retryFetch.etag
                         } else if (!retryExpectedSha.equals(expectedSha, ignoreCase = true)) {
-                            val retryBytes = downloadBundle(manifestHttpUrl, retryManifest.dataFile) { readBytes, totalBytes ->
+                            val retryBundle = downloadBundleToFile(manifestHttpUrl, retryManifest.dataFile) { readBytes, totalBytes ->
                                 emitDownloadProgress(readBytes, totalBytes, onProgress)
                             }.getOrElse {
                                 return@withContext SyncResult.Failed(
                                     it.message ?: "데이터 번들 재다운로드 실패",
                                 )
                             }
-                            val retryActualSha = sha256Hex(retryBytes)
-                            if (retryActualSha.equals(retryExpectedSha, ignoreCase = true)) {
+                            tempFiles += retryBundle.file
+                            if (retryBundle.sha256.equals(retryExpectedSha, ignoreCase = true)) {
                                 manifest = retryManifest
                                 responseEtag = retryFetch.etag
-                                gzipBytes = retryBytes
-                                actualSha = retryActualSha
+                                bundle = retryBundle
                             }
                         }
                     }
                 }
             }
 
-            if (!actualSha.equals(manifest.sha256.trim(), ignoreCase = true)) {
+            if (!bundle.sha256.equals(manifest.sha256.trim(), ignoreCase = true)) {
                 return@withContext SyncResult.Failed("데이터 무결성(SHA-256) 검증에 실패했습니다.")
             }
 
@@ -291,8 +295,10 @@ class StoreSyncManager(
                 ),
             )
 
-            val dtos = GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gzStream ->
-                json.decodeFromStream<List<StoreJsonDto>>(gzStream)
+            val dtos = FileInputStream(bundle.file).use { fis ->
+                GZIPInputStream(fis).use { gzStream ->
+                    json.decodeFromStream<List<StoreJsonDto>>(gzStream)
+                }
             }
             if (dtos.isEmpty()) {
                 return@withContext SyncResult.Failed("수신된 사용처 데이터가 비어 있어 기존 데이터를 유지합니다.")
@@ -336,6 +342,10 @@ class StoreSyncManager(
             throw e
         } catch (e: Exception) {
             SyncResult.Failed("동기화 오류: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            tempFiles.forEach { file ->
+                runCatching { file.delete() }
+            }
         }
         }
     }
@@ -407,11 +417,16 @@ class StoreSyncManager(
         }
     }
 
-    private fun downloadBundle(
+    private data class DownloadedBundle(
+        val file: File,
+        val sha256: String,
+    )
+
+    private fun downloadBundleToFile(
         manifestHttpUrl: okhttp3.HttpUrl,
         dataFile: String,
         onDownloadProgress: (readBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): Result<ByteArray> {
+    ): Result<DownloadedBundle> {
         val dataHttpUrl = manifestHttpUrl.resolve(dataFile)
             ?: return Result.failure(IllegalArgumentException("데이터 파일 상대 경로 해석 실패: $dataFile"))
         if (
@@ -440,35 +455,45 @@ class StoreSyncManager(
                     IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다 (${declaredLength} bytes)."),
                 )
             }
-            val out = ByteArrayOutputStream()
+            val bundleFile = File.createTempFile("stores_bundle_", ".json.gz", tempDir)
+            val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(8192)
             var totalRead = 0L
             var lastReportedPercent = -1
             var lastReportedUnknownBytes = 0L
             var exceededLimit = false
-            body.byteStream().use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    totalRead += read
-                    if (totalRead > maxBundleBytes) {
-                        exceededLimit = true
-                        break
-                    }
-                    out.write(buffer, 0, read)
-                    if (declaredLength > 0L) {
-                        val percent = ((totalRead * 100L) / declaredLength).toInt().coerceIn(0, 100)
-                        if (percent != lastReportedPercent) {
-                            lastReportedPercent = percent
-                            onDownloadProgress(totalRead, declaredLength)
+            try {
+                FileOutputStream(bundleFile).use { out ->
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            totalRead += read
+                            if (totalRead > maxBundleBytes) {
+                                exceededLimit = true
+                                break
+                            }
+                            out.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            if (declaredLength > 0L) {
+                                val percent = ((totalRead * 100L) / declaredLength).toInt().coerceIn(0, 100)
+                                if (percent != lastReportedPercent) {
+                                    lastReportedPercent = percent
+                                    onDownloadProgress(totalRead, declaredLength)
+                                }
+                            } else if (totalRead - lastReportedUnknownBytes >= 32 * 1024L) {
+                                lastReportedUnknownBytes = totalRead
+                                onDownloadProgress(totalRead, -1L)
+                            }
                         }
-                    } else if (totalRead - lastReportedUnknownBytes >= 32 * 1024L) {
-                        lastReportedUnknownBytes = totalRead
-                        onDownloadProgress(totalRead, -1L)
                     }
                 }
+            } catch (e: Exception) {
+                runCatching { bundleFile.delete() }
+                throw e
             }
             if (exceededLimit) {
+                runCatching { bundleFile.delete() }
                 return@use Result.failure(
                     IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다."),
                 )
@@ -478,7 +503,8 @@ class StoreSyncManager(
             } else if (declaredLength <= 0L && totalRead > 0L) {
                 onDownloadProgress(totalRead, -1L)
             }
-            Result.success(out.toByteArray())
+            val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+            Result.success(DownloadedBundle(file = bundleFile, sha256 = shaHex))
         }
     }
 

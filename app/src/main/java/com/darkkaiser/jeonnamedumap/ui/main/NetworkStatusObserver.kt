@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -25,22 +27,26 @@ fun rememberIsOffline(): Boolean {
         if (cm == null) {
             onDispose {}
         } else {
+            val mainHandler = Handler(Looper.getMainLooper())
+            val postOfflineState = {
+                mainHandler.post {
+                    isOffline = !isNetworkAvailable(context)
+                }
+            }
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    isOffline = !isNetworkAvailable(context)
+                    postOfflineState()
                 }
 
                 override fun onLost(network: Network) {
-                    val active = cm.activeNetwork
-                    isOffline = (active == null || active == network) || !isNetworkAvailable(context)
+                    postOfflineState()
                 }
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
                 ) {
-                    val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    isOffline = !hasInternet
+                    postOfflineState()
                 }
             }
             val registered = runCatching {
@@ -49,6 +55,7 @@ fun rememberIsOffline(): Boolean {
             }.getOrDefault(false)
 
             onDispose {
+                mainHandler.removeCallbacksAndMessages(null)
                 if (registered) {
                     runCatching { cm.unregisterNetworkCallback(callback) }
                 }
@@ -63,5 +70,6 @@ private fun isNetworkAvailable(context: Context): Boolean {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
     val activeNetwork = cm.activeNetwork ?: return false
     val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
-    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }

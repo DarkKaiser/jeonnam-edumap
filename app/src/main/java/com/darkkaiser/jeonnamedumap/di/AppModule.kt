@@ -2,7 +2,9 @@ package com.darkkaiser.jeonnamedumap.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import com.darkkaiser.jeonnamedumap.BuildConfig
@@ -39,6 +41,7 @@ annotation class DefaultDispatcher
 
 private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "jeonnam_edumap_sync_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 @Module
@@ -108,6 +111,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideStoreSyncManager(
+        @ApplicationContext context: Context,
         localWriter: LocalStoreWriter,
         metadataStore: SyncMetadataStore,
         seedProvider: SeedJsonProvider,
@@ -120,6 +124,7 @@ object AppModule {
         okHttpClient = okHttpClient,
         json = json,
         manifestUrl = BuildConfig.DATA_MANIFEST_URL,
+        tempDir = context.cacheDir,
     )
 
     @Provides
