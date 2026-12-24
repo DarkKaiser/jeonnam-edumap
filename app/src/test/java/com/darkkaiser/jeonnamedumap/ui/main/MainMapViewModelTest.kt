@@ -340,7 +340,7 @@ class MainMapViewModelTest {
         advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS)
         advanceUntilIdle()
         assertFalse(viewModel.uiState.value.isSplashVisible)
-        assertEquals(1f, viewModel.uiState.value.syncProgress.progress, 0.001f)
+        assertEquals(1f, viewModel.syncProgress.value.progress, 0.001f)
 
         // 외부 지도 설정 변경 검증
         viewModel.setExternalMapPreference(ExternalMapPreference.NAVER)
@@ -786,6 +786,54 @@ class MainMapViewModelTest {
         advanceUntilIdle()
         assertFalse(localVm.uiState.value.searchUngeocodedOnly)
         assertEquals(200, localVm.uiState.value.searchResults.size)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `시작 지역이 설정되어 있으면 최초 GPS 위치 수신보다 시작 지역 카메라 이동을 우선한다`() = runTest {
+        val prefs = InMemoryAppPreferencesStore()
+        prefs.setDefaultSigungu("순천시")
+        val syncManager = StoreSyncManager(
+            localWriter = object : LocalStoreWriter {
+                override suspend fun countAll(): Int = 4
+                override suspend fun replaceAllStores(stores: List<StoreEntity>) = Unit
+            },
+            metadataStore = object : SyncMetadataStore {
+                private val flow = MutableStateFlow(SyncMetadata(version = "test"))
+                override val metadataFlow: Flow<SyncMetadata> = flow
+                override suspend fun readMetadata(): SyncMetadata = flow.value
+                override suspend fun updateMetadata(metadata: SyncMetadata) {
+                    flow.value = metadata
+                }
+            },
+            seedProvider = object : SeedJsonProvider {
+                override suspend fun readSeedJson(): String = "[]"
+            },
+            okHttpClient = OkHttpClient(),
+            json = Json,
+            manifestUrl = "",
+            ioDispatcher = testDispatcher,
+        )
+        val localVm = MainMapViewModel(fakeRepo, syncManager, prefs, testDispatcher, SavedStateHandle())
+        val collector = backgroundScope.launch { localVm.uiState.collect() }
+
+        // DataStore 조회 전에 GPS lastLocation이 먼저 들어온 상황을 시뮬레이션
+        localVm.onUserLocationUpdated(34.7604, 127.6622) // 여수 좌표
+        advanceUntilIdle()
+
+        val suncheon = JeonnamSigungu.findByName("순천시")!!
+        val cmd = localVm.uiState.value.pendingCameraCommand
+        assertNotNull(cmd)
+        assertEquals(suncheon.centerLat!!, cmd!!.latitude, 0.0001)
+        assertEquals(suncheon.centerLng!!, cmd.longitude, 0.0001)
+        assertEquals(suncheon.defaultZoom, cmd.zoom, 0.001)
+
+        // 이후 추가 GPS 갱신이 와도 시작 지역에서 덮어쓰지 않음
+        localVm.consumeCameraCommand(cmd.id)
+        localVm.onUserLocationUpdated(34.8118, 126.3922) // 목포 좌표
+        advanceUntilIdle()
+        assertEquals(null, localVm.uiState.value.pendingCameraCommand)
 
         collector.cancel()
     }

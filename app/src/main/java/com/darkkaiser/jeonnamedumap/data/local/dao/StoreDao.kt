@@ -29,14 +29,13 @@ interface StoreDao {
     @Query(
         """
         SELECT s.* FROM stores s
-        LEFT JOIN bookmarks b ON s.id = b.storeId
         WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
           AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
-          AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (:onlyBookmarked = 0 OR s.id IN (:bookmarkedIds))
         ORDER BY s.name ASC
         """
     )
@@ -50,19 +49,19 @@ interface StoreDao {
         categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
+        bookmarkedIds: List<String>,
     ): Flow<List<StoreEntity>>
 
     @Query(
         """
         SELECT s.sigungu AS sigungu, COUNT(*) AS count FROM stores s
-        LEFT JOIN bookmarks b ON s.id = b.storeId
         WHERE s.latitude IS NOT NULL AND s.longitude IS NOT NULL
           AND s.latitude BETWEEN :minLat AND :maxLat
           AND s.longitude BETWEEN :minLng AND :maxLng
           AND (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
-          AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (:onlyBookmarked = 0 OR s.id IN (:bookmarkedIds))
         GROUP BY s.sigungu
         ORDER BY count DESC
         """
@@ -77,16 +76,16 @@ interface StoreDao {
         categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
+        bookmarkedIds: List<String>,
     ): Flow<List<SigunguCountRow>>
 
     @Query(
         """
         SELECT s.* FROM stores s
-        LEFT JOIN bookmarks b ON s.id = b.storeId
         WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
-          AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (:onlyBookmarked = 0 OR s.id IN (:bookmarkedIds))
           AND (:onlyUngeocoded = 0 OR (s.latitude IS NULL OR s.longitude IS NULL))
         ORDER BY CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 0 ELSE 1 END,
                  CASE WHEN :sortByDistance = 1 AND :userLat IS NOT NULL AND :userLng IS NOT NULL AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL
@@ -104,6 +103,7 @@ interface StoreDao {
         categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
+        bookmarkedIds: List<String>,
         limit: Int = 200,
         sortByDistance: Int = 0,
         userLat: Double? = null,
@@ -115,11 +115,10 @@ interface StoreDao {
     @Query(
         """
         SELECT COUNT(*) FROM stores s
-        LEFT JOIN bookmarks b ON s.id = b.storeId
         WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
-          AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (:onlyBookmarked = 0 OR s.id IN (:bookmarkedIds))
           AND (s.latitude IS NULL OR s.longitude IS NULL)
         """
     )
@@ -129,6 +128,7 @@ interface StoreDao {
         categories: List<String>,
         sigungu: String?,
         onlyBookmarked: Int,
+        bookmarkedIds: List<String>,
     ): Flow<Int>
 
     @Query(
@@ -174,15 +174,6 @@ interface StoreDao {
         minLng: Double,
         maxLng: Double,
     ): Flow<List<StoreEntity>>
-
-    @Query(
-        """
-        SELECT s.* FROM stores s
-        INNER JOIN store_notes n ON s.id = n.storeId
-        ORDER BY n.updatedAt DESC
-        """
-    )
-    fun observeNotedStores(): Flow<List<StoreEntity>>
 
     @Query("SELECT * FROM stores WHERE id IN (:ids)")
     fun observeStoresByIds(ids: List<String>): Flow<List<StoreEntity>>

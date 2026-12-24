@@ -172,9 +172,10 @@ fun MainScreen(
     onMyLocationAction: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncProgress by viewModel.syncProgress.collectAsStateWithLifecycle()
 
     if (uiState.isSplashVisible) {
-        SplashScreen(syncProgress = uiState.syncProgress)
+        SplashScreen(syncProgress = syncProgress)
         return
     }
 
@@ -355,7 +356,7 @@ fun MainScreen(
                 datasetStats = uiState.datasetStats,
                 syncMetadata = uiState.syncMetadata,
                 isSyncing = uiState.isSyncing,
-                syncProgress = uiState.syncProgress,
+                syncProgress = syncProgress,
                 syncStatusMessage = uiState.syncStatusMessage,
                 isSyncStatusError = uiState.isSyncStatusError,
                 syncFeedbackEventId = uiState.syncFeedbackEventId,
@@ -994,7 +995,7 @@ fun MainScreen(
                     datasetStats = uiState.datasetStats,
                     syncMetadata = uiState.syncMetadata,
                     isSyncing = uiState.isSyncing,
-                    syncProgress = uiState.syncProgress,
+                    syncProgress = syncProgress,
                     syncStatusMessage = uiState.syncStatusMessage,
                     isSyncStatusError = uiState.isSyncStatusError,
                     syncFeedbackEventId = uiState.syncFeedbackEventId,

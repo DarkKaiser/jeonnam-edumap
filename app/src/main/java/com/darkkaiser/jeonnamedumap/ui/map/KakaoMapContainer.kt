@@ -122,6 +122,7 @@ fun KakaoMapContainer(
     val currentBottomPaddingPx by rememberUpdatedState(bottomPaddingPx)
 
     var retryNonce by remember { mutableIntStateOf(0) }
+    val currentRetryNonce by rememberUpdatedState(retryNonce)
     var kakaoMapRef by remember { mutableStateOf<KakaoMap?>(null) }
     var currentZoom by remember { mutableDoubleStateOf(JeonnamSigungu.DEFAULT_ZOOM) }
     var mapErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -254,6 +255,7 @@ fun KakaoMapContainer(
 
     Box(modifier = modifier.fillMaxSize()) {
         key(retryNonce) {
+            val boundNonce = retryNonce
             AndroidView(
                 factory = {
                     mapView.apply {
@@ -261,8 +263,10 @@ fun KakaoMapContainer(
                             object : MapLifeCycleCallback() {
                                 override fun onMapDestroy() {
                                     mainHandler.post {
-                                        overlayController.clear()
-                                        kakaoMapRef = null
+                                        if (boundNonce == currentRetryNonce) {
+                                            overlayController.clear()
+                                            kakaoMapRef = null
+                                        }
                                     }
                                 }
 
@@ -270,7 +274,9 @@ fun KakaoMapContainer(
                                     Log.e("KakaoMapContainer", "카카오맵 초기화 오류", error)
                                     val errorText = error?.message ?: "지도를 불러오는 중 네트워크 오류가 발생했습니다."
                                     mainHandler.post {
-                                        mapErrorMessage = errorText
+                                        if (boundNonce == currentRetryNonce) {
+                                            mapErrorMessage = errorText
+                                        }
                                     }
                                 }
                             },
@@ -296,6 +302,7 @@ fun KakaoMapContainer(
                                 }
 
                                 override fun onMapReady(kakaoMap: KakaoMap) {
+                                    if (boundNonce != currentRetryNonce) return
                                     mapErrorMessage = null
                                     kakaoMapRef = kakaoMap
                                     runCatching {

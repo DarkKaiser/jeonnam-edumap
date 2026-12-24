@@ -36,9 +36,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -46,6 +48,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -103,7 +106,6 @@ data class FilterState(
 
 data class OverlayUiState(
     val isSplashVisible: Boolean = true,
-    val syncProgress: SyncProgress = SyncProgress(),
     val isSearchActive: Boolean = false,
     val openSearchUngeocodedOnly: Boolean = false,
     val selectedStoreId: String? = null,
@@ -130,7 +132,6 @@ data class OverlayUiState(
 
 data class MainUiState(
     val isSplashVisible: Boolean = true,
-    val syncProgress: SyncProgress = SyncProgress(),
     val filter: FilterState = FilterState(),
     val cameraZoom: Double = JeonnamSigungu.DEFAULT_ZOOM,
     val displayMode: MapDisplayMode = MapDisplayMode.CLUSTER,
@@ -211,9 +212,12 @@ class MainMapViewModel @Inject constructor(
     private val cameraState = MutableStateFlow(CameraState())
     private val userLocation = MutableStateFlow<LatLngPoint?>(null)
     private val overlayState = MutableStateFlow(OverlayUiState())
+    private val syncProgressState = MutableStateFlow(SyncProgress())
+    val syncProgress: StateFlow<SyncProgress> = syncProgressState.asStateFlow()
     private var showFeedbackOnSyncFinish: Boolean = false
     private var hasAutoCenteredOnUserLocation: Boolean = false
-    private var hasAppliedDefaultSigungu: Boolean = false
+    private var defaultSigunguResolved: Boolean = false
+    private var pendingInitialUserLocation: LatLngPoint? = null
 
     private val debouncedCamera = cameraState.debounce(CAMERA_DEBOUNCE_MS)
 
@@ -321,6 +325,25 @@ class MainMapViewModel @Inject constructor(
         )
     }.flowOn(defaultDispatcher)
 
+    private val sortOptionFlow = filterState
+        .map { it.sortOption }
+        .distinctUntilChanged()
+
+    private val bookmarkedIdsFlow = repository.observeBookmarkedIds()
+
+    private val enrichedSearchFlow = combine(
+        rawSearchResults,
+        userLocation,
+        sortOptionFlow,
+    ) { results, location, sortOption ->
+        enrichAndSort(
+            stores = results,
+            userLocation = location,
+            sortOption = sortOption,
+            keepUngeocodedLast = true,
+        )
+    }.flowOn(defaultDispatcher)
+
     private val rawBookmarkedStores = repository.searchAllStores(
         query = "",
         categories = emptySet(),
@@ -329,20 +352,69 @@ class MainMapViewModel @Inject constructor(
         limit = 500,
     )
 
+    private val enrichedBookmarksFlow = combine(
+        rawBookmarkedStores,
+        userLocation,
+        sortOptionFlow,
+    ) { stores, location, sortOption ->
+        enrichAndSort(
+            stores = stores,
+            userLocation = location,
+            sortOption = sortOption,
+            keepUngeocodedLast = true,
+        )
+    }.flowOn(defaultDispatcher)
+
     private val rawRecentViewedStores = appPreferencesStore.recentViewedStoreIdsFlow
         .distinctUntilChanged()
         .flatMapLatest { ids ->
             if (ids.isEmpty()) flowOf(emptyList()) else repository.observeStoresByIds(ids)
         }
 
+    private val enrichedNotedFlow = combine(
+        repository.observeNotedStores(),
+        bookmarkedIdsFlow,
+        userLocation,
+    ) { stores, bookmarkedIds, location ->
+        stores.map { item ->
+            item.copy(
+                isBookmarked = item.id in bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = location?.latitude,
+                    fromLng = location?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
+    }.flowOn(defaultDispatcher)
+
+    private val enrichedRecentViewedFlow = combine(
+        rawRecentViewedStores,
+        bookmarkedIdsFlow,
+        userLocation,
+    ) { stores, bookmarkedIds, location ->
+        stores.map { item ->
+            item.copy(
+                isBookmarked = item.id in bookmarkedIds,
+                distanceMeters = DistanceCalculator.distanceMetersOrNull(
+                    fromLat = location?.latitude,
+                    fromLng = location?.longitude,
+                    toLat = item.latitude,
+                    toLng = item.longitude,
+                ),
+            )
+        }
+    }.flowOn(defaultDispatcher)
+
     private val auxDataFlow = combine(
-        combine(rawSearchResults, rawUngeocodedCount, searchUngeocodedOnly) { results, ungeocodedCount, onlyUngeocoded ->
+        combine(enrichedSearchFlow, rawUngeocodedCount, searchUngeocodedOnly) { results, ungeocodedCount, onlyUngeocoded ->
             Triple(results, ungeocodedCount, onlyUngeocoded)
         },
         repository.observeRecentSearches(),
         repository.observeDatasetStats(),
         syncManager.syncMetadata,
-        repository.observeBookmarkedIds(),
+        bookmarkedIdsFlow,
     ) { (searchResults, ungeocodedCount, onlyUngeocoded), recents, stats, syncMeta, bookmarkedIds ->
         AuxDataBundle(
             searchResults = searchResults,
@@ -405,7 +477,7 @@ class MainMapViewModel @Inject constructor(
 
     private val preferencesFlow = combine(
         prefCoreFlow,
-        rawBookmarkedStores,
+        enrichedBookmarksFlow,
         repository.observeAllSigunguCounts(),
         rawCategoryCounts,
     ) { core, bookmarkedStores, allSigunguCounts, categoryCounts ->
@@ -425,8 +497,8 @@ class MainMapViewModel @Inject constructor(
         selectedStoreNoteFlow,
         selectedStoreSameBuildingFlow,
         repository.observeAllStoreNotes(),
-        repository.observeNotedStores(),
-        rawRecentViewedStores,
+        enrichedNotedFlow,
+        enrichedRecentViewedFlow,
     ) { note, sameBuilding, allNotes, notedStores, recentViewed ->
         SelectedAndNotesBundle(
             selectedNote = note,
@@ -446,40 +518,10 @@ class MainMapViewModel @Inject constructor(
     ) { mapData, aux, overlay, prefBundle, notesBundle ->
         val selectedNote = notesBundle.selectedNote
         val sameBuildingStores = notesBundle.sameBuildingStores
-        val enrichedSearch = enrichAndSort(
-            stores = aux.searchResults,
-            userLocation = mapData.userLocation,
-            sortOption = mapData.filter.sortOption,
-            keepUngeocodedLast = true,
-        )
-        val enrichedBookmarks = enrichAndSort(
-            stores = prefBundle.bookmarkedStores,
-            userLocation = mapData.userLocation,
-            sortOption = mapData.filter.sortOption,
-            keepUngeocodedLast = true,
-        )
-        val enrichedNoted = notesBundle.notedStores.map { item ->
-            item.copy(
-                isBookmarked = item.id in aux.bookmarkedIds,
-                distanceMeters = DistanceCalculator.distanceMetersOrNull(
-                    fromLat = mapData.userLocation?.latitude,
-                    fromLng = mapData.userLocation?.longitude,
-                    toLat = item.latitude,
-                    toLng = item.longitude,
-                ),
-            )
-        }
-        val enrichedRecentViewed = notesBundle.recentViewedStores.map { item ->
-            item.copy(
-                isBookmarked = item.id in aux.bookmarkedIds,
-                distanceMeters = DistanceCalculator.distanceMetersOrNull(
-                    fromLat = mapData.userLocation?.latitude,
-                    fromLng = mapData.userLocation?.longitude,
-                    toLat = item.latitude,
-                    toLng = item.longitude,
-                ),
-            )
-        }
+        val enrichedSearch = aux.searchResults
+        val enrichedBookmarks = prefBundle.bookmarkedStores
+        val enrichedNoted = notesBundle.notedStores
+        val enrichedRecentViewed = notesBundle.recentViewedStores
         val selectedStore = overlay.selectedStoreSnapshot?.let { snap ->
             val refreshed = mapData.storesInBounds.firstOrNull { it.id == snap.id }
                 ?: overlay.previewNavigationStores.firstOrNull { it.id == snap.id }
@@ -534,7 +576,6 @@ class MainMapViewModel @Inject constructor(
 
         MainUiState(
             isSplashVisible = overlay.isSplashVisible,
-            syncProgress = overlay.syncProgress,
             filter = mapData.filter,
             cameraZoom = mapData.cameraZoom,
             displayMode = mapData.displayMode,
@@ -610,20 +651,27 @@ class MainMapViewModel @Inject constructor(
 
     private fun observeInitialDefaultSigungu() {
         viewModelScope.launch {
-            appPreferencesStore.defaultSigunguFlow.collect { sigungu ->
-                if (!hasAppliedDefaultSigungu && !sigungu.isNullOrBlank()) {
-                    hasAppliedDefaultSigungu = true
-                    val hasExplicitNavigation = overlayState.value.pendingCameraCommand != null ||
-                        filterState.value.selectedSigungu != null ||
-                        overlayState.value.selectedStoreId != null ||
-                        userLocation.value != null
+            val sigungu = appPreferencesStore.defaultSigunguFlow.first()
+            defaultSigunguResolved = true
+            val hasExplicitNavigation = overlayState.value.pendingCameraCommand != null ||
+                filterState.value.selectedSigungu != null ||
+                overlayState.value.selectedStoreId != null
+            if (!sigungu.isNullOrBlank()) {
+                val region = JeonnamSigungu.findByName(sigungu)
+                if (region?.centerLat != null && region.centerLng != null) {
+                    hasAutoCenteredOnUserLocation = true
                     if (!hasExplicitNavigation) {
-                        val region = JeonnamSigungu.findByName(sigungu)
-                        if (region?.centerLat != null && region.centerLng != null) {
-                            requestCameraMove(region.centerLat, region.centerLng, region.defaultZoom)
-                        }
+                        requestCameraMove(region.centerLat, region.centerLng, region.defaultZoom)
                     }
+                    pendingInitialUserLocation = null
+                    return@launch
                 }
+            }
+            val pendingLoc = pendingInitialUserLocation
+            pendingInitialUserLocation = null
+            if (pendingLoc != null && !hasAutoCenteredOnUserLocation && !hasExplicitNavigation) {
+                hasAutoCenteredOnUserLocation = true
+                requestCameraMove(pendingLoc.latitude, pendingLoc.longitude, INITIAL_USER_LOCATION_ZOOM)
             }
         }
     }
@@ -631,68 +679,78 @@ class MainMapViewModel @Inject constructor(
     private fun initializeData() {
         viewModelScope.launch {
             val minSplashDelayJob = launch { delay(SPLASH_MIN_DURATION_MS) }
+            syncProgressState.value = SyncProgress(
+                stage = SyncStage.PREPARING,
+                progress = 0.05f,
+                message = "앱 데이터를 준비하는 중...",
+            )
             overlayState.update {
                 it.copy(
                     isSplashVisible = true,
                     isSyncing = true,
-                    syncProgress = SyncProgress(
-                        stage = SyncStage.PREPARING,
-                        progress = 0.05f,
-                        message = "앱 데이터를 준비하는 중...",
-                    ),
                 )
             }
 
             syncManager.ensureSeedLoaded { progress ->
-                overlayState.update { it.copy(syncProgress = progress) }
+                syncProgressState.value = progress
             }
 
-            val result = syncManager.syncFromRemote(force = false) { progress ->
-                overlayState.update { it.copy(syncProgress = progress) }
-            }
-            val shouldNotify = showFeedbackOnSyncFinish
-            showFeedbackOnSyncFinish = false
+            val syncJob = launch {
+                val result = syncManager.syncFromRemote(force = false) { progress ->
+                    syncProgressState.value = progress
+                }
+                val shouldNotify = showFeedbackOnSyncFinish
+                showFeedbackOnSyncFinish = false
 
-            val finalProgress = when (result) {
-                is SyncResult.Updated -> SyncProgress(
-                    stage = SyncStage.COMPLETED,
-                    progress = 1f,
-                    message = "최신 사용처 ${result.totalCount}곳 동기화 완료",
-                )
-                is SyncResult.UpToDate -> SyncProgress(
-                    stage = SyncStage.COMPLETED,
-                    progress = 1f,
-                    message = "최신 사용처 데이터가 준비되었습니다",
-                )
-                is SyncResult.SkippedNotConfigured -> SyncProgress(
-                    stage = SyncStage.COMPLETED,
-                    progress = 1f,
-                    message = "내장 사용처 데이터로 시작합니다",
-                )
-                is SyncResult.SeedLoaded -> SyncProgress(
-                    stage = SyncStage.COMPLETED,
-                    progress = 1f,
-                    message = "초기 데이터 ${result.count}곳 준비 완료",
-                )
-                is SyncResult.Failed -> SyncProgress(
-                    stage = SyncStage.COMPLETED,
-                    progress = 1f,
-                    message = "저장된 데이터로 시작합니다",
-                )
+                val finalProgress = when (result) {
+                    is SyncResult.Updated -> SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "최신 사용처 ${result.totalCount}곳 동기화 완료",
+                    )
+                    is SyncResult.UpToDate -> SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "최신 사용처 데이터가 준비되었습니다",
+                    )
+                    is SyncResult.SkippedNotConfigured -> SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "내장 사용처 데이터로 시작합니다",
+                    )
+                    is SyncResult.SeedLoaded -> SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "초기 데이터 ${result.count}곳 준비 완료",
+                    )
+                    is SyncResult.Failed -> SyncProgress(
+                        stage = SyncStage.COMPLETED,
+                        progress = 1f,
+                        message = "저장된 데이터로 시작합니다",
+                    )
+                }
+
+                syncProgressState.value = finalProgress
+                val message = resolveSyncMessage(result, shouldNotify)
+                overlayState.update {
+                    it.copy(
+                        isSyncing = false,
+                        syncStatusMessage = message,
+                        isSyncStatusError = result is SyncResult.Failed,
+                        syncFeedbackEventId = if (message != null) System.nanoTime() else it.syncFeedbackEventId,
+                    )
+                }
             }
 
-            val message = resolveSyncMessage(result, shouldNotify)
-            overlayState.update {
-                it.copy(
-                    isSyncing = false,
-                    syncProgress = finalProgress,
-                    syncStatusMessage = message,
-                    isSyncStatusError = result is SyncResult.Failed,
-                    syncFeedbackEventId = if (message != null) System.nanoTime() else it.syncFeedbackEventId,
-                )
-            }
+            // 네트워크 지연/서버 장애 시에도 로컬 데이터로 앱에 즉시 진입할 수 있도록 스플래시 대기 상한을 둔다.
+            val completedInTime = withTimeoutOrNull(SPLASH_SYNC_MAX_WAIT_MS) {
+                syncJob.join()
+                true
+            } ?: false
 
-            delay(SPLASH_FINISH_DELAY_MS)
+            if (completedInTime) {
+                delay(SPLASH_FINISH_DELAY_MS)
+            }
             minSplashDelayJob.join()
             overlayState.update { it.copy(isSplashVisible = false) }
         }
@@ -706,21 +764,21 @@ class MainMapViewModel @Inject constructor(
             showFeedbackOnSyncFinish = true
         }
         if (overlayState.value.isSyncing) return
+        syncProgressState.value = SyncProgress(
+            stage = SyncStage.CHECKING_MANIFEST,
+            progress = 0.1f,
+            message = "서버에서 최신 데이터를 확인하는 중...",
+        )
         overlayState.update {
             it.copy(
                 isSyncing = true,
                 syncStatusMessage = null,
                 isSyncStatusError = false,
-                syncProgress = SyncProgress(
-                    stage = SyncStage.CHECKING_MANIFEST,
-                    progress = 0.1f,
-                    message = "서버에서 최신 데이터를 확인하는 중...",
-                ),
             )
         }
         viewModelScope.launch {
             val result = syncManager.syncFromRemote(force = force) { progress ->
-                overlayState.update { it.copy(syncProgress = progress) }
+                syncProgressState.value = progress
             }
             val shouldNotify = notifyUser || showFeedbackOnSyncFinish
             showFeedbackOnSyncFinish = false
@@ -761,7 +819,14 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun onUserLocationUpdated(latitude: Double, longitude: Double) {
-        userLocation.value = LatLngPoint(latitude, longitude)
+        val point = LatLngPoint(latitude, longitude)
+        userLocation.value = point
+        if (!defaultSigunguResolved) {
+            if (pendingInitialUserLocation == null) {
+                pendingInitialUserLocation = point
+            }
+            return
+        }
         if (!hasAutoCenteredOnUserLocation) {
             hasAutoCenteredOnUserLocation = true
             val hasExplicitNavigation = overlayState.value.pendingCameraCommand != null ||
@@ -1478,6 +1543,7 @@ class MainMapViewModel @Inject constructor(
         const val SEARCH_QUERY_DEBOUNCE_MS = 180L
         const val SPLASH_MIN_DURATION_MS = 800L
         const val SPLASH_FINISH_DELAY_MS = 250L
+        const val SPLASH_SYNC_MAX_WAIT_MS = 3_000L
         const val INITIAL_USER_LOCATION_ZOOM = 15.0
         const val JEONNAM_OVERVIEW_ZOOM = 9.5
         const val SEARCH_RESULT_LIMIT = 200

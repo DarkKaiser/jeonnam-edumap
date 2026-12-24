@@ -11,18 +11,25 @@ import com.darkkaiser.jeonnamedumap.domain.model.SigunguAggregate
 import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlin.math.cos
 import javax.inject.Inject
 import javax.inject.Singleton
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class StoreRepositoryImpl @Inject constructor(
     private val storeDao: StoreDao,
     private val userActivityDao: UserActivityDao,
 ) : StoreRepository {
+
+    private fun bookmarkIdsParam(ids: Set<String>): List<String> =
+        if (ids.isEmpty()) EMPTY_ID_PLACEHOLDER else ids.take(MAX_SQL_IN_PARAMS)
 
     override fun observeStoresInBounds(
         bounds: GeoBounds,
@@ -34,7 +41,27 @@ class StoreRepositoryImpl @Inject constructor(
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
         val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
         val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
-        return combine(
+        val bookmarkedIdsFlow = observeBookmarkedIds()
+        val storesFlow = if (onlyBookmarked) {
+            bookmarkedIdsFlow.flatMapLatest { ids ->
+                if (ids.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    storeDao.observeStoresInBounds(
+                        minLat = bounds.minLat,
+                        maxLat = bounds.maxLat,
+                        minLng = bounds.minLng,
+                        maxLng = bounds.maxLng,
+                        normalizedQuery = normalizedQuery,
+                        hasCategoryFilter = hasCategoryFilter,
+                        categories = categoryCodes,
+                        sigungu = sigungu,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = bookmarkIdsParam(ids),
+                    )
+                }
+            }
+        } else {
             storeDao.observeStoresInBounds(
                 minLat = bounds.minLat,
                 maxLat = bounds.maxLat,
@@ -44,10 +71,11 @@ class StoreRepositoryImpl @Inject constructor(
                 hasCategoryFilter = hasCategoryFilter,
                 categories = categoryCodes,
                 sigungu = sigungu,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
-            ),
-            observeBookmarkedIds(),
-        ) { entities, bookmarkedIds ->
+                onlyBookmarked = 0,
+                bookmarkedIds = EMPTY_ID_PLACEHOLDER,
+            )
+        }
+        return combine(storesFlow, bookmarkedIdsFlow) { entities, bookmarkedIds ->
             entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
         }
     }
@@ -62,17 +90,40 @@ class StoreRepositoryImpl @Inject constructor(
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
         val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
         val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
-        return storeDao.observeSigunguCounts(
-            minLat = bounds.minLat,
-            maxLat = bounds.maxLat,
-            minLng = bounds.minLng,
-            maxLng = bounds.maxLng,
-            normalizedQuery = normalizedQuery,
-            hasCategoryFilter = hasCategoryFilter,
-            categories = categoryCodes,
-            sigungu = sigungu,
-            onlyBookmarked = if (onlyBookmarked) 1 else 0,
-        ).map { rows ->
+        val rowsFlow = if (onlyBookmarked) {
+            observeBookmarkedIds().flatMapLatest { ids ->
+                if (ids.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    storeDao.observeSigunguCounts(
+                        minLat = bounds.minLat,
+                        maxLat = bounds.maxLat,
+                        minLng = bounds.minLng,
+                        maxLng = bounds.maxLng,
+                        normalizedQuery = normalizedQuery,
+                        hasCategoryFilter = hasCategoryFilter,
+                        categories = categoryCodes,
+                        sigungu = sigungu,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = bookmarkIdsParam(ids),
+                    )
+                }
+            }
+        } else {
+            storeDao.observeSigunguCounts(
+                minLat = bounds.minLat,
+                maxLat = bounds.maxLat,
+                minLng = bounds.minLng,
+                maxLng = bounds.maxLng,
+                normalizedQuery = normalizedQuery,
+                hasCategoryFilter = hasCategoryFilter,
+                categories = categoryCodes,
+                sigungu = sigungu,
+                onlyBookmarked = 0,
+                bookmarkedIds = EMPTY_ID_PLACEHOLDER,
+            )
+        }
+        return rowsFlow.map { rows ->
             rows.mapNotNull { row ->
                 val region = JeonnamSigungu.findByName(row.sigungu)
                 val lat = region?.centerLat ?: return@mapNotNull null
@@ -108,22 +159,45 @@ class StoreRepositoryImpl @Inject constructor(
         } else {
             0.6742
         }
-        return combine(
+        val bookmarkedIdsFlow = observeBookmarkedIds()
+        val storesFlow = if (onlyBookmarked) {
+            bookmarkedIdsFlow.flatMapLatest { ids ->
+                if (ids.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    storeDao.searchAllStores(
+                        normalizedQuery = normalizedQuery,
+                        hasCategoryFilter = hasCategoryFilter,
+                        categories = categoryCodes,
+                        sigungu = sigungu,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = bookmarkIdsParam(ids),
+                        limit = limit,
+                        sortByDistance = if (useDistanceSort) 1 else 0,
+                        userLat = if (useDistanceSort) userLat else null,
+                        userLng = if (useDistanceSort) userLng else null,
+                        cosLatSq = cosLatSq,
+                        onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
+                    )
+                }
+            }
+        } else {
             storeDao.searchAllStores(
                 normalizedQuery = normalizedQuery,
                 hasCategoryFilter = hasCategoryFilter,
                 categories = categoryCodes,
                 sigungu = sigungu,
-                onlyBookmarked = if (onlyBookmarked) 1 else 0,
+                onlyBookmarked = 0,
+                bookmarkedIds = EMPTY_ID_PLACEHOLDER,
                 limit = limit,
                 sortByDistance = if (useDistanceSort) 1 else 0,
                 userLat = if (useDistanceSort) userLat else null,
                 userLng = if (useDistanceSort) userLng else null,
                 cosLatSq = cosLatSq,
                 onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
-            ),
-            observeBookmarkedIds(),
-        ) { entities, bookmarkedIds ->
+            )
+        }
+        return combine(storesFlow, bookmarkedIdsFlow) { entities, bookmarkedIds ->
             entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
         }
     }
@@ -137,17 +211,37 @@ class StoreRepositoryImpl @Inject constructor(
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
         val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
         val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
-        return storeDao.observeUngeocodedCount(
-            normalizedQuery = normalizedQuery,
-            hasCategoryFilter = hasCategoryFilter,
-            categories = categoryCodes,
-            sigungu = sigungu,
-            onlyBookmarked = if (onlyBookmarked) 1 else 0,
-        )
+        return if (onlyBookmarked) {
+            observeBookmarkedIds().flatMapLatest { ids ->
+                if (ids.isEmpty()) {
+                    flowOf(0)
+                } else {
+                    storeDao.observeUngeocodedCount(
+                        normalizedQuery = normalizedQuery,
+                        hasCategoryFilter = hasCategoryFilter,
+                        categories = categoryCodes,
+                        sigungu = sigungu,
+                        onlyBookmarked = 1,
+                        bookmarkedIds = bookmarkIdsParam(ids),
+                    )
+                }
+            }
+        } else {
+            storeDao.observeUngeocodedCount(
+                normalizedQuery = normalizedQuery,
+                hasCategoryFilter = hasCategoryFilter,
+                categories = categoryCodes,
+                sigungu = sigungu,
+                onlyBookmarked = 0,
+                bookmarkedIds = EMPTY_ID_PLACEHOLDER,
+            )
+        }
     }
 
     companion object {
         private val EMPTY_CATEGORY_PLACEHOLDER = listOf("")
+        private val EMPTY_ID_PLACEHOLDER = listOf("")
+        private const val MAX_SQL_IN_PARAMS = 900
         private const val SAME_BUILDING_COORD_DELTA = 0.00001
     }
 
@@ -212,11 +306,21 @@ class StoreRepositoryImpl @Inject constructor(
     }
 
     override fun observeNotedStores(): Flow<List<Store>> {
-        return combine(
-            storeDao.observeNotedStores(),
-            observeBookmarkedIds(),
-        ) { entities, bookmarkedIds ->
-            entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
+        return userActivityDao.observeAllStoreNotes().flatMapLatest { notes ->
+            val orderedIds = notes.map { it.storeId }
+            if (orderedIds.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                combine(
+                    storeDao.observeStoresByIds(orderedIds.take(MAX_SQL_IN_PARAMS)),
+                    observeBookmarkedIds(),
+                ) { entities, bookmarkedIds ->
+                    val byId = entities.associateBy { it.id }
+                    orderedIds.mapNotNull { id ->
+                        byId[id]?.toDomain(isBookmarked = id in bookmarkedIds)
+                    }
+                }
+            }
         }
     }
 

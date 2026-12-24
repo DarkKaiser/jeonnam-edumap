@@ -7,8 +7,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.local.AppDatabase
+import com.darkkaiser.jeonnamedumap.data.local.UserActivityDatabase
 import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamedumap.data.local.dao.UserActivityDao
 import com.darkkaiser.jeonnamedumap.data.preferences.AppPreferencesStore
@@ -63,10 +66,30 @@ object AppModule {
     }
 
     @Provides
+    @Singleton
+    fun provideUserActivityDatabase(@ApplicationContext context: Context): UserActivityDatabase {
+        return Room.databaseBuilder(
+            context,
+            UserActivityDatabase::class.java,
+            UserActivityDatabase.DB_NAME,
+        )
+            .addCallback(
+                object : RoomDatabase.Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        UserActivityDatabase.migrateLegacyDataIfNeeded(context, db)
+                    }
+                },
+            )
+            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+            .build()
+    }
+
+    @Provides
     fun provideStoreDao(db: AppDatabase): StoreDao = db.storeDao()
 
     @Provides
-    fun provideUserActivityDao(db: AppDatabase): UserActivityDao = db.userActivityDao()
+    fun provideUserActivityDao(db: UserActivityDatabase): UserActivityDao = db.userActivityDao()
 
     @Provides
     @Singleton
