@@ -109,6 +109,7 @@ data class OverlayUiState(
     val selectedBuildingStores: List<Store> = emptyList(),
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
+    val isDefaultSigunguPickerMode: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
     val showBookmarksSheet: Boolean = false,
@@ -156,6 +157,7 @@ data class MainUiState(
     val selectedBuildingStores: List<Store> = emptyList(),
     val showCategoryPicker: Boolean = false,
     val showSigunguPicker: Boolean = false,
+    val isDefaultSigunguPickerMode: Boolean = false,
     val showGuideSheet: Boolean = false,
     val showAppInfoSheet: Boolean = false,
     val showBookmarksSheet: Boolean = false,
@@ -520,6 +522,7 @@ class MainMapViewModel @Inject constructor(
             selectedBuildingStores = buildingStores,
             showCategoryPicker = overlay.showCategoryPicker,
             showSigunguPicker = overlay.showSigunguPicker,
+            isDefaultSigunguPickerMode = overlay.isDefaultSigunguPickerMode,
             showGuideSheet = overlay.showGuideSheet,
             showAppInfoSheet = overlay.showAppInfoSheet,
             showBookmarksSheet = overlay.showBookmarksSheet,
@@ -820,6 +823,7 @@ class MainMapViewModel @Inject constructor(
         overlayState.update {
             it.copy(
                 showSigunguPicker = false,
+                isDefaultSigunguPickerMode = false,
                 previewNavigationStores = emptyList(),
             )
         }
@@ -1068,8 +1072,30 @@ class MainMapViewModel @Inject constructor(
         overlayState.update { it.copy(showCategoryPicker = show) }
     }
 
-    fun setShowSigunguPicker(show: Boolean) {
-        overlayState.update { it.copy(showSigunguPicker = show) }
+    fun setShowSigunguPicker(show: Boolean, isDefaultMode: Boolean = false) {
+        overlayState.update {
+            it.copy(
+                showSigunguPicker = show,
+                isDefaultSigunguPickerMode = if (show) isDefaultMode else false,
+            )
+        }
+    }
+
+    fun onDefaultSigunguPicked(sigungu: String?) {
+        val cleaned = sigungu?.trim()?.takeIf { it.isNotEmpty() }
+        setDefaultSigungu(cleaned)
+        overlayState.update {
+            it.copy(
+                showSigunguPicker = false,
+                isDefaultSigunguPickerMode = false,
+            )
+        }
+        if (cleaned != null) {
+            val region = JeonnamSigungu.findByName(cleaned)
+            if (region?.centerLat != null && region.centerLng != null) {
+                requestCameraMove(region.centerLat, region.centerLng, region.defaultZoom)
+            }
+        }
     }
 
     fun setShowGuideSheet(show: Boolean) {

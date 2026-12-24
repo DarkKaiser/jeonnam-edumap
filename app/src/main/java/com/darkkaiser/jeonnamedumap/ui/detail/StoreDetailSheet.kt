@@ -195,6 +195,8 @@ fun StoreDetailSheet(
             noteFocusRequester.requestFocus()
             keyboardController?.show()
             scrollState.animateScrollTo(scrollState.maxValue)
+        } else {
+            keyboardController?.hide()
         }
     }
 
@@ -737,6 +739,8 @@ fun StoreDetailSheet(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSaveNote(draftNote)
                                         isEditingNote = false
+                                        keyboardController?.hide()
+                                        showSheetSnackbar("메모를 저장했습니다.", null)
                                     },
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 ) {

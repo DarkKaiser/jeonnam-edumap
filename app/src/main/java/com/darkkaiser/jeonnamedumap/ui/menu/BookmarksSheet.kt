@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -89,25 +90,53 @@ fun BookmarksSheet(
     onClearRecentViewed: () -> Unit = {},
     onRestoreRecentViewed: (List<String>) -> Unit = {},
     hasUserLocation: Boolean = false,
+    initialSelectedTab: Int = 0,
+    onSelectedTabChange: (Int) -> Unit = {},
+    initialSelectedCategoryCode: String? = null,
+    onSelectedCategoryCodeChange: (String?) -> Unit = {},
+    initialSearchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    initialSortMode: Int = 0,
+    onSortModeChange: (Int) -> Unit = {},
+    listState: LazyListState? = null,
     onShowAllOnMap: (stores: List<Store>, isBookmarkTab: Boolean, category: StoreCategory?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var selectedCategoryCode by rememberSaveable(selectedTab) { mutableStateOf<String?>(null) }
-    var searchQuery by rememberSaveable(selectedTab) { mutableStateOf("") }
-    var sortMode by rememberSaveable(selectedTab) { mutableIntStateOf(0) } // 0: 기본, 1: 이름 순, 2: 가까운 순
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialSelectedTab) }
+    var selectedCategoryCode by rememberSaveable(selectedTab) {
+        mutableStateOf(if (selectedTab == initialSelectedTab) initialSelectedCategoryCode else null)
+    }
+    var searchQuery by rememberSaveable(selectedTab) {
+        mutableStateOf(if (selectedTab == initialSelectedTab) initialSearchQuery else "")
+    }
+    var sortMode by rememberSaveable(selectedTab) {
+        mutableIntStateOf(if (selectedTab == initialSelectedTab) initialSortMode else 0)
+    } // 0: 기본, 1: 이름 순, 2: 가까운 순
     val selectedCategory = remember(selectedCategoryCode) {
         selectedCategoryCode?.let { StoreCategory.fromCode(it) }
     }
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val listState = rememberLazyListState()
+    val effectiveListState = listState ?: rememberLazyListState()
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    val selectTab: (Int) -> Unit = { tab ->
+        if (selectedTab != tab) {
+            selectedTab = tab
+            selectedCategoryCode = null
+            searchQuery = ""
+            sortMode = 0
+            onSelectedTabChange(tab)
+            onSelectedCategoryCodeChange(null)
+            onSearchQueryChange("")
+            onSortModeChange(0)
+        }
+    }
+
+    LaunchedEffect(effectiveListState.isScrollInProgress) {
+        if (effectiveListState.isScrollInProgress) {
             keyboardController?.hide()
         }
     }
@@ -240,17 +269,17 @@ fun BookmarksSheet(
             ) {
                 Tab(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = { selectTab(0) },
                     text = { Text("찜 (${stores.size})", maxLines = 1, softWrap = false) },
                 )
                 Tab(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    onClick = { selectTab(1) },
                     text = { Text("메모 (${notedStores.size})", maxLines = 1, softWrap = false) },
                 )
                 Tab(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    onClick = { selectTab(2) },
                     text = { Text("최근 (${recentViewedStores.size})", maxLines = 1, softWrap = false) },
                 )
             }
@@ -259,7 +288,10 @@ fun BookmarksSheet(
             if (baseStores.size >= 6 || searchQuery.isNotEmpty()) {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    onValueChange = {
+                        searchQuery = it
+                        onSearchQueryChange(it)
+                    },
                     placeholder = { Text("이름·주소·메모 검색") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -276,7 +308,12 @@ fun BookmarksSheet(
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                            IconButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    onSearchQueryChange("")
+                                },
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "검색어 지우기",
@@ -307,7 +344,10 @@ fun BookmarksSheet(
                             item(key = "bm_cat_all") {
                                 FilterChip(
                                     selected = selectedCategory == null,
-                                    onClick = { selectedCategoryCode = null },
+                                    onClick = {
+                                        selectedCategoryCode = null
+                                        onSelectedCategoryCodeChange(null)
+                                    },
                                     label = { Text("전체 (${baseStores.size})") },
                                 )
                             }
@@ -316,7 +356,9 @@ fun BookmarksSheet(
                                 FilterChip(
                                     selected = selectedCategory == category,
                                     onClick = {
-                                        selectedCategoryCode = if (selectedCategory == category) null else category.code
+                                        val next = if (selectedCategory == category) null else category.code
+                                        selectedCategoryCode = next
+                                        onSelectedCategoryCodeChange(next)
                                     },
                                     leadingIcon = {
                                         Icon(
@@ -335,11 +377,13 @@ fun BookmarksSheet(
                     if (baseStores.size >= 2) {
                         TextButton(
                             onClick = {
-                                sortMode = when (sortMode) {
+                                val next = when (sortMode) {
                                     0 -> 1
                                     1 -> if (hasUserLocation) 2 else 0
                                     else -> 0
                                 }
+                                sortMode = next
+                                onSortModeChange(next)
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
@@ -464,6 +508,8 @@ fun BookmarksSheet(
                             onClick = {
                                 searchQuery = ""
                                 selectedCategoryCode = null
+                                onSearchQueryChange("")
+                                onSelectedCategoryCodeChange(null)
                                 keyboardController?.hide()
                             },
                         ) {
@@ -473,7 +519,7 @@ fun BookmarksSheet(
                 }
             } else {
                 LazyColumn(
-                    state = listState,
+                    state = effectiveListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = maxListHeight),

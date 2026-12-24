@@ -192,6 +192,19 @@ fun MainScreen(
     var topOverlayHeightPx by remember { mutableIntStateOf(0) }
     var previewCardHeightPx by remember { mutableIntStateOf(0) }
     var pendingDirectionStore by remember { mutableStateOf<Store?>(null) }
+    // 즐겨찾기·메모·최근 시트에서 상세 확인 후 복귀 시 상태(탭·필터·검색어·정렬·스크롤) 보존용 호이스팅 상태
+    var bookmarksSelectedTab by remember { mutableIntStateOf(0) }
+    var bookmarksCategoryCode by remember { mutableStateOf<String?>(null) }
+    var bookmarksSearchQuery by remember { mutableStateOf("") }
+    var bookmarksSortMode by remember { mutableIntStateOf(0) }
+    val bookmarksListState = rememberLazyListState()
+    val resetBookmarksSheetState: () -> Unit = {
+        bookmarksSelectedTab = 0
+        bookmarksCategoryCode = null
+        bookmarksSearchQuery = ""
+        bookmarksSortMode = 0
+        coroutineScope.launch { bookmarksListState.scrollToItem(0) }
+    }
     val isSheetExpanded = scaffoldState.bottomSheetState.currentValue == SheetValue.Expanded
     val hasPreviewCard = uiState.previewStore != null
 
@@ -352,7 +365,7 @@ fun MainScreen(
                 onSelectMapVisualStyle = viewModel::setMapVisualStyle,
                 onOpenSigunguPicker = {
                     coroutineScope.launch { drawerState.close() }
-                    viewModel.setShowSigunguPicker(true)
+                    viewModel.setShowSigunguPicker(true, isDefaultMode = true)
                 },
                 onClearDefaultSigungu = { viewModel.setDefaultSigungu(null) },
                 onOpenBookmarks = {
@@ -484,6 +497,8 @@ fun MainScreen(
                                 viewModel.dismissStorePreview()
                             }
                         },
+                        onOpenSearch = { viewModel.setSearchActive(true) },
+                        onOpenBookmarks = { viewModel.setShowBookmarksSheet(true) },
                         topPaddingPx = topOverlayHeightPx,
                         bottomPaddingPx = extraBottomPaddingPx,
                     )
@@ -562,9 +577,16 @@ fun MainScreen(
                                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
                                     ),
                                     shadowElevation = 3.dp,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setSearchActive(true)
+                                        },
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
@@ -575,10 +597,16 @@ fun MainScreen(
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = "오프라인 상태 · 검색과 저장된 목록은 이용할 수 있어요",
+                                            text = "오프라인 상태 · 검색으로 바로 이동",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                             fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
                                 }
@@ -920,9 +948,10 @@ fun MainScreen(
                     defaultSigungu = uiState.defaultSigungu,
                     sigunguCounts = uiState.allSigunguCounts,
                     userLocation = uiState.userLocation,
+                    isDefaultRegionMode = uiState.isDefaultSigunguPickerMode,
                     onSelect = viewModel::onSigunguSelected,
-                    onSetDefaultSigungu = { sigungu ->
-                        viewModel.setDefaultSigungu(sigungu)
+                    onSelectDefaultRegion = { sigungu ->
+                        viewModel.onDefaultSigunguPicked(sigungu)
                         showInfoSnackbar(
                             if (sigungu != null) {
                                 "'$sigungu'을(를) 시작 지역으로 설정했습니다."
@@ -930,6 +959,9 @@ fun MainScreen(
                                 "시작 지역 설정을 해제했습니다."
                             },
                         )
+                    },
+                    onSetDefaultSigungu = { sigungu ->
+                        viewModel.setDefaultSigungu(sigungu)
                     },
                     onDismiss = { viewModel.setShowSigunguPicker(false) },
                 )
@@ -995,7 +1027,17 @@ fun MainScreen(
                     onClearRecentViewed = viewModel::clearRecentViewedStores,
                     onRestoreRecentViewed = viewModel::restoreRecentViewedStores,
                     hasUserLocation = uiState.userLocation != null,
+                    initialSelectedTab = bookmarksSelectedTab,
+                    onSelectedTabChange = { bookmarksSelectedTab = it },
+                    initialSelectedCategoryCode = bookmarksCategoryCode,
+                    onSelectedCategoryCodeChange = { bookmarksCategoryCode = it },
+                    initialSearchQuery = bookmarksSearchQuery,
+                    onSearchQueryChange = { bookmarksSearchQuery = it },
+                    initialSortMode = bookmarksSortMode,
+                    onSortModeChange = { bookmarksSortMode = it },
+                    listState = bookmarksListState,
                     onShowAllOnMap = { targetStores, isBookmarkTab, category ->
+                        resetBookmarksSheetState()
                         val cleared = viewModel.fitCameraToStores(
                             stores = targetStores,
                             applyBookmarkedFilter = isBookmarkTab,
@@ -1005,7 +1047,10 @@ fun MainScreen(
                             showInfoSnackbar("기존 필터를 해제하고 지도에서 표시합니다.")
                         }
                     },
-                    onDismiss = { viewModel.setShowBookmarksSheet(false) },
+                    onDismiss = {
+                        resetBookmarksSheetState()
+                        viewModel.setShowBookmarksSheet(false)
+                    },
                 )
             }
 
@@ -1191,44 +1236,19 @@ private fun StorePreviewCard(
                             )
                         }
                         if (sameBuildingCount > 1) {
-                            if (onOpenSameBuilding != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                    modifier = Modifier
-                                        .align(Alignment.CenterVertically)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(onClick = onOpenSameBuilding),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "같은 건물 ${sameBuildingCount}곳",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                    }
-                                }
-                            } else {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            ) {
                                 Text(
-                                    text = "· 같은 건물 ${sameBuildingCount}곳",
+                                    text = "같은 건물 ${sameBuildingCount}곳",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
                         }
@@ -1319,6 +1339,26 @@ private fun StorePreviewCard(
                     modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 ) {
                     Text("상세 보기", maxLines = 1, softWrap = false)
+                }
+            }
+
+            if (sameBuildingCount > 1 && onOpenSameBuilding != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onOpenSameBuilding,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                        .defaultMinSize(minHeight = 44.dp),
+                ) {
+                    Text("같은 건물 ${sameBuildingCount}곳 보기", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
 
@@ -1997,13 +2037,17 @@ private fun SigunguPickerSheet(
     defaultSigungu: String?,
     sigunguCounts: Map<String, Int>,
     userLocation: LatLngPoint?,
+    isDefaultRegionMode: Boolean = false,
     onSelect: (String?) -> Unit,
+    onSelectDefaultRegion: (String?) -> Unit = {},
     onSetDefaultSigungu: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val numberFormat = remember { NumberFormat.getNumberInstance(Locale.KOREA) }
     val maxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.54f).dp.coerceIn(280.dp, 460.dp)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     // 현재 GPS 위치 기준 가장 가까운 전남 시·군 추천
     val nearestRegion = remember(userLocation) {
@@ -2022,191 +2066,246 @@ private fun SigunguPickerSheet(
 
     val cityRegions = remember { JeonnamSigungu.regions.filter { it.name.endsWith("시") } }
     val gunRegions = remember { JeonnamSigungu.regions.filter { it.name.endsWith("군") } }
-    val outsideRegions = remember { JeonnamSigungu.regions.filter { it.name == JeonnamSigungu.OUTSIDE_JEONNAM } }
+    val outsideRegions = remember(isDefaultRegionMode) {
+        if (isDefaultRegionMode) {
+            emptyList()
+        } else {
+            JeonnamSigungu.regions.filter { it.name == JeonnamSigungu.OUTSIDE_JEONNAM }
+        }
+    }
+    val highlightedSigungu = if (isDefaultRegionMode) defaultSigungu else selectedSigungu
+    val onRegionTileClick: (String) -> Unit = { regionName ->
+        if (isDefaultRegionMode) {
+            onSelectDefaultRegion(regionName)
+        } else {
+            onSelect(regionName)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 24.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
             ) {
-                Text(
-                    text = "지역 선택 (전남 22개 시·군)",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { onSelect(null) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) {
-                    Text("전체")
-                }
-            }
-
-            if (defaultSigungu != null || nearestRegion != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (defaultSigungu != null) {
-                        FilterChip(
-                            selected = selectedSigungu == defaultSigungu,
-                            onClick = { onSelect(defaultSigungu) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Bookmark,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                Text("우리 지역: $defaultSigungu", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                        )
-                    }
-                    if (nearestRegion != null && nearestRegion.name != defaultSigungu) {
-                        AssistChip(
-                            onClick = { onSelect(nearestRegion.name) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.MyLocation,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                val cnt = sigunguCounts[nearestRegion.name]
-                                val countSuffix = if (cnt != null) " (${numberFormat.format(cnt)}곳)" else ""
-                                Text("가까운 지역: ${nearestRegion.name}$countSuffix", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                        )
+                    Text(
+                        text = if (isDefaultRegionMode) "앱 시작 지역 선택" else "지역 선택 (전남 22개 시·군)",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (isDefaultRegionMode) {
+                                onSelectDefaultRegion(null)
+                            } else {
+                                onSelect(null)
+                            }
+                        },
+                        enabled = !isDefaultRegionMode || defaultSigungu != null,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text(if (isDefaultRegionMode) "설정 해제" else "전체")
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+                if (isDefaultRegionMode) {
+                    Text(
+                        text = "앱 실행 시 처음 이동할 우리 지역을 선택하세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
 
-            val pinCandidate = selectedSigungu?.takeIf { it != JeonnamSigungu.OUTSIDE_JEONNAM }
-                ?: nearestRegion?.name
-            if (pinCandidate != null) {
-                val isPinned = defaultSigungu == pinCandidate
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            onSetDefaultSigungu(if (isPinned) null else pinCandidate)
-                        },
-                ) {
+                if (defaultSigungu != null || nearestRegion != null) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (isPinned) {
-                                "'$pinCandidate'이(가) 시작 지역으로 고정됨"
-                            } else {
-                                "'$pinCandidate'을(를) 앱 시작 지역으로 고정"
+                        if (defaultSigungu != null && !isDefaultRegionMode) {
+                            FilterChip(
+                                selected = selectedSigungu == defaultSigungu,
+                                onClick = { onSelect(defaultSigungu) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bookmark,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text("우리 지역: $defaultSigungu", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                            )
+                        }
+                        if (nearestRegion != null && (isDefaultRegionMode || nearestRegion.name != defaultSigungu)) {
+                            AssistChip(
+                                onClick = { onRegionTileClick(nearestRegion.name) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.MyLocation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    val cnt = sigunguCounts[nearestRegion.name]
+                                    val countSuffix = if (cnt != null) " (${numberFormat.format(cnt)}곳)" else ""
+                                    Text("가까운 지역: ${nearestRegion.name}$countSuffix", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                val pinCandidate = if (isDefaultRegionMode) {
+                    null
+                } else {
+                    selectedSigungu?.takeIf { it != JeonnamSigungu.OUTSIDE_JEONNAM }
+                        ?: nearestRegion?.name
+                }
+                if (pinCandidate != null) {
+                    val isPinned = defaultSigungu == pinCandidate
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val nextDefault = if (isPinned) null else pinCandidate
+                                onSetDefaultSigungu(nextDefault)
+                                coroutineScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(
+                                        message = if (nextDefault != null) {
+                                            "'$nextDefault'을(를) 시작 지역으로 고정했습니다."
+                                        } else {
+                                            "시작 지역 고정을 해제했습니다."
+                                        },
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                }
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isPinned) "해제" else "고정",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isPinned) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isPinned) {
+                                    "'$pinCandidate'이(가) 시작 지역으로 고정됨"
+                                } else {
+                                    "'$pinCandidate'을(를) 앱 시작 지역으로 고정"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isPinned) "해제" else "고정",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isPinned) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
-            }
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = maxGridHeight),
-            ) {
-                item(span = { GridItemSpan(maxLineSpan) }, key = "header_city") {
-                    Text(
-                        text = "시 (${cityRegions.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                items(cityRegions, key = { it.name }) { region ->
-                    SigunguGridTile(
-                        name = region.name,
-                        count = sigunguCounts[region.name],
-                        selected = selectedSigungu == region.name,
-                        numberFormat = numberFormat,
-                        onClick = { onSelect(region.name) },
-                    )
-                }
-                item(span = { GridItemSpan(maxLineSpan) }, key = "header_gun") {
-                    Text(
-                        text = "군 (${gunRegions.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                items(gunRegions, key = { it.name }) { region ->
-                    SigunguGridTile(
-                        name = region.name,
-                        count = sigunguCounts[region.name],
-                        selected = selectedSigungu == region.name,
-                        numberFormat = numberFormat,
-                        onClick = { onSelect(region.name) },
-                    )
-                }
-                if (outsideRegions.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "header_outside") {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = maxGridHeight),
+                ) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "header_city") {
                         Text(
-                            text = "기타",
+                            text = "시 (${cityRegions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    items(cityRegions, key = { it.name }) { region ->
+                        SigunguGridTile(
+                            name = region.name,
+                            count = sigunguCounts[region.name],
+                            selected = highlightedSigungu == region.name,
+                            numberFormat = numberFormat,
+                            onClick = { onRegionTileClick(region.name) },
+                        )
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "header_gun") {
+                        Text(
+                            text = "군 (${gunRegions.size})",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
-                    items(outsideRegions, key = { it.name }) { region ->
+                    items(gunRegions, key = { it.name }) { region ->
                         SigunguGridTile(
                             name = region.name,
                             count = sigunguCounts[region.name],
-                            selected = selectedSigungu == region.name,
+                            selected = highlightedSigungu == region.name,
                             numberFormat = numberFormat,
-                            onClick = { onSelect(region.name) },
+                            onClick = { onRegionTileClick(region.name) },
                         )
+                    }
+                    if (outsideRegions.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "header_outside") {
+                            Text(
+                                text = "기타",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                        items(outsideRegions, key = { it.name }) { region ->
+                            SigunguGridTile(
+                                name = region.name,
+                                count = sigunguCounts[region.name],
+                                selected = highlightedSigungu == region.name,
+                                numberFormat = numberFormat,
+                                onClick = { onRegionTileClick(region.name) },
+                            )
+                        }
                     }
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }

@@ -7,18 +7,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +92,8 @@ fun KakaoMapContainer(
     onStorePinClick: (Store) -> Unit,
     onBuildingGroupClick: (SameLocationGroup) -> Unit,
     onMapClick: () -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenBookmarks: (() -> Unit)? = null,
     topPaddingPx: Int = 0,
     bottomPaddingPx: Int = 0,
     modifier: Modifier = Modifier,
@@ -332,6 +339,8 @@ fun KakaoMapContainer(
                     overlayController.clear()
                     retryNonce++
                 },
+                onOpenSearch = onOpenSearch,
+                onOpenBookmarks = onOpenBookmarks,
             )
         }
     }
@@ -431,6 +440,8 @@ private fun MissingMapKeyPlaceholder(modifier: Modifier = Modifier) {
 private fun MapErrorOverlay(
     message: String,
     onRetry: () -> Unit,
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenBookmarks: (() -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -470,7 +481,10 @@ private fun MapErrorOverlay(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                Button(onClick = onRetry) {
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = null,
@@ -478,6 +492,36 @@ private fun MapErrorOverlay(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("다시 시도")
+                }
+                if (onOpenSearch != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("사용처 검색")
+                    }
+                }
+                if (onOpenBookmarks != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenBookmarks,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("즐겨찾기 보기")
+                    }
                 }
             }
         }

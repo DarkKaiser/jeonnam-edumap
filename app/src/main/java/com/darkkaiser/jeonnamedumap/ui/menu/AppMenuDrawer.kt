@@ -201,7 +201,226 @@ fun AppMenuDrawerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 일반 메뉴 섹션 (자주 쓰는 탐색·데이터 메뉴를 상단에 배치)
+            Text(
+                text = "메뉴 및 데이터",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+
+            NavigationDrawerItem(
+                label = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("내 즐겨찾기 · 메모")
+                        val countSummary = buildList {
+                            if (bookmarkedCount > 0) add("찜 $bookmarkedCount")
+                            if (notedCount > 0) add("메모 $notedCount")
+                            if (recentViewedCount > 0 && isEmpty()) add("최근 $recentViewedCount")
+                        }.joinToString(" · ")
+                        if (countSummary.isNotBlank()) {
+                            Text(
+                                text = countSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                },
+                selected = false,
+                onClick = onOpenBookmarks,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkBorder,
+                        contentDescription = null,
+                    )
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            )
+
+            NavigationDrawerItem(
+                label = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("우리 지역(시작 위치)")
+                            Text(
+                                text = defaultSigungu ?: "미설정 (현재 위치 또는 전남 전체)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (defaultSigungu != null) {
+                            TextButton(
+                                onClick = onClearDefaultSigungu,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                            ) {
+                                Text(
+                                    text = "해제",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                },
+                selected = false,
+                onClick = onOpenSigunguPicker,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationCity,
+                        contentDescription = null,
+                    )
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            )
+
+            NavigationDrawerItem(
+                label = { Text("수당 이용 안내") },
+                selected = false,
+                onClick = onOpenGuide,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                    )
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            )
+
+            NavigationDrawerItem(
+                label = {
+                    Column {
+                        Text(if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화")
+                        Text(
+                            text = if (isSyncing) {
+                                syncProgress.message
+                            } else {
+                                val versionLabel = syncMetadata.version.ifBlank { "내장 시드" }
+                                "등록 ${datasetStats.totalCount}곳 · $versionLabel"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                selected = false,
+                onClick = { if (!isSyncing) onRequestSync() },
+                icon = {
+                    if (isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                        )
+                    }
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            )
+
+            if (isSyncing) {
+                Spacer(modifier = Modifier.height(4.dp))
+                if (syncProgress.isIndeterminate) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        strokeCap = StrokeCap.Round,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { syncProgress.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            } else if (!syncStatusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val containerColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                }
+                val contentColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val borderColor = if (isSyncStatusError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = containerColor,
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isSyncStatusError) {
+                                Icons.Outlined.ErrorOutline
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = syncStatusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 환경 설정 섹션 (1회성 설정을 하단으로 배치)
+            Text(
+                text = "환경 설정",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
 
             // 사용처 외부 지도 설정 섹션
             Column(
@@ -246,8 +465,6 @@ fun AppMenuDrawerSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(modifier = Modifier.height(14.dp))
 
             // 화면 테마 설정 섹션
             Column(
@@ -378,213 +595,7 @@ fun AppMenuDrawerSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 일반 메뉴 섹션
-            Text(
-                text = "메뉴 및 데이터",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
-
-            NavigationDrawerItem(
-                label = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("우리 지역(시작 위치)")
-                            Text(
-                                text = defaultSigungu ?: "미설정 (현재 위치 또는 전남 전체)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (defaultSigungu != null) {
-                            TextButton(
-                                onClick = onClearDefaultSigungu,
-                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                            ) {
-                                Text(
-                                    text = "해제",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                },
-                selected = false,
-                onClick = onOpenSigunguPicker,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Outlined.LocationCity,
-                        contentDescription = null,
-                    )
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-            )
-
-            NavigationDrawerItem(
-                label = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("내 즐겨찾기 · 메모")
-                        val countSummary = buildList {
-                            if (bookmarkedCount > 0) add("찜 $bookmarkedCount")
-                            if (notedCount > 0) add("메모 $notedCount")
-                            if (recentViewedCount > 0 && isEmpty()) add("최근 $recentViewedCount")
-                        }.joinToString(" · ")
-                        if (countSummary.isNotBlank()) {
-                            Text(
-                                text = countSummary,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                },
-                selected = false,
-                onClick = onOpenBookmarks,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Outlined.BookmarkBorder,
-                        contentDescription = null,
-                    )
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-            )
-
-            NavigationDrawerItem(
-                label = { Text("수당 이용 안내") },
-                selected = false,
-                onClick = onOpenGuide,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                    )
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-            )
-
-            NavigationDrawerItem(
-                label = {
-                    Column {
-                        Text(if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화")
-                        Text(
-                            text = if (isSyncing) {
-                                syncProgress.message
-                            } else {
-                                val versionLabel = syncMetadata.version.ifBlank { "내장 시드" }
-                                "등록 ${datasetStats.totalCount}곳 · $versionLabel"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                selected = false,
-                onClick = { if (!isSyncing) onRequestSync() },
-                icon = {
-                    if (isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                        )
-                    }
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-            )
-
-            if (isSyncing) {
-                Spacer(modifier = Modifier.height(4.dp))
-                if (syncProgress.isIndeterminate) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        strokeCap = StrokeCap.Round,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        progress = { syncProgress.progress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        strokeCap = StrokeCap.Round,
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else if (!syncStatusMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                val containerColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                }
-                val contentColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                }
-                val borderColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = containerColor,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (isSyncStatusError) {
-                                Icons.Outlined.ErrorOutline
-                            } else {
-                                Icons.Outlined.CheckCircle
-                            },
-                            contentDescription = null,
-                            tint = contentColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = syncStatusMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = contentColor,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
+            Spacer(modifier = Modifier.height(8.dp))
 
             NavigationDrawerItem(
                 label = { Text("앱 정보") },
