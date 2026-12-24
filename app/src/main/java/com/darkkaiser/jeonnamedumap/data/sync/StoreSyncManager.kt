@@ -4,9 +4,12 @@ import android.content.Context
 import com.darkkaiser.jeonnamedumap.data.local.dao.StoreDao
 import com.darkkaiser.jeonnamedumap.data.local.entity.StoreEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -56,6 +59,8 @@ class StoreSyncManager(
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxBundleBytes: Long = DEFAULT_MAX_BUNDLE_BYTES,
 ) {
+    private val syncMutex = Mutex()
+
     val syncMetadata: Flow<SyncMetadata>
         get() = metadataStore.metadataFlow
 
@@ -112,6 +117,8 @@ class StoreSyncManager(
                 ),
             )
             SyncResult.SeedLoaded(entities.size)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             SyncResult.Failed("초기 시드 데이터 로드 실패: ${e.message ?: e.javaClass.simpleName}")
         }
@@ -125,7 +132,8 @@ class StoreSyncManager(
     suspend fun syncFromRemote(
         force: Boolean = false,
         onProgress: (SyncProgress) -> Unit = {},
-    ): SyncResult = withContext(ioDispatcher) {
+    ): SyncResult = syncMutex.withLock {
+        withContext(ioDispatcher) {
         val trimmedUrl = manifestUrl.trim()
         if (trimmedUrl.isEmpty()) {
             onProgress(
@@ -324,8 +332,11 @@ class StoreSyncManager(
                 totalCount = entities.size,
                 geocodedCount = geocodedCount,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             SyncResult.Failed("동기화 오류: ${e.message ?: e.javaClass.simpleName}")
+        }
         }
     }
 
@@ -403,6 +414,15 @@ class StoreSyncManager(
     ): Result<ByteArray> {
         val dataHttpUrl = manifestHttpUrl.resolve(dataFile)
             ?: return Result.failure(IllegalArgumentException("데이터 파일 상대 경로 해석 실패: $dataFile"))
+        if (
+            dataHttpUrl.scheme != manifestHttpUrl.scheme ||
+            dataHttpUrl.host != manifestHttpUrl.host ||
+            dataHttpUrl.port != manifestHttpUrl.port
+        ) {
+            return Result.failure(
+                IllegalArgumentException("허용되지 않은 데이터 파일 출처입니다: ${dataHttpUrl.host}"),
+            )
+        }
         val dataReq = Request.Builder()
             .url(dataHttpUrl)
             .header("Cache-Control", "no-cache")

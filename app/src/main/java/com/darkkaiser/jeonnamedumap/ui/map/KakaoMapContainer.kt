@@ -146,6 +146,10 @@ fun KakaoMapContainer(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             overlayController.clear()
+            runCatching {
+                mapView.pause()
+                mapView.finish()
+            }
         }
     }
 

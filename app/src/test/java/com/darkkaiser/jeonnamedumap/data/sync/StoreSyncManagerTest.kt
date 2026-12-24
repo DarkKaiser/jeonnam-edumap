@@ -380,6 +380,27 @@ class StoreSyncManagerTest {
         }
     }
 
+    @Test
+    fun `manifest dataFile이 다른 오리진 절대 URL이면 다운로드를 차단하고 실패를 반환한다`() = runTest {
+        val manager = createManager(server.url("/manifest.json").toString())
+        manager.ensureSeedLoaded()
+
+        val crossOriginManifest = """
+            {
+              "schemaVersion": 1,
+              "version": "v-cross-origin",
+              "dataFile": "https://evil.example.com/stores.json.gz",
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(crossOriginManifest))
+
+        val result = manager.syncFromRemote(force = true)
+        assertTrue(result is SyncResult.Failed)
+        assertTrue((result as SyncResult.Failed).message.contains("허용되지 않은 데이터 파일 출처"))
+        assertEquals(1, server.requestCount)
+    }
+
     private var currentTimeMillis: Long = 1700000000000L
 
     private fun createManager(

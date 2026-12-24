@@ -241,6 +241,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         currentLocationCancellation?.cancel()
         currentLocationCancellation = null
+        isLocatingCurrentPosition = false
+        moveToUserOnNextFix = false
         stopLocationUpdates()
     }
 
@@ -270,12 +272,12 @@ class MainActivity : ComponentActivity() {
         isLocatingCurrentPosition = true
         LocationServices.getSettingsClient(this)
             .checkLocationSettings(settingsRequest)
-            .addOnSuccessListener {
+            .addOnSuccessListener(this) {
                 isLocationServiceEnabled = true
                 startLocationUpdates()
                 fetchImmediateLocation(moveCamera = moveCamera)
             }
-            .addOnFailureListener { exception ->
+            .addOnFailureListener(this) { exception ->
                 isLocationServiceEnabled = checkLocationServiceEnabled()
                 if (exception is ResolvableApiException) {
                     runCatching {
@@ -305,7 +307,7 @@ class MainActivity : ComponentActivity() {
         currentLocationCancellation = cts
 
         fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
-            .addOnSuccessListener { location ->
+            .addOnSuccessListener(this) { location ->
                 if (location != null) {
                     isLocatingCurrentPosition = false
                     isLocationServiceEnabled = true
@@ -320,9 +322,13 @@ class MainActivity : ComponentActivity() {
                     emitLocationFeedback("현재 위치를 확인하지 못했습니다. 실내에서는 위치 수신이 지연될 수 있어요.")
                 }
             }
-            .addOnFailureListener {
+            .addOnFailureListener(this) {
                 isLocatingCurrentPosition = false
                 emitLocationFeedback("현재 위치를 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+            }
+            .addOnCanceledListener(this) {
+                isLocatingCurrentPosition = false
+                moveToUserOnNextFix = false
             }
     }
 
@@ -343,7 +349,7 @@ class MainActivity : ComponentActivity() {
         if (!hasLocationPermission || locationUpdatesActive) return
         locationUpdatesActive = true
 
-        fusedLocationClient.lastLocation.addOnSuccessListener { location ->
+        fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
             if (location != null) {
                 isLocatingCurrentPosition = false
                 viewModel.onUserLocationUpdated(location.latitude, location.longitude)

@@ -87,7 +87,7 @@ class MainMapViewModelTest {
             ioDispatcher = testDispatcher,
         )
         fakePreferences = InMemoryAppPreferencesStore()
-        viewModel = MainMapViewModel(fakeRepo, syncManager, fakePreferences)
+        viewModel = MainMapViewModel(fakeRepo, syncManager, fakePreferences, testDispatcher)
     }
 
     @After
@@ -233,7 +233,7 @@ class MainMapViewModelTest {
             manifestUrl = "",
             ioDispatcher = testDispatcher,
         )
-        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore())
+        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore(), testDispatcher)
         val collector = backgroundScope.launch { localVm.uiState.collect() }
 
         // 사용자 위치를 여수로 설정 -> 기본 정렬(DISTANCE)에서 '하늘문구'가 LIMIT 200 내 최상단에 포함되어야 함
@@ -766,7 +766,7 @@ class MainMapViewModelTest {
             manifestUrl = "",
             ioDispatcher = testDispatcher,
         )
-        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore())
+        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore(), testDispatcher)
         val collector = backgroundScope.launch { localVm.uiState.collect() }
 
         advanceUntilIdle()

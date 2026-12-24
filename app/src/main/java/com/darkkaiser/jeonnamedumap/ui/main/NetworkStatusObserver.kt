@@ -31,7 +31,8 @@ fun rememberIsOffline(): Boolean {
                 }
 
                 override fun onLost(network: Network) {
-                    isOffline = !isNetworkAvailable(context)
+                    val active = cm.activeNetwork
+                    isOffline = (active == null || active == network) || !isNetworkAvailable(context)
                 }
 
                 override fun onCapabilitiesChanged(

@@ -8,6 +8,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.data.sync.SyncResult
 import com.darkkaiser.jeonnamedumap.data.sync.SyncStage
+import com.darkkaiser.jeonnamedumap.di.DefaultDispatcher
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
@@ -26,6 +27,7 @@ import com.darkkaiser.jeonnamedumap.domain.repository.StoreRepository
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.domain.util.ZoomDisplayPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -195,6 +198,7 @@ class MainMapViewModel @Inject constructor(
     private val repository: StoreRepository,
     private val syncManager: StoreSyncManager,
     private val appPreferencesStore: AppPreferencesStore,
+    @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val filterState = MutableStateFlow(FilterState())
@@ -208,7 +212,19 @@ class MainMapViewModel @Inject constructor(
 
     private val debouncedCamera = cameraState.debounce(CAMERA_DEBOUNCE_MS)
 
-    private val boundsQueryParams = combine(debouncedCamera, filterState) { cam, filter ->
+    private val debouncedQuery = filterState
+        .map { it.query }
+        .distinctUntilChanged()
+        .debounce { query -> if (query.isBlank()) 0L else SEARCH_QUERY_DEBOUNCE_MS }
+
+    private val effectiveFilterState = combine(
+        filterState,
+        debouncedQuery,
+    ) { filter, query ->
+        filter.copy(query = query)
+    }.distinctUntilChanged()
+
+    private val boundsQueryParams = combine(debouncedCamera, effectiveFilterState) { cam, filter ->
         cam to filter
     }
 
@@ -232,7 +248,7 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val searchQueryParams = combine(filterState, userLocation, searchUngeocodedOnly) { filter, location, onlyUngeocoded ->
+    private val searchQueryParams = combine(effectiveFilterState, userLocation, searchUngeocodedOnly) { filter, location, onlyUngeocoded ->
         val useDistanceSort = filter.sortOption == SortOption.DISTANCE && location != null
         SearchQueryParams(
             query = filter.query,
@@ -261,7 +277,7 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val rawUngeocodedCount = filterState.flatMapLatest { filter ->
+    private val rawUngeocodedCount = effectiveFilterState.flatMapLatest { filter ->
         repository.observeUngeocodedCount(
             query = filter.query,
             categories = filter.selectedCategories,
@@ -292,7 +308,7 @@ class MainMapViewModel @Inject constructor(
             coordinateGroups = groups,
             sigunguCounts = sigungus,
         )
-    }
+    }.flowOn(defaultDispatcher)
 
     private val rawBookmarkedStores = repository.searchAllStores(
         query = "",
@@ -555,11 +571,13 @@ class MainMapViewModel @Inject constructor(
             pendingBoundsCommand = overlay.pendingBoundsCommand,
             pendingZoomCommand = overlay.pendingZoomCommand,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = MainUiState(),
-    )
+    }
+        .flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = MainUiState(),
+        )
 
     init {
         initializeData()
@@ -1432,6 +1450,7 @@ class MainMapViewModel @Inject constructor(
 
     companion object {
         const val CAMERA_DEBOUNCE_MS = 250L
+        const val SEARCH_QUERY_DEBOUNCE_MS = 180L
         const val SPLASH_MIN_DURATION_MS = 800L
         const val SPLASH_FINISH_DELAY_MS = 250L
         const val INITIAL_USER_LOCATION_ZOOM = 15.0

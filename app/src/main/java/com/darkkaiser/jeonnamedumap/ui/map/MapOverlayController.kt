@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.LruCache
 import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
 import com.darkkaiser.jeonnamedumap.domain.model.MapDisplayMode
 import com.darkkaiser.jeonnamedumap.domain.model.SameLocationGroup
@@ -44,8 +45,8 @@ class MapOverlayController(
     private val effectiveFontScale: Float
         get() = context.resources.configuration.fontScale.coerceIn(1.0f, 1.35f)
 
-    private val sigunguStyleCache = HashMap<String, LabelStyles>()
-    private val clusterStyleCache = HashMap<Int, LabelStyles>()
+    private val sigunguStyleCache = LruCache<String, LabelStyles>(MAX_SIGUNGU_CACHE_SIZE)
+    private val clusterStyleCache = LruCache<Int, LabelStyles>(MAX_CLUSTER_CACHE_SIZE)
     private val miniPinStyleCache = HashMap<String, LabelStyles>()
     private val pinStyleCache = HashMap<String, LabelStyles>()
     private val selectedPinStyleCache = HashMap<String, LabelStyles>()
@@ -171,8 +172,8 @@ class MapOverlayController(
     }
 
     fun clear() {
-        sigunguStyleCache.clear()
-        clusterStyleCache.clear()
+        sigunguStyleCache.evictAll()
+        clusterStyleCache.evictAll()
         miniPinStyleCache.clear()
         pinStyleCache.clear()
         selectedPinStyleCache.clear()
@@ -296,7 +297,7 @@ class MapOverlayController(
     ): LabelStyles? {
         val scaleBucket = (effectiveFontScale * 10).toInt()
         val cacheKey = "$sigungu:$count:$scaleBucket"
-        sigunguStyleCache[cacheKey]?.let { return it }
+        sigunguStyleCache.get(cacheKey)?.let { return it }
 
         val label = "$sigungu $count"
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -332,14 +333,15 @@ class MapOverlayController(
 
         val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { sigunguStyleCache[cacheKey] = it }
+            ?.also { sigunguStyleCache.put(cacheKey, it) }
     }
 
     private fun getOrCreateClusterStyle(
         kakaoMap: KakaoMap,
         size: Int,
     ): LabelStyles? {
-        clusterStyleCache[size]?.let { return it }
+        val cacheKey = size.coerceAtMost(CLUSTER_OVERFLOW_THRESHOLD)
+        clusterStyleCache.get(cacheKey)?.let { return it }
 
         val diameterDp = when {
             size >= 100 -> 48f
@@ -377,7 +379,7 @@ class MapOverlayController(
 
         val style = LabelStyle.from(bitmap).setAnchorPoint(0.5f, 0.5f)
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
-            ?.also { clusterStyleCache[size] = it }
+            ?.also { clusterStyleCache.put(cacheKey, it) }
     }
 
     private fun getOrCreateMiniCategoryPinStyle(
@@ -773,6 +775,9 @@ class MapOverlayController(
         private const val USER_LOCATION_LAYER_ID = "user_location_layer"
         private const val SELECTED_STORE_LAYER_ID = "selected_store_layer"
         private const val BOOKMARK_GOLD = 0xFFF59E0B.toInt()
+        private const val MAX_SIGUNGU_CACHE_SIZE = 128
+        private const val MAX_CLUSTER_CACHE_SIZE = 128
+        private const val CLUSTER_OVERFLOW_THRESHOLD = 1000
 
         internal fun buildSignature(
             mode: MapDisplayMode,
