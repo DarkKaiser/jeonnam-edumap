@@ -113,6 +113,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -172,10 +173,9 @@ fun MainScreen(
     onMyLocationAction: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val syncProgress by viewModel.syncProgress.collectAsStateWithLifecycle()
 
     if (uiState.isSplashVisible) {
-        SplashScreen(syncProgress = syncProgress)
+        SplashScreen(syncProgressFlow = viewModel.syncProgress)
         return
     }
 
@@ -356,7 +356,7 @@ fun MainScreen(
                 datasetStats = uiState.datasetStats,
                 syncMetadata = uiState.syncMetadata,
                 isSyncing = uiState.isSyncing,
-                syncProgress = syncProgress,
+                syncProgressFlow = viewModel.syncProgress,
                 syncStatusMessage = uiState.syncStatusMessage,
                 isSyncStatusError = uiState.isSyncStatusError,
                 syncFeedbackEventId = uiState.syncFeedbackEventId,
@@ -995,7 +995,7 @@ fun MainScreen(
                     datasetStats = uiState.datasetStats,
                     syncMetadata = uiState.syncMetadata,
                     isSyncing = uiState.isSyncing,
-                    syncProgress = syncProgress,
+                    syncProgressFlow = viewModel.syncProgress,
                     syncStatusMessage = uiState.syncStatusMessage,
                     isSyncStatusError = uiState.isSyncStatusError,
                     syncFeedbackEventId = uiState.syncFeedbackEventId,
@@ -1164,6 +1164,9 @@ private fun StorePreviewCard(
 ) {
     val haptic = LocalHapticFeedback.current
     val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+    val currentOnPrevious by rememberUpdatedState(onPrevious)
+    val currentOnNext by rememberUpdatedState(onNext)
+    val swipeEnabled = onPrevious != null && onNext != null
     var dragAccumulatorPx by remember { mutableFloatStateOf(0f) }
     var dragTriggered by remember { mutableStateOf(false) }
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
@@ -1173,8 +1176,8 @@ private fun StorePreviewCard(
         ExternalMapPreference.BOTH -> "길찾기 (${travelMode.label})"
     }
 
-    val swipeModifier = if (onPrevious != null && onNext != null) {
-        Modifier.pointerInput(onPrevious, onNext, swipeThresholdPx) {
+    val swipeModifier = if (swipeEnabled) {
+        Modifier.pointerInput(swipeThresholdPx) {
             detectHorizontalDragGestures(
                 onDragStart = {
                     dragAccumulatorPx = 0f
@@ -1195,12 +1198,12 @@ private fun StorePreviewCard(
                         dragTriggered = true
                         change.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onNext()
+                        currentOnNext?.invoke()
                     } else if (dragAccumulatorPx >= swipeThresholdPx) {
                         dragTriggered = true
                         change.consume()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPrevious()
+                        currentOnPrevious?.invoke()
                     }
                 },
             )

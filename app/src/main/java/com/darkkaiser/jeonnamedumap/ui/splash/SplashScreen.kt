@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
+import kotlinx.coroutines.flow.StateFlow
 import com.darkkaiser.jeonnamedumap.ui.theme.BrandHeaderGradientColors
 import com.darkkaiser.jeonnamedumap.ui.theme.BrandMintHighlight
 import kotlin.math.roundToInt
@@ -52,9 +54,10 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun SplashScreen(
-    syncProgress: SyncProgress,
+    syncProgressFlow: StateFlow<SyncProgress>,
     modifier: Modifier = Modifier,
 ) {
+    val syncProgress by syncProgressFlow.collectAsStateWithLifecycle()
     val animatedProgress by animateFloatAsState(
         targetValue = syncProgress.progress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 220),

@@ -794,28 +794,28 @@ class MapOverlayController(
                 MapDisplayMode.SIGUNGU_BADGE ->
                     "S:${sigungus.joinToString("|") { "${it.sigungu}:${it.count}" }}"
                 MapDisplayMode.CLUSTER -> {
-                    var h1 = 17L
-                    var h2 = 31L
+                    var sum = 0L
+                    var xor = 0L
                     for (store in stores) {
                         val bmFlag = if (store.isBookmarked) 1 else 0
                         val itemHash = 31L * (31L * store.id.hashCode() + store.category.ordinal) + bmFlag
-                        h1 = h1 * 131L + itemHash
-                        h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
+                        sum += itemHash
+                        xor = xor xor (itemHash * 0x9E3779B97F4A7C15UL.toLong())
                     }
-                    "C:$zoomBucket:${stores.size}:$h1:$h2"
+                    "C:$zoomBucket:${stores.size}:$sum:$xor"
                 }
                 MapDisplayMode.INDIVIDUAL_PIN -> {
-                    var h1 = 17L
-                    var h2 = 31L
+                    var sum = 0L
+                    var xor = 0L
                     for (group in groups) {
                         val bmCount = group.stores.count { it.isBookmarked }
                         val itemHash =
                             31L * (31L * (31L * group.key.hashCode() + group.stores.size) +
                                 group.primaryStore.id.hashCode()) + bmCount
-                        h1 = h1 * 131L + itemHash
-                        h2 = (h2 * 137L) xor (itemHash + 0x9E3779B97F4A7C15UL.toLong())
+                        sum += itemHash
+                        xor = xor xor (itemHash * 0x9E3779B97F4A7C15UL.toLong())
                     }
-                    "I:$isSkyview:${groups.size}:$h1:$h2"
+                    "I:$isSkyview:${groups.size}:$sum:$xor"
                 }
             }
         }

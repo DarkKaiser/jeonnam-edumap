@@ -8,15 +8,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -356,7 +360,20 @@ class StoreSyncManager(
         data class Failure(val message: String) : ManifestFetchResult
     }
 
-    private fun fetchManifest(
+    private suspend fun <T> Call.executeCancellable(block: (Response) -> T): T {
+        val handle = coroutineContext.job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                cancel()
+            }
+        }
+        return try {
+            execute().use(block)
+        } finally {
+            handle.dispose()
+        }
+    }
+
+    private suspend fun fetchManifest(
         manifestHttpUrl: okhttp3.HttpUrl,
         ifNoneMatch: String,
     ): ManifestFetchResult {
@@ -366,16 +383,16 @@ class StoreSyncManager(
         if (ifNoneMatch.isNotBlank()) {
             reqBuilder.header("If-None-Match", ifNoneMatch)
         }
-        return okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        return okHttpClient.newCall(reqBuilder.build()).executeCancellable { resp ->
             val etag = resp.header("ETag")?.trim().orEmpty()
             if (resp.code == HTTP_NOT_MODIFIED) {
-                return@use ManifestFetchResult.NotModified(etag)
+                return@executeCancellable ManifestFetchResult.NotModified(etag)
             }
             if (!resp.isSuccessful) {
-                return@use ManifestFetchResult.Failure("메타데이터 조회 실패 (HTTP ${resp.code})")
+                return@executeCancellable ManifestFetchResult.Failure("메타데이터 조회 실패 (HTTP ${resp.code})")
             }
             val body = resp.body?.string()
-                ?: return@use ManifestFetchResult.Failure("메타데이터 응답이 비어 있습니다.")
+                ?: return@executeCancellable ManifestFetchResult.Failure("메타데이터 응답이 비어 있습니다.")
             ManifestFetchResult.Success(
                 manifest = json.decodeFromString<RemoteManifestDto>(body),
                 etag = etag,
@@ -422,7 +439,7 @@ class StoreSyncManager(
         val sha256: String,
     )
 
-    private fun downloadBundleToFile(
+    private suspend fun downloadBundleToFile(
         manifestHttpUrl: okhttp3.HttpUrl,
         dataFile: String,
         onDownloadProgress: (readBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
@@ -443,15 +460,15 @@ class StoreSyncManager(
             .header("Cache-Control", "no-cache")
             .header("Accept-Encoding", "identity")
             .build()
-        return okHttpClient.newCall(dataReq).execute().use { resp ->
+        return okHttpClient.newCall(dataReq).executeCancellable { resp ->
             if (!resp.isSuccessful) {
-                return@use Result.failure(IllegalStateException("데이터 번들 다운로드 실패 (HTTP ${resp.code})"))
+                return@executeCancellable Result.failure(IllegalStateException("데이터 번들 다운로드 실패 (HTTP ${resp.code})"))
             }
             val body = resp.body
-                ?: return@use Result.failure(IllegalStateException("데이터 번들이 비어 있습니다."))
+                ?: return@executeCancellable Result.failure(IllegalStateException("데이터 번들이 비어 있습니다."))
             val declaredLength = body.contentLength()
             if (declaredLength > maxBundleBytes) {
-                return@use Result.failure(
+                return@executeCancellable Result.failure(
                     IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다 (${declaredLength} bytes)."),
                 )
             }
@@ -494,7 +511,7 @@ class StoreSyncManager(
             }
             if (exceededLimit) {
                 runCatching { bundleFile.delete() }
-                return@use Result.failure(
+                return@executeCancellable Result.failure(
                     IllegalStateException("데이터 번들 크기가 허용 상한을 초과했습니다."),
                 )
             }

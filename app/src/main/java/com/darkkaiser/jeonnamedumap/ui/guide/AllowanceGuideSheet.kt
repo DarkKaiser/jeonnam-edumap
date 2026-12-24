@@ -52,7 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
+import kotlinx.coroutines.flow.StateFlow
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.StoreCategory
 import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
@@ -70,7 +73,7 @@ fun AllowanceGuideSheet(
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
-    syncProgress: SyncProgress,
+    syncProgressFlow: StateFlow<SyncProgress>,
     syncStatusMessage: String?,
     isSyncStatusError: Boolean,
     syncFeedbackEventId: Long,
@@ -79,6 +82,7 @@ fun AllowanceGuideSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val syncProgress by syncProgressFlow.collectAsStateWithLifecycle()
     val deadlineInfo = AllowanceDeadlineCalculator.calculate()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 

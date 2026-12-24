@@ -62,7 +62,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
+import kotlinx.coroutines.flow.StateFlow
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
@@ -85,7 +88,7 @@ fun AppMenuDrawerSheet(
     datasetStats: DatasetStats,
     syncMetadata: SyncMetadata,
     isSyncing: Boolean,
-    syncProgress: SyncProgress,
+    syncProgressFlow: StateFlow<SyncProgress>,
     syncStatusMessage: String?,
     isSyncStatusError: Boolean,
     syncFeedbackEventId: Long,
@@ -301,13 +304,19 @@ fun AppMenuDrawerSheet(
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
             )
 
+            val syncProgressState = if (isDrawerOpen && isSyncing) {
+                syncProgressFlow.collectAsStateWithLifecycle().value
+            } else {
+                SyncProgress()
+            }
+
             NavigationDrawerItem(
                 label = {
                     Column {
                         Text(if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화")
                         Text(
                             text = if (isSyncing) {
-                                syncProgress.message
+                                syncProgressState.message
                             } else {
                                 val versionLabel = syncMetadata.version.ifBlank { "내장 시드" }
                                 "등록 ${datasetStats.totalCount}곳 · $versionLabel"
@@ -337,7 +346,7 @@ fun AppMenuDrawerSheet(
 
             if (isSyncing) {
                 Spacer(modifier = Modifier.height(4.dp))
-                if (syncProgress.isIndeterminate) {
+                if (syncProgressState.isIndeterminate) {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -348,7 +357,7 @@ fun AppMenuDrawerSheet(
                     )
                 } else {
                     LinearProgressIndicator(
-                        progress = { syncProgress.progress.coerceIn(0f, 1f) },
+                        progress = { syncProgressState.progress.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp)

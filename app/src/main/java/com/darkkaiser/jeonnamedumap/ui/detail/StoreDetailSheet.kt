@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
@@ -194,8 +195,13 @@ fun StoreDetailSheet(
 
     LaunchedEffect(isEditingNote) {
         if (isEditingNote) {
-            runCatching { sheetState.expand() }
-            noteFocusRequester.requestFocus()
+            try {
+                sheetState.expand()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            runCatching { noteFocusRequester.requestFocus() }
             keyboardController?.show()
             scrollState.animateScrollTo(scrollState.maxValue)
         } else {
@@ -876,7 +882,14 @@ fun StoreDetailSheet(
             onDismissRequest = {
                 showDiscardNoteDialog = false
                 pendingNavigationAction = null
-                coroutineScope.launch { runCatching { sheetState.show() } }
+                coroutineScope.launch {
+                    try {
+                        sheetState.show()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
             },
             title = { Text("작성 중인 메모가 있습니다") },
             text = {
@@ -918,7 +931,14 @@ fun StoreDetailSheet(
                         onClick = {
                             showDiscardNoteDialog = false
                             pendingNavigationAction = null
-                            coroutineScope.launch { runCatching { sheetState.show() } }
+                            coroutineScope.launch {
+                                try {
+                                    sheetState.show()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                }
+                            }
                         },
                     ) {
                         Text("계속 작성")

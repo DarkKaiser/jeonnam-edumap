@@ -57,7 +57,7 @@ abstract class UserActivityDatabase : RoomDatabase() {
                 SQLiteDatabase.openDatabase(
                     legacyFile.absolutePath,
                     null,
-                    SQLiteDatabase.OPEN_READONLY,
+                    SQLiteDatabase.OPEN_READWRITE,
                 ).use { legacyDb ->
                     targetDb.beginTransaction()
                     try {

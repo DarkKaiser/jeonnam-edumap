@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val location = result.lastLocation ?: return
+            currentLocationCancellation?.cancel()
+            currentLocationCancellation = null
             isLocatingCurrentPosition = false
             isLocationServiceEnabled = true
             val shouldMove = moveToUserOnNextFix
@@ -325,14 +327,20 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     isLocatingCurrentPosition = false
+                    val wasWaitingForMove = moveToUserOnNextFix
                     moveToUserOnNextFix = false
-                    emitLocationFeedback("현재 위치를 확인하지 못했습니다. 실내에서는 위치 수신이 지연될 수 있어요.")
+                    if (wasWaitingForMove) {
+                        emitLocationFeedback("현재 위치를 확인하지 못했습니다. 실내에서는 위치 수신이 지연될 수 있어요.")
+                    }
                 }
             }
             .addOnFailureListener(this) {
                 isLocatingCurrentPosition = false
+                val wasWaitingForMove = moveToUserOnNextFix
                 moveToUserOnNextFix = false
-                emitLocationFeedback("현재 위치를 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+                if (wasWaitingForMove) {
+                    emitLocationFeedback("현재 위치를 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+                }
             }
             .addOnCanceledListener(this) {
                 isLocatingCurrentPosition = false
