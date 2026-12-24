@@ -8,13 +8,13 @@ globs: app/**
 ## 아키텍처 및 상태 관리
 
 - 패키지 계층(`data/` → `domain/` → `ui/`, DI는 `di/AppModule.kt`)을 유지합니다. `domain/`에는 Android 프레임워크 의존성을 넣지 않습니다.
-- `MainMapViewModel`은 `StateFlow<MainUiState>` 단일 상태 노출과 `FilterState`/`OverlayUiState`/`CameraState` 조합 패턴을 따릅니다.
+- `MainMapViewModel`은 `FilterState`/`OverlayUiState`/`CameraState`를 조합한 `uiState: StateFlow<MainUiState>`를 중심으로 노출하며, 스플래시·동기화 진행률은 `syncProgress: StateFlow<SyncProgress>`로 분리 노출합니다.
 - 지도 카메라 이동·범위 맞춤·줌 단계 변경은 `CameraMoveCommand`, `CameraBoundsCommand`, `ZoomStepCommand`처럼 고유 `id`를 가진 일회성 명령과 소비 콜백(`on*CommandConsumed`) 패턴을 유지합니다.
 
 ## Room DB 및 스키마 마이그레이션
 
-- `AppDatabase`는 `exportSchema = true`이며 스키마는 `app/schemas/`에 저장됩니다.
-- 엔티티(`StoreEntity`, `BookmarkEntity`, `RecentSearchEntity`, `StoreNoteEntity`)를 수정할 때는 반드시 `version`을 올리고 명시적 `Migration`을 작성해 `AppModule`에 등록합니다. `fallbackToDestructiveMigration()`으로 사용자 북마크·메모·최근 검색을 날리지 않습니다.
+- 매장 DB(`AppDatabase`, `jeonnam_edumap.db`)와 사용자 활동 전용 DB(`UserActivityDatabase`, `user_activity.db`)를 물리적으로 분리 유지하며, 두 DB 모두 `exportSchema = true`로 `app/schemas/`에 스키마를 저장합니다. (`backup_rules.xml`·`data_extraction_rules.xml`에서 대용량 `jeonnam_edumap.db`만 제외하고 `user_activity.db`는 Auto Backup/기기 이전 대상에 유지)
+- `StoreEntity`는 `AppDatabase`, 사용자 활동 엔티티(`BookmarkEntity`, `RecentSearchEntity`, `StoreNoteEntity`)는 `UserActivityDatabase`가 실제 DAO를 제공합니다. 엔티티 수정 시 해당 DB의 `version`을 올리고 명시적 `Migration`을 작성해 `AppModule`에 등록하며, 업그레이드 시 파괴적 마이그레이션으로 사용자 데이터를 유실시키지 않습니다(다운그레이드 시에만 `fallbackToDestructiveMigrationOnDowngrade` 허용).
 - `app/schemas/*.json`은 직접 수정하지 않고 KSP 빌드로 생성·갱신합니다.
 
 ## 좌표 미정 매장 · 시드 · 동기화 규칙

@@ -10,7 +10,7 @@ trigger: always_on
 - 기존 코드의 아키텍처·네이밍·포맷팅 스타일을 준수하며, 요청 범위 밖의 대규모 리팩토링·파일 이동·스타일 일괄 변경을 금지합니다.
 - 아래 변경 전에는 반드시 사용자에게 사전 승인을 받습니다.
   - 새 외부 라이브러리·패키지 추가 (`gradle/libs.versions.toml`, `data-pipeline/requirements*.txt`)
-  - DB 스키마 변경 (`AppDatabase` 엔티티/버전, `history_store.py`·`geocoder.py` SQLite 테이블)
+  - DB 스키마 변경 (`AppDatabase`·`UserActivityDatabase` 엔티티/버전, `history_store.py`·`geocoder.py` SQLite 테이블)
   - Docker 포트(`18080`, `18081`)·볼륨(`/data`)·배포 워크플로우(`.github/workflows/deploy.yml`) 변경
 
 ## 민감 정보 및 보안 가드레일
