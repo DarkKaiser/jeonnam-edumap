@@ -107,6 +107,8 @@ fun SearchOverlayScreen(
     sortOptionLabel: String = "가까운 순",
     hasUserLocation: Boolean = true,
     showResultsWhenBlank: Boolean = false,
+    initialOnlyUngeocoded: Boolean = false,
+    onConsumeInitialOnlyUngeocoded: () -> Unit = {},
     selectedSigungu: String? = null,
     selectedCategories: Set<StoreCategory> = emptySet(),
     onlyBookmarked: Boolean = false,
@@ -135,7 +137,7 @@ fun SearchOverlayScreen(
     val hasAnyFilter = hasFilterChips || query.isNotBlank()
     var showFilterResults by rememberSaveable { mutableStateOf(false) }
     val shouldShowResults = query.isNotBlank() || showResultsWhenBlank || (hasFilterChips && showFilterResults)
-    var onlyUngeocoded by rememberSaveable { mutableStateOf(false) }
+    var onlyUngeocoded by rememberSaveable { mutableStateOf(initialOnlyUngeocoded) }
     val ungeocodedCount = remember(results) { results.count { !it.hasLocation } }
     val displayedResults = remember(results, onlyUngeocoded) {
         if (onlyUngeocoded) results.filter { !it.hasLocation } else results
@@ -147,6 +149,14 @@ fun SearchOverlayScreen(
     val resultsListState = rememberLazyListState()
     val showScrollToTop by remember {
         derivedStateOf { resultsListState.firstVisibleItemIndex >= 4 }
+    }
+
+    LaunchedEffect(initialOnlyUngeocoded) {
+        if (initialOnlyUngeocoded) {
+            onlyUngeocoded = true
+            showFilterResults = true
+            onConsumeInitialOnlyUngeocoded()
+        }
     }
 
     LaunchedEffect(hasFilterChips) {

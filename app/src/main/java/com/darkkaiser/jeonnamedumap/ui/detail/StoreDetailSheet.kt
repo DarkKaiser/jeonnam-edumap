@@ -102,6 +102,7 @@ private enum class PendingDetailNavigationAction {
     DISMISS,
     OPEN_MAP_SETTINGS,
     OPEN_SAME_BUILDING,
+    SHOW_ON_MAP,
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -116,6 +117,7 @@ fun StoreDetailSheet(
     onSaveNote: ((String) -> Unit)? = null,
     onDeleteNoteWithUndo: ((previousNote: String) -> Unit)? = null,
     onOpenSameBuildingStores: (() -> Unit)? = null,
+    onShowOnMap: (() -> Unit)? = null,
     onFeedbackMessage: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onToggleBookmark: (String) -> Unit,
@@ -167,6 +169,7 @@ fun StoreDetailSheet(
         when (action) {
             PendingDetailNavigationAction.OPEN_MAP_SETTINGS -> onOpenMapSettings?.invoke()
             PendingDetailNavigationAction.OPEN_SAME_BUILDING -> onOpenSameBuildingStores?.invoke()
+            PendingDetailNavigationAction.SHOW_ON_MAP -> onShowOnMap?.invoke()
             PendingDetailNavigationAction.DISMISS, null -> onDismiss()
         }
     }
@@ -590,6 +593,25 @@ fun StoreDetailSheet(
                 }
             }
 
+            // 검색·목록에서 상세 시트를 연 경우 지도로 바로 이동하는 보조 버튼
+            if (store.hasLocation && onShowOnMap != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { requestNavigationAction(PendingDetailNavigationAction.SHOW_ON_MAP) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationOn,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("지도에서 위치 보기")
+                }
+            }
+
             // 같은 건물(동일 좌표)에 다른 사용처가 함께 있는 경우 바로가기 버튼
             if (sameBuildingStores.size > 1 && onOpenSameBuildingStores != null) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -821,7 +843,11 @@ fun BuildingStoresSheet(
     val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceIn(240.dp, 460.dp)
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier

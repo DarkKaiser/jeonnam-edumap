@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var hasLocationPermission by mutableStateOf(false)
     private var isLocationServiceEnabled by mutableStateOf(true)
     private var isLocatingCurrentPosition by mutableStateOf(false)
+    private var locationFeedbackMessage by mutableStateOf<String?>(null)
+    private var locationFeedbackEventId by mutableStateOf(0L)
     private var showLocationSettingsDialog by mutableStateOf(false)
     private var showGpsEnableFallbackDialog by mutableStateOf(false)
     private var locationUpdatesActive = false
@@ -149,15 +151,18 @@ class MainActivity : ComponentActivity() {
             val locationStatus = when {
                 !hasLocationPermission -> LocationUiStatus.PERMISSION_REQUIRED
                 !isLocationServiceEnabled -> LocationUiStatus.GPS_DISABLED
-                isLocatingCurrentPosition && uiState.userLocation == null -> LocationUiStatus.LOCATING
+                isLocatingCurrentPosition -> LocationUiStatus.LOCATING
                 uiState.userLocation != null -> LocationUiStatus.READY
-                else -> LocationUiStatus.LOCATING
+                else -> LocationUiStatus.IDLE
             }
 
             JeonnamEduMapTheme(darkTheme = darkTheme) {
                 MainScreen(
                     viewModel = viewModel,
                     locationStatus = locationStatus,
+                    locationFeedbackMessage = locationFeedbackMessage,
+                    locationFeedbackEventId = locationFeedbackEventId,
+                    onLocationFeedbackConsumed = { locationFeedbackMessage = null },
                     onMyLocationAction = { handleMyLocationButtonClick(uiState.userLocation) },
                 )
 
@@ -312,11 +317,18 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     isLocatingCurrentPosition = false
+                    emitLocationFeedback("현재 위치를 확인하지 못했습니다. 실내에서는 위치 수신이 지연될 수 있어요.")
                 }
             }
             .addOnFailureListener {
                 isLocatingCurrentPosition = false
+                emitLocationFeedback("현재 위치를 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.")
             }
+    }
+
+    private fun emitLocationFeedback(message: String) {
+        locationFeedbackMessage = message
+        locationFeedbackEventId = System.nanoTime()
     }
 
     private fun buildLocationRequest(): LocationRequest {

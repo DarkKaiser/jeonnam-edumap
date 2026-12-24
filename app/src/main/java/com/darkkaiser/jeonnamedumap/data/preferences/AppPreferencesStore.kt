@@ -19,10 +19,12 @@ interface AppPreferencesStore {
     val mapVisualStyleFlow: Flow<MapVisualStyle>
     val travelModeFlow: Flow<TravelMode>
     val recentViewedStoreIdsFlow: Flow<List<String>>
+    val defaultSigunguFlow: Flow<String?>
     suspend fun setExternalMapPreference(preference: ExternalMapPreference)
     suspend fun setAppThemeMode(mode: AppThemeMode)
     suspend fun setMapVisualStyle(style: MapVisualStyle)
     suspend fun setTravelMode(mode: TravelMode)
+    suspend fun setDefaultSigungu(sigungu: String?)
     suspend fun recordRecentViewedStore(storeId: String)
     suspend fun restoreRecentViewedStores(storeIds: List<String>)
     suspend fun clearRecentViewedStores()
@@ -53,6 +55,10 @@ class DataStoreAppPreferencesStore @Inject constructor(
         parseStoreIdList(prefs[KEY_RECENT_VIEWED_STORE_IDS])
     }
 
+    override val defaultSigunguFlow: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_DEFAULT_SIGUNGU]?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
         dataStore.edit { prefs ->
             prefs[KEY_EXTERNAL_MAP_PREFERENCE] = preference.code
@@ -74,6 +80,17 @@ class DataStoreAppPreferencesStore @Inject constructor(
     override suspend fun setTravelMode(mode: TravelMode) {
         dataStore.edit { prefs ->
             prefs[KEY_TRAVEL_MODE] = mode.code
+        }
+    }
+
+    override suspend fun setDefaultSigungu(sigungu: String?) {
+        val cleaned = sigungu?.trim()?.takeIf { it.isNotEmpty() }
+        dataStore.edit { prefs ->
+            if (cleaned == null) {
+                prefs.remove(KEY_DEFAULT_SIGUNGU)
+            } else {
+                prefs[KEY_DEFAULT_SIGUNGU] = cleaned
+            }
         }
     }
 
@@ -117,5 +134,6 @@ class DataStoreAppPreferencesStore @Inject constructor(
         private val KEY_MAP_VISUAL_STYLE = stringPreferencesKey("pref_map_visual_style")
         private val KEY_TRAVEL_MODE = stringPreferencesKey("pref_travel_mode")
         private val KEY_RECENT_VIEWED_STORE_IDS = stringPreferencesKey("pref_recent_viewed_store_ids")
+        private val KEY_DEFAULT_SIGUNGU = stringPreferencesKey("pref_default_sigungu")
     }
 }

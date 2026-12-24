@@ -1,6 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.guide
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,12 +72,17 @@ fun AllowanceGuideSheet(
     isSyncStatusError: Boolean,
     syncFeedbackEventId: Long,
     onRequestSync: () -> Unit,
+    onSelectCategory: ((StoreCategory) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val deadlineInfo = AllowanceDeadlineCalculator.calculate()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -214,13 +221,30 @@ fun AllowanceGuideSheet(
                 text = "12개 사용 가능 업종",
                 style = MaterialTheme.typography.titleSmall,
             )
+            if (onSelectCategory != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "업종을 누르면 지도에서 바로 찾습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StoreCategory.officialCategories.forEach { category ->
-                    CategoryBadge(category = category)
+                    CategoryBadge(
+                        category = category,
+                        modifier = if (onSelectCategory != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onSelectCategory(category) }
+                        } else {
+                            Modifier
+                        },
+                    )
                 }
             }
 

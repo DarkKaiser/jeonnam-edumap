@@ -25,9 +25,11 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.LocationCity
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PermDeviceInformation
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +64,7 @@ import com.darkkaiser.jeonnamedumap.data.sync.SyncProgress
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
 import com.darkkaiser.jeonnamedumap.domain.model.DatasetStats
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
+import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
 import com.darkkaiser.jeonnamedumap.ui.theme.BrandHeaderGradientColors
@@ -72,6 +75,8 @@ fun AppMenuDrawerSheet(
     isDrawerOpen: Boolean,
     externalMapPreference: ExternalMapPreference,
     appThemeMode: AppThemeMode,
+    mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
+    defaultSigungu: String? = null,
     bookmarkedCount: Int,
     notedCount: Int,
     recentViewedCount: Int = 0,
@@ -84,6 +89,9 @@ fun AppMenuDrawerSheet(
     syncFeedbackEventId: Long,
     onSelectExternalMap: (ExternalMapPreference) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectMapVisualStyle: (MapVisualStyle) -> Unit = {},
+    onOpenSigunguPicker: () -> Unit = {},
+    onClearDefaultSigungu: () -> Unit = {},
     onOpenBookmarks: () -> Unit,
     onOpenGuide: () -> Unit,
     onOpenAppInfo: () -> Unit,
@@ -302,6 +310,70 @@ fun AppMenuDrawerSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 지도 스타일 (가로 모드 등 컴팩트 높이에서도 전환 가능)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SatelliteAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "지도 스타일",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val styles = MapVisualStyle.entries
+                    styles.forEachIndexed { index, style ->
+                        val selected = style == mapVisualStyle
+                        val styleIcon = when (style) {
+                            MapVisualStyle.NORMAL -> Icons.Outlined.Map
+                            MapVisualStyle.SKYVIEW -> Icons.Outlined.SatelliteAlt
+                        }
+                        SegmentedButton(
+                            selected = selected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectMapVisualStyle(style)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = styles.size,
+                            ),
+                            icon = {
+                                Icon(
+                                    imageVector = styleIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             Spacer(modifier = Modifier.height(10.dp))
@@ -312,6 +384,48 @@ fun AppMenuDrawerSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+
+            NavigationDrawerItem(
+                label = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("우리 지역(시작 위치)")
+                            Text(
+                                text = defaultSigungu ?: "미설정 (현재 위치 또는 전남 전체)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (defaultSigungu != null) {
+                            Text(
+                                text = "해제",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onClearDefaultSigungu() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                },
+                selected = false,
+                onClick = onOpenSigunguPicker,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationCity,
+                        contentDescription = null,
+                    )
+                },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
             )
 
             NavigationDrawerItem(

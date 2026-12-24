@@ -607,17 +607,117 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `프리뷰 이전·다음 탐색 스냅샷 유지, 상세 복귀, fitCamera 필터 해제 및 안내 업종 연동이 정상 동작한다`() = runTest {
+        val collector = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceTimeBy(MainMapViewModel.SPLASH_MIN_DURATION_MS + 100)
+        advanceUntilIdle()
+
+        // 1. 프리뷰 카드 스냅샷 고정 검증
+        viewModel.onCameraIdle(GeoBounds.JEONNAM_DEFAULT, 17.0)
+        advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
+        advanceUntilIdle()
+        val firstStore = viewModel.uiState.value.storesInBounds.first()
+        viewModel.onStorePinSelected(firstStore, moveCamera = false)
+        advanceUntilIdle()
+        val initialSnapshotIds = viewModel.uiState.value.previewNavigationStores.map { it.id }
+        assertEquals(3, initialSnapshotIds.size)
+
+        // 뷰포트가 좁아져 storesInBounds가 바뀌어도 다음/이전 이동은 고정 스냅샷 기준으로 동작한다
+        viewModel.onCameraIdle(GeoBounds(34.7, 34.8, 127.6, 127.7), 17.0)
+        advanceTimeBy(MainMapViewModel.CAMERA_DEBOUNCE_MS + 50)
+        advanceUntilIdle()
+        viewModel.navigatePreviewStore(1)
+        advanceUntilIdle()
+        assertEquals(initialSnapshotIds[1], viewModel.uiState.value.previewStore?.id)
+        assertEquals(initialSnapshotIds, viewModel.uiState.value.previewNavigationStores.map { it.id })
+
+        // 2. 검색 -> 상세 -> 닫기 시 검색 화면 유지(복귀)
+        viewModel.setSearchActive(true)
+        viewModel.onStoreSelected(firstStore, moveCamera = false, returnTarget = DetailReturnTarget.SEARCH)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchActive)
+        assertEquals(firstStore.id, viewModel.uiState.value.detailStore?.id)
+        viewModel.dismissStoreDetail()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchActive)
+        assertEquals(null, viewModel.uiState.value.detailStore)
+
+        // 3. 검색 -> 상세 -> 지도에서 위치 보기
+        viewModel.onStoreSelected(firstStore, moveCamera = false, returnTarget = DetailReturnTarget.SEARCH)
+        advanceUntilIdle()
+        viewModel.openSelectedStoreOnMap()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSearchActive)
+        assertEquals(firstStore.id, viewModel.uiState.value.previewStore?.id)
+        assertNotNull(viewModel.uiState.value.pendingCameraCommand)
+
+        // 4. 동일 건물 목록 -> 상세 -> 닫기 시 동일 건물 시트 복귀
+        val multiGroup = SameLocationGroup("k", 34.8165, 126.4634, fakeRepo.allStores.take(2))
+        viewModel.onBuildingGroupSelected(multiGroup)
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.selectedBuildingStores.size)
+        viewModel.onStoreSelected(firstStore, moveCamera = false, returnTarget = DetailReturnTarget.BUILDING)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.selectedBuildingStores.isEmpty())
+        viewModel.dismissStoreDetail()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.selectedBuildingStores.size)
+
+        // 5. 즐겨찾기 시트 -> 상세 -> 닫기 시 즐겨찾기 시트 복귀
+        viewModel.setShowBookmarksSheet(true)
+        viewModel.onStoreSelected(firstStore, moveCamera = true, returnTarget = DetailReturnTarget.BOOKMARKS)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.showBookmarksSheet)
+        viewModel.dismissStoreDetail()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.showBookmarksSheet)
+
+        // 6. 메모/최근 탭에서 fitCameraToStores 실행 시 충돌 필터 해제 및 true 반환
+        viewModel.onQueryChanged("없는검색어")
+        viewModel.onSigunguSelected("여수시")
+        advanceUntilIdle()
+        val cleared = viewModel.fitCameraToStores(listOf(firstStore), applyBookmarkedFilter = false)
+        advanceUntilIdle()
+        assertTrue(cleared)
+        assertEquals("", viewModel.uiState.value.filter.query)
+        assertEquals(null, viewModel.uiState.value.filter.selectedSigungu)
+
+        // 7. 이용 안내 업종 원탭 필터 & 위치 미확인 검색 바로가기 & 시작 지역 설정
+        viewModel.setShowGuideSheet(true)
+        viewModel.selectCategoryFromGuide(StoreCategory.OPTICAL)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.showGuideSheet)
+        assertEquals(setOf(StoreCategory.OPTICAL), viewModel.uiState.value.filter.selectedCategories)
+
+        viewModel.openSearchWithUngeocodedOnly()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchActive)
+        assertTrue(viewModel.uiState.value.openSearchUngeocodedOnly)
+        viewModel.consumeSearchUngeocodedOnly()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.openSearchUngeocodedOnly)
+
+        viewModel.setDefaultSigungu("순천시")
+        advanceUntilIdle()
+        assertEquals("순천시", viewModel.uiState.value.defaultSigungu)
+
+        collector.cancel()
+    }
+
     private class InMemoryAppPreferencesStore : AppPreferencesStore {
         private val mapFlow = MutableStateFlow(ExternalMapPreference.BOTH)
         private val themeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
         private val mapStyleFlow = MutableStateFlow(MapVisualStyle.NORMAL)
         private val travelFlow = MutableStateFlow(TravelMode.CAR)
         private val recentViewedFlow = MutableStateFlow<List<String>>(emptyList())
+        private val defaultSigunguStateFlow = MutableStateFlow<String?>(null)
         override val externalMapPreferenceFlow: Flow<ExternalMapPreference> = mapFlow
         override val appThemeModeFlow: Flow<AppThemeMode> = themeFlow
         override val mapVisualStyleFlow: Flow<MapVisualStyle> = mapStyleFlow
         override val travelModeFlow: Flow<TravelMode> = travelFlow
         override val recentViewedStoreIdsFlow: Flow<List<String>> = recentViewedFlow
+        override val defaultSigunguFlow: Flow<String?> = defaultSigunguStateFlow
         override suspend fun setExternalMapPreference(preference: ExternalMapPreference) {
             mapFlow.value = preference
         }
@@ -630,6 +730,9 @@ class MainMapViewModelTest {
         override suspend fun setTravelMode(mode: TravelMode) {
             travelFlow.value = mode
         }
+        override suspend fun setDefaultSigungu(sigungu: String?) {
+            defaultSigunguStateFlow.value = sigungu
+        }
         override suspend fun recordRecentViewedStore(storeId: String) {
             recentViewedFlow.value = (listOf(storeId) + recentViewedFlow.value.filterNot { it == storeId }).take(10)
         }
@@ -641,7 +744,7 @@ class MainMapViewModelTest {
         }
     }
 
-    private class FakeStoreRepository(private val allStores: List<Store>) : StoreRepository {
+    private class FakeStoreRepository(val allStores: List<Store>) : StoreRepository {
         private val bookmarks = MutableStateFlow<Set<String>>(emptySet())
         private val recents = MutableStateFlow<List<String>>(emptyList())
         private val notes = MutableStateFlow<Map<String, String>>(emptyMap())
