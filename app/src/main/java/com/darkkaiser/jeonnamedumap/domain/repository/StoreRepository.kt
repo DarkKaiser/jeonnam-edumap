@@ -33,7 +33,15 @@ interface StoreRepository {
         sortByDistance: Boolean = false,
         userLat: Double? = null,
         userLng: Double? = null,
+        onlyUngeocoded: Boolean = false,
     ): Flow<List<Store>>
+
+    fun observeUngeocodedCount(
+        query: String,
+        categories: Set<StoreCategory>,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<Int>
 
     fun observeDatasetStats(): Flow<DatasetStats>
 

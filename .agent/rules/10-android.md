@@ -31,3 +31,4 @@ globs: app/**
 
 - 단위 테스트는 `app/src/test/`에 배치하며 JUnit4, `kotlinx-coroutines-test`, `Turbine`, `OkHttp MockWebServer`를 사용합니다.
 - ViewModel·동기화·클러스터링·줌 정책 로직을 수정하면 대응하는 `*Test.kt`를 함께 보강하고 `./gradlew testDebugUnitTest`로 확인합니다.
+- Windows 환경에서 기본 `JAVA_HOME`/PATH가 Java 8로 잡혀 Gradle이 실패하거나 멈추는 경우, `JAVA_HOME`을 Android Studio 내장 JBR(`C:\Program Files\Android\Android Studio\jbr`)로 지정하고 `--offline` 옵션으로 `.\gradlew.bat testDebugUnitTest assembleDebug`를 실행합니다. 반복 빌드가 빠르도록 `--no-daemon`은 생략합니다.

@@ -96,6 +96,7 @@ class StoreRepositoryImpl @Inject constructor(
         sortByDistance: Boolean,
         userLat: Double?,
         userLng: Double?,
+        onlyUngeocoded: Boolean,
     ): Flow<List<Store>> {
         val normalizedQuery = StoreEntity.normalizeSearchText(query)
         val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
@@ -119,11 +120,30 @@ class StoreRepositoryImpl @Inject constructor(
                 userLat = if (useDistanceSort) userLat else null,
                 userLng = if (useDistanceSort) userLng else null,
                 cosLatSq = cosLatSq,
+                onlyUngeocoded = if (onlyUngeocoded) 1 else 0,
             ),
             observeBookmarkedIds(),
         ) { entities, bookmarkedIds ->
             entities.map { entity -> entity.toDomain(isBookmarked = entity.id in bookmarkedIds) }
         }
+    }
+
+    override fun observeUngeocodedCount(
+        query: String,
+        categories: Set<StoreCategory>,
+        sigungu: String?,
+        onlyBookmarked: Boolean,
+    ): Flow<Int> {
+        val normalizedQuery = StoreEntity.normalizeSearchText(query)
+        val hasCategoryFilter = if (categories.isNotEmpty()) 1 else 0
+        val categoryCodes = if (categories.isNotEmpty()) categories.map { it.code } else EMPTY_CATEGORY_PLACEHOLDER
+        return storeDao.observeUngeocodedCount(
+            normalizedQuery = normalizedQuery,
+            hasCategoryFilter = hasCategoryFilter,
+            categories = categoryCodes,
+            sigungu = sigungu,
+            onlyBookmarked = if (onlyBookmarked) 1 else 0,
+        )
     }
 
     companion object {

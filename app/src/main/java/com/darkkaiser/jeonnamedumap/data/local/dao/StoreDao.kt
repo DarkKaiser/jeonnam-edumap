@@ -87,6 +87,7 @@ interface StoreDao {
           AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
           AND (:sigungu IS NULL OR s.sigungu = :sigungu)
           AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (:onlyUngeocoded = 0 OR (s.latitude IS NULL OR s.longitude IS NULL))
         ORDER BY CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 0 ELSE 1 END,
                  CASE WHEN :sortByDistance = 1 AND :userLat IS NOT NULL AND :userLng IS NOT NULL AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL
                       THEN ((s.latitude - :userLat) * (s.latitude - :userLat))
@@ -108,7 +109,27 @@ interface StoreDao {
         userLat: Double? = null,
         userLng: Double? = null,
         cosLatSq: Double = 0.6742,
+        onlyUngeocoded: Int = 0,
     ): Flow<List<StoreEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM stores s
+        LEFT JOIN bookmarks b ON s.id = b.storeId
+        WHERE (:normalizedQuery = '' OR s.searchIndex LIKE '%' || :normalizedQuery || '%')
+          AND (:hasCategoryFilter = 0 OR s.category IN (:categories))
+          AND (:sigungu IS NULL OR s.sigungu = :sigungu)
+          AND (:onlyBookmarked = 0 OR b.storeId IS NOT NULL)
+          AND (s.latitude IS NULL OR s.longitude IS NULL)
+        """
+    )
+    fun observeUngeocodedCount(
+        normalizedQuery: String,
+        hasCategoryFilter: Int,
+        categories: List<String>,
+        sigungu: String?,
+        onlyBookmarked: Int,
+    ): Flow<Int>
 
     @Query(
         """

@@ -107,6 +107,9 @@ fun SearchOverlayScreen(
     sortOptionLabel: String = "가까운 순",
     hasUserLocation: Boolean = true,
     showResultsWhenBlank: Boolean = false,
+    onlyUngeocoded: Boolean = false,
+    ungeocodedCount: Int = 0,
+    onToggleUngeocodedOnly: ((Boolean) -> Unit)? = null,
     initialOnlyUngeocoded: Boolean = false,
     onConsumeInitialOnlyUngeocoded: () -> Unit = {},
     selectedSigungu: String? = null,
@@ -136,11 +139,18 @@ fun SearchOverlayScreen(
     val hasFilterChips = onlyBookmarked || selectedSigungu != null || selectedCategories.isNotEmpty()
     val hasAnyFilter = hasFilterChips || query.isNotBlank()
     var showFilterResults by rememberSaveable { mutableStateOf(false) }
+    var lastObservedSigungu by remember { mutableStateOf(selectedSigungu) }
+    var lastObservedCategories by remember { mutableStateOf(selectedCategories) }
     val shouldShowResults = query.isNotBlank() || showResultsWhenBlank || (hasFilterChips && showFilterResults)
-    var onlyUngeocoded by rememberSaveable { mutableStateOf(initialOnlyUngeocoded) }
-    val ungeocodedCount = remember(results) { results.count { !it.hasLocation } }
-    val displayedResults = remember(results, onlyUngeocoded) {
-        if (onlyUngeocoded) results.filter { !it.hasLocation } else results
+    var localOnlyUngeocoded by rememberSaveable { mutableStateOf(initialOnlyUngeocoded) }
+    val effectiveOnlyUngeocoded = if (onToggleUngeocodedOnly != null) onlyUngeocoded else localOnlyUngeocoded
+    val effectiveUngeocodedCount = if (onToggleUngeocodedOnly != null) {
+        ungeocodedCount
+    } else {
+        remember(results) { results.count { !it.hasLocation } }
+    }
+    val displayedResults = remember(results, effectiveOnlyUngeocoded) {
+        if (effectiveOnlyUngeocoded) results.filter { !it.hasLocation } else results
     }
     val hasGeocodedResult = displayedResults.any { it.hasLocation }
     val focusRequester = remember { FocusRequester() }
@@ -151,9 +161,24 @@ fun SearchOverlayScreen(
         derivedStateOf { resultsListState.firstVisibleItemIndex >= 4 }
     }
 
+    LaunchedEffect(selectedSigungu, selectedCategories) {
+        val sigunguChanged = selectedSigungu != lastObservedSigungu
+        val categoriesChanged = selectedCategories != lastObservedCategories
+        lastObservedSigungu = selectedSigungu
+        lastObservedCategories = selectedCategories
+        if ((sigunguChanged && selectedSigungu != null) || (categoriesChanged && selectedCategories.isNotEmpty())) {
+            showFilterResults = true
+            keyboardController?.hide()
+        }
+    }
+
     LaunchedEffect(initialOnlyUngeocoded) {
         if (initialOnlyUngeocoded) {
-            onlyUngeocoded = true
+            if (onToggleUngeocodedOnly != null) {
+                onToggleUngeocodedOnly(true)
+            } else {
+                localOnlyUngeocoded = true
+            }
             showFilterResults = true
             onConsumeInitialOnlyUngeocoded()
         }
@@ -171,7 +196,7 @@ fun SearchOverlayScreen(
         }
     }
 
-    LaunchedEffect(query, onlyUngeocoded, sortOptionLabel) {
+    LaunchedEffect(query, effectiveOnlyUngeocoded, sortOptionLabel) {
         if (resultsListState.firstVisibleItemIndex > 0 || resultsListState.firstVisibleItemScrollOffset > 0) {
             resultsListState.scrollToItem(0)
         }
@@ -524,8 +549,12 @@ fun SearchOverlayScreen(
                 }
             } else {
                 // 결과 요약 헤더 + 정렬 토글 + '위치 미확인만' 필터 + '지도에서 보기' 액션
-                val countLabel = if (onlyUngeocoded) {
-                    "위치 미확인 사용처 ${displayedResults.size}곳"
+                val countLabel = if (effectiveOnlyUngeocoded) {
+                    if (displayedResults.size >= MainMapViewModel.SEARCH_RESULT_LIMIT) {
+                        "위치 미확인 사용처 ${MainMapViewModel.SEARCH_RESULT_LIMIT}곳 이상 (상위 ${displayedResults.size}곳)"
+                    } else {
+                        "위치 미확인 사용처 ${displayedResults.size}곳"
+                    }
                 } else if (results.size >= MainMapViewModel.SEARCH_RESULT_LIMIT) {
                     "검색 결과 ${MainMapViewModel.SEARCH_RESULT_LIMIT}곳 이상 (상위 ${results.size}곳)"
                 } else {
@@ -568,10 +597,17 @@ fun SearchOverlayScreen(
                             Text(displayedSortLabel, maxLines = 1)
                         }
                     }
-                    if (ungeocodedCount > 0 || onlyUngeocoded) {
+                    if (effectiveUngeocodedCount > 0 || effectiveOnlyUngeocoded) {
                         FilterChip(
-                            selected = onlyUngeocoded,
-                            onClick = { onlyUngeocoded = !onlyUngeocoded },
+                            selected = effectiveOnlyUngeocoded,
+                            onClick = {
+                                val next = !effectiveOnlyUngeocoded
+                                if (onToggleUngeocodedOnly != null) {
+                                    onToggleUngeocodedOnly(next)
+                                } else {
+                                    localOnlyUngeocoded = next
+                                }
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Outlined.LocationOff,
@@ -580,7 +616,7 @@ fun SearchOverlayScreen(
                                 )
                             },
                             label = {
-                                Text("위치 미확인만 ($ungeocodedCount)")
+                                Text("위치 미확인만 ($effectiveUngeocodedCount)")
                             },
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
@@ -617,7 +653,7 @@ fun SearchOverlayScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (onlyUngeocoded) {
+                            text = if (effectiveOnlyUngeocoded) {
                                 "현재 조건에 위치 미확인 사용처가 없습니다."
                             } else {
                                 "검색어나 활성화된 업종·지역 필터를 확인해 보세요."
@@ -627,8 +663,16 @@ fun SearchOverlayScreen(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        if (onlyUngeocoded) {
-                            OutlinedButton(onClick = { onlyUngeocoded = false }) {
+                        if (effectiveOnlyUngeocoded) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (onToggleUngeocodedOnly != null) {
+                                        onToggleUngeocodedOnly(false)
+                                    } else {
+                                        localOnlyUngeocoded = false
+                                    }
+                                },
+                            ) {
                                 Text("전체 결과 보기")
                             }
                         } else if (hasAnyFilter && onClearAllFilters != null) {

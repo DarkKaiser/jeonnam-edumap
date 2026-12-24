@@ -113,6 +113,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,11 +193,11 @@ fun MainScreen(
     var topOverlayHeightPx by remember { mutableIntStateOf(0) }
     var previewCardHeightPx by remember { mutableIntStateOf(0) }
     var pendingDirectionStore by remember { mutableStateOf<Store?>(null) }
-    // 즐겨찾기·메모·최근 시트에서 상세 확인 후 복귀 시 상태(탭·필터·검색어·정렬·스크롤) 보존용 호이스팅 상태
-    var bookmarksSelectedTab by remember { mutableIntStateOf(0) }
-    var bookmarksCategoryCode by remember { mutableStateOf<String?>(null) }
-    var bookmarksSearchQuery by remember { mutableStateOf("") }
-    var bookmarksSortMode by remember { mutableIntStateOf(0) }
+    // 즐겨찾기·메모·최근 시트에서 상세 확인 후 복귀 및 화면 회전 시 상태 보존용 호이스팅 상태
+    var bookmarksSelectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var bookmarksCategoryCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var bookmarksSearchQuery by rememberSaveable { mutableStateOf("") }
+    var bookmarksSortMode by rememberSaveable { mutableIntStateOf(0) }
     val bookmarksListState = rememberLazyListState()
     val resetBookmarksSheetState: () -> Unit = {
         bookmarksSelectedTab = 0
@@ -216,9 +217,7 @@ fun MainScreen(
     val hasGeocodedMatchingResult = remember(uiState.searchResults) {
         uiState.searchResults.any { it.hasLocation }
     }
-    val ungeocodedMatchingCount = remember(uiState.searchResults) {
-        uiState.searchResults.count { !it.hasLocation }
-    }
+    val ungeocodedMatchingCount = uiState.ungeocodedMatchingCount
 
     val activeSnackbarHostState = if (uiState.isSearchActive) searchSnackbarHostState else snackbarHostState
 
@@ -547,6 +546,7 @@ fun MainScreen(
                             selectedCategories = uiState.filter.selectedCategories,
                             selectedSigungu = uiState.filter.selectedSigungu,
                             onlyBookmarked = uiState.filter.onlyBookmarked,
+                            savedCount = uiState.bookmarkedStores.size + uiState.notedStores.size,
                             onClearAllFilters = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.clearAllFilters()
@@ -554,6 +554,10 @@ fun MainScreen(
                             onToggleBookmarkFilter = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleOnlyBookmarked()
+                            },
+                            onOpenBookmarksSheet = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setShowBookmarksSheet(true)
                             },
                             onOpenSigunguPicker = { viewModel.setShowSigunguPicker(true) },
                             onOpenCategoryPicker = { viewModel.setShowCategoryPicker(true) },
@@ -834,6 +838,9 @@ fun MainScreen(
                     sortOptionLabel = uiState.filter.sortOption.label,
                     hasUserLocation = uiState.userLocation != null,
                     showResultsWhenBlank = uiState.filter.selectedSigungu == JeonnamSigungu.OUTSIDE_JEONNAM || uiState.openSearchUngeocodedOnly,
+                    onlyUngeocoded = uiState.searchUngeocodedOnly,
+                    ungeocodedCount = uiState.ungeocodedMatchingCount,
+                    onToggleUngeocodedOnly = viewModel::setSearchUngeocodedOnly,
                     initialOnlyUngeocoded = uiState.openSearchUngeocodedOnly,
                     onConsumeInitialOnlyUngeocoded = viewModel::consumeSearchUngeocodedOnly,
                     selectedSigungu = uiState.filter.selectedSigungu,
@@ -934,6 +941,7 @@ fun MainScreen(
                     },
                     onDismiss = viewModel::dismissStoreDetail,
                     onToggleBookmark = viewModel::toggleBookmark,
+                    onSelectExternalMapPreference = viewModel::setExternalMapPreference,
                     onOpenMapSettings = {
                         viewModel.dismissStoreDetail()
                         coroutineScope.launch { drawerState.open() }
@@ -1027,6 +1035,7 @@ fun MainScreen(
                     onClearRecentViewed = viewModel::clearRecentViewedStores,
                     onRestoreRecentViewed = viewModel::restoreRecentViewedStores,
                     hasUserLocation = uiState.userLocation != null,
+                    onRequestLocationForSort = onMyLocationAction,
                     initialSelectedTab = bookmarksSelectedTab,
                     onSelectedTabChange = { bookmarksSelectedTab = it },
                     initialSelectedCategoryCode = bookmarksCategoryCode,
@@ -1492,16 +1501,15 @@ private fun FilterChipBar(
     selectedCategories: Set<StoreCategory>,
     selectedSigungu: String?,
     onlyBookmarked: Boolean,
+    savedCount: Int,
     onClearAllFilters: () -> Unit,
     onToggleBookmarkFilter: () -> Unit,
+    onOpenBookmarksSheet: () -> Unit,
     onOpenSigunguPicker: () -> Unit,
     onOpenCategoryPicker: () -> Unit,
     onCategoryToggle: (StoreCategory) -> Unit,
 ) {
     val isDark = LocalIsDarkTheme.current
-    val orderedCategories = remember(selectedCategories) {
-        StoreCategory.officialCategories.sortedByDescending { it in selectedCategories }
-    }
     val categorySummaryLabel = when (selectedCategories.size) {
         0 -> "업종 12종"
         1 -> StoreCategory.officialCategories.firstOrNull { it in selectedCategories }?.shortLabel
@@ -1568,6 +1576,14 @@ private fun FilterChipBar(
                 leadingIcon = if (onlyBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
             )
         }
+        item(key = "chip_bookmarks_sheet") {
+            MapOverlayFilterChip(
+                selected = false,
+                onClick = onOpenBookmarksSheet,
+                label = if (savedCount > 0) "내 찜·메모 ($savedCount)" else "내 찜·메모",
+                leadingIcon = Icons.Outlined.EditNote,
+            )
+        }
         item(key = "chip_sigungu") {
             MapOverlayFilterChip(
                 selected = selectedSigungu != null,
@@ -1584,7 +1600,7 @@ private fun FilterChipBar(
                 leadingIcon = Icons.Outlined.Category,
             )
         }
-        items(orderedCategories, key = { it.code }) { category ->
+        items(StoreCategory.officialCategories, key = { it.code }) { category ->
             val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
             MapOverlayFilterChip(
                 selected = category in selectedCategories,

@@ -54,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
@@ -121,6 +122,7 @@ fun StoreDetailSheet(
     onFeedbackMessage: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onToggleBookmark: (String) -> Unit,
+    onSelectExternalMapPreference: ((ExternalMapPreference) -> Unit)? = null,
     onOpenMapSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -134,6 +136,7 @@ fun StoreDetailSheet(
     var isEditingNote by rememberSaveable(store.id) { mutableStateOf(false) }
     var draftNote by rememberSaveable(store.id) { mutableStateOf(note) }
     var showDiscardNoteDialog by remember { mutableStateOf(false) }
+    var showExternalMapSettingsDialog by remember { mutableStateOf(false) }
     var pendingNavigationAction by remember { mutableStateOf<PendingDetailNavigationAction?>(null) }
     val hasUnsavedNoteChanges = isEditingNote && draftNote.trim() != note.trim()
     val currentHasUnsavedNoteChanges by rememberUpdatedState(hasUnsavedNoteChanges)
@@ -417,9 +420,15 @@ fun StoreDetailSheet(
                         text = "길찾기",
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    if (onOpenMapSettings != null) {
+                    if (onSelectExternalMapPreference != null || onOpenMapSettings != null) {
                         TextButton(
-                            onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS) },
+                            onClick = {
+                                if (onSelectExternalMapPreference != null) {
+                                    showExternalMapSettingsDialog = true
+                                } else {
+                                    requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS)
+                                }
+                            },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         ) {
@@ -548,9 +557,15 @@ fun StoreDetailSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                if (!store.hasLocation && onOpenMapSettings != null) {
+                if (!store.hasLocation && (onSelectExternalMapPreference != null || onOpenMapSettings != null)) {
                     TextButton(
-                        onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS) },
+                        onClick = {
+                            if (onSelectExternalMapPreference != null) {
+                                showExternalMapSettingsDialog = true
+                            } else {
+                                requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS)
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
@@ -772,6 +787,86 @@ fun StoreDetailSheet(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
+    }
+
+    if (showExternalMapSettingsDialog && onSelectExternalMapPreference != null) {
+        AlertDialog(
+            onDismissRequest = { showExternalMapSettingsDialog = false },
+            title = { Text("사용처 지도 연결 설정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "길찾기·매장 검색에 표시할 지도 앱을 선택하세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ExternalMapPreference.entries.forEach { option ->
+                        val isSelected = option == externalMapPreference
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectExternalMapPreference(option)
+                                    showExternalMapSettingsDialog = false
+                                    showSheetSnackbar("지도 앱 설정을 '${option.label}'(으)로 변경했습니다.", null)
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = null,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = option.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExternalMapSettingsDialog = false }) {
+                    Text("닫기")
+                }
+            },
+        )
     }
 
     if (showDiscardNoteDialog) {

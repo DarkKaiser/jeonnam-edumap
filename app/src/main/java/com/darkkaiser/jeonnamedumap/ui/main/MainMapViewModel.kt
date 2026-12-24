@@ -135,6 +135,8 @@ data class MainUiState(
     val allSigunguCounts: Map<String, Int> = emptyMap(),
     val categoryCounts: Map<StoreCategory, Int> = emptyMap(),
     val searchResults: List<Store> = emptyList(),
+    val ungeocodedMatchingCount: Int = 0,
+    val searchUngeocodedOnly: Boolean = false,
     val bookmarkedStores: List<Store> = emptyList(),
     val notedStores: List<Store> = emptyList(),
     val recentViewedStores: List<Store> = emptyList(),
@@ -196,6 +198,7 @@ class MainMapViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val filterState = MutableStateFlow(FilterState())
+    private val searchUngeocodedOnly = MutableStateFlow(false)
     private val cameraState = MutableStateFlow(CameraState())
     private val userLocation = MutableStateFlow<LatLngPoint?>(null)
     private val overlayState = MutableStateFlow(OverlayUiState())
@@ -229,7 +232,7 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val searchQueryParams = combine(filterState, userLocation) { filter, location ->
+    private val searchQueryParams = combine(filterState, userLocation, searchUngeocodedOnly) { filter, location, onlyUngeocoded ->
         val useDistanceSort = filter.sortOption == SortOption.DISTANCE && location != null
         SearchQueryParams(
             query = filter.query,
@@ -240,6 +243,7 @@ class MainMapViewModel @Inject constructor(
             // GPS 미세 흔들림으로 인한 빈번한 DB 재조회를 막기 위해 ~110m 격자(소수점 3자리)로 양자화
             quantizedLat = if (useDistanceSort) (location!!.latitude * 1000.0).roundToInt() / 1000.0 else null,
             quantizedLng = if (useDistanceSort) (location!!.longitude * 1000.0).roundToInt() / 1000.0 else null,
+            onlyUngeocoded = onlyUngeocoded,
         )
     }.distinctUntilChanged()
 
@@ -253,6 +257,16 @@ class MainMapViewModel @Inject constructor(
             sortByDistance = params.sortByDistance,
             userLat = params.quantizedLat,
             userLng = params.quantizedLng,
+            onlyUngeocoded = params.onlyUngeocoded,
+        )
+    }
+
+    private val rawUngeocodedCount = filterState.flatMapLatest { filter ->
+        repository.observeUngeocodedCount(
+            query = filter.query,
+            categories = filter.selectedCategories,
+            sigungu = filter.selectedSigungu,
+            onlyBookmarked = filter.onlyBookmarked,
         )
     }
 
@@ -295,14 +309,18 @@ class MainMapViewModel @Inject constructor(
         }
 
     private val auxDataFlow = combine(
-        rawSearchResults,
+        combine(rawSearchResults, rawUngeocodedCount, searchUngeocodedOnly) { results, ungeocodedCount, onlyUngeocoded ->
+            Triple(results, ungeocodedCount, onlyUngeocoded)
+        },
         repository.observeRecentSearches(),
         repository.observeDatasetStats(),
         syncManager.syncMetadata,
         repository.observeBookmarkedIds(),
-    ) { searchResults, recents, stats, syncMeta, bookmarkedIds ->
+    ) { (searchResults, ungeocodedCount, onlyUngeocoded), recents, stats, syncMeta, bookmarkedIds ->
         AuxDataBundle(
             searchResults = searchResults,
+            ungeocodedMatchingCount = ungeocodedCount,
+            searchUngeocodedOnly = onlyUngeocoded,
             recentSearches = recents,
             datasetStats = stats,
             syncMetadata = syncMeta,
@@ -500,6 +518,8 @@ class MainMapViewModel @Inject constructor(
             allSigunguCounts = prefBundle.allSigunguCounts,
             categoryCounts = prefBundle.categoryCounts,
             searchResults = enrichedSearch,
+            ungeocodedMatchingCount = aux.ungeocodedMatchingCount,
+            searchUngeocodedOnly = aux.searchUngeocodedOnly,
             bookmarkedStores = enrichedBookmarks,
             notedStores = enrichedNoted,
             recentViewedStores = enrichedRecentViewed,
@@ -724,6 +744,9 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun setSearchActive(active: Boolean) {
+        if (!active) {
+            searchUngeocodedOnly.value = false
+        }
         overlayState.update {
             it.copy(
                 isSearchActive = active,
@@ -733,12 +756,17 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun openSearchWithUngeocodedOnly() {
+        searchUngeocodedOnly.value = true
         overlayState.update {
             it.copy(
                 isSearchActive = true,
                 openSearchUngeocodedOnly = true,
             )
         }
+    }
+
+    fun setSearchUngeocodedOnly(enabled: Boolean) {
+        searchUngeocodedOnly.value = enabled
     }
 
     fun consumeSearchUngeocodedOnly() {
@@ -1362,10 +1390,13 @@ class MainMapViewModel @Inject constructor(
         val sortByDistance: Boolean,
         val quantizedLat: Double?,
         val quantizedLng: Double?,
+        val onlyUngeocoded: Boolean = false,
     )
 
     private data class AuxDataBundle(
         val searchResults: List<Store>,
+        val ungeocodedMatchingCount: Int,
+        val searchUngeocodedOnly: Boolean,
         val recentSearches: List<String>,
         val datasetStats: DatasetStats,
         val syncMetadata: SyncMetadata,

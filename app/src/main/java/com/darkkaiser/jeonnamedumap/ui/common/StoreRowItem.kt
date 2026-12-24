@@ -149,6 +149,9 @@ fun StoreRowItem(
                 overflow = TextOverflow.Ellipsis,
             )
             if (!note.isNullOrBlank()) {
+                val noteText = remember(note, highlightQuery, highlightColor) {
+                    buildHighlightedStoreText(note, highlightQuery, highlightColor)
+                }
                 Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -161,7 +164,7 @@ fun StoreRowItem(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = note,
+                        text = noteText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,

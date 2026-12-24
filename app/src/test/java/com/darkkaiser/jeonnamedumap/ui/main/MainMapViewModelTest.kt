@@ -705,6 +705,90 @@ class MainMapViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `200건 초과 데이터에서도 위치 미확인 사용처 건수와 전용 조회가 누락되지 않는다`() = runTest {
+        val manyStores = (1..205).map { idx ->
+            Store(
+                id = "g$idx",
+                sourceSeqNo = idx,
+                name = "좌표매장%03d".format(idx),
+                category = StoreCategory.EDUCATION,
+                rawCategory = "서점",
+                sigungu = "순천시",
+                address = "전남광주통합특별시 순천시 중앙로 $idx",
+                phone = null,
+                latitude = 34.9506,
+                longitude = 127.4872,
+            )
+        } + Store(
+            id = "u1",
+            sourceSeqNo = 301,
+            name = "미확인매장1",
+            category = StoreCategory.EDUCATION,
+            rawCategory = "서점",
+            sigungu = "순천시",
+            address = "전남광주통합특별시 순천시 미상길 1",
+            phone = null,
+            latitude = null,
+            longitude = null,
+        ) + Store(
+            id = "u2",
+            sourceSeqNo = 302,
+            name = "미확인매장2",
+            category = StoreCategory.EDUCATION,
+            rawCategory = "서점",
+            sigungu = "순천시",
+            address = "전남광주통합특별시 순천시 미상길 2",
+            phone = null,
+            latitude = null,
+            longitude = null,
+        )
+
+        val localRepo = FakeStoreRepository(manyStores)
+        val localSyncManager = StoreSyncManager(
+            localWriter = object : LocalStoreWriter {
+                override suspend fun countAll(): Int = manyStores.size
+                override suspend fun replaceAllStores(stores: List<StoreEntity>) = Unit
+            },
+            metadataStore = object : SyncMetadataStore {
+                private val flow = MutableStateFlow(SyncMetadata(version = "test"))
+                override val metadataFlow: Flow<SyncMetadata> = flow
+                override suspend fun readMetadata(): SyncMetadata = flow.value
+                override suspend fun updateMetadata(metadata: SyncMetadata) {
+                    flow.value = metadata
+                }
+            },
+            seedProvider = object : SeedJsonProvider {
+                override suspend fun readSeedJson(): String = "[]"
+            },
+            okHttpClient = OkHttpClient(),
+            json = Json,
+            manifestUrl = "",
+            ioDispatcher = testDispatcher,
+        )
+        val localVm = MainMapViewModel(localRepo, localSyncManager, InMemoryAppPreferencesStore())
+        val collector = backgroundScope.launch { localVm.uiState.collect() }
+
+        advanceUntilIdle()
+        // 일반 검색 결과는 200건으로 제한되지만 미확인 건수는 2건으로 정확히 집계됨
+        assertEquals(200, localVm.uiState.value.searchResults.size)
+        assertEquals(2, localVm.uiState.value.ungeocodedMatchingCount)
+
+        // '위치 미확인만' 열기 시 DB에서 미확인 매장 2건이 모두 조회됨
+        localVm.openSearchWithUngeocodedOnly()
+        advanceUntilIdle()
+        assertTrue(localVm.uiState.value.searchUngeocodedOnly)
+        assertEquals(setOf("u1", "u2"), localVm.uiState.value.searchResults.map { it.id }.toSet())
+
+        // 검색 닫기 시 미확인 전용 필터 해제
+        localVm.setSearchActive(false)
+        advanceUntilIdle()
+        assertFalse(localVm.uiState.value.searchUngeocodedOnly)
+        assertEquals(200, localVm.uiState.value.searchResults.size)
+
+        collector.cancel()
+    }
+
     private class InMemoryAppPreferencesStore : AppPreferencesStore {
         private val mapFlow = MutableStateFlow(ExternalMapPreference.BOTH)
         private val themeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
@@ -795,9 +879,13 @@ class MainMapViewModelTest {
             sortByDistance: Boolean,
             userLat: Double?,
             userLng: Double?,
+            onlyUngeocoded: Boolean,
         ): Flow<List<Store>> = bookmarks.map { bm ->
             val filtered = allStores
-                .filter { matches(it, query, categories, sigungu, onlyBookmarked, bm) }
+                .filter {
+                    matches(it, query, categories, sigungu, onlyBookmarked, bm) &&
+                        (!onlyUngeocoded || !it.hasLocation)
+                }
                 .map { it.copy(isBookmarked = it.id in bm) }
             val ordered = if (sortByDistance && userLat != null && userLng != null) {
                 val cosLat = kotlin.math.cos(Math.toRadians(userLat))
@@ -828,6 +916,17 @@ class MainMapViewModelTest {
                 )
             }
             ordered.take(limit)
+        }
+
+        override fun observeUngeocodedCount(
+            query: String,
+            categories: Set<StoreCategory>,
+            sigungu: String?,
+            onlyBookmarked: Boolean,
+        ): Flow<Int> = bookmarks.map { bm ->
+            allStores.count {
+                !it.hasLocation && matches(it, query, categories, sigungu, onlyBookmarked, bm)
+            }
         }
 
         override fun observeDatasetStats(): Flow<DatasetStats> = MutableStateFlow(

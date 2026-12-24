@@ -90,6 +90,7 @@ fun BookmarksSheet(
     onClearRecentViewed: () -> Unit = {},
     onRestoreRecentViewed: (List<String>) -> Unit = {},
     hasUserLocation: Boolean = false,
+    onRequestLocationForSort: (() -> Unit)? = null,
     initialSelectedTab: Int = 0,
     onSelectedTabChange: (Int) -> Unit = {},
     initialSelectedCategoryCode: String? = null,
@@ -377,13 +378,38 @@ fun BookmarksSheet(
                     if (baseStores.size >= 2) {
                         TextButton(
                             onClick = {
-                                val next = when (sortMode) {
-                                    0 -> 1
-                                    1 -> if (hasUserLocation) 2 else 0
-                                    else -> 0
+                                when (sortMode) {
+                                    0 -> {
+                                        sortMode = 1
+                                        onSortModeChange(1)
+                                    }
+                                    1 -> {
+                                        if (hasUserLocation) {
+                                            sortMode = 2
+                                            onSortModeChange(2)
+                                        } else {
+                                            sortMode = 0
+                                            onSortModeChange(0)
+                                            if (onRequestLocationForSort != null) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    val result = snackbarHostState.showSnackbar(
+                                                        message = "현재 위치를 켜면 가까운 순으로 정렬할 수 있어요.",
+                                                        actionLabel = "위치 켜기",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (result == SnackbarResult.ActionPerformed) {
+                                                        onRequestLocationForSort()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        sortMode = 0
+                                        onSortModeChange(0)
+                                    }
                                 }
-                                sortMode = next
-                                onSortModeChange(next)
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
@@ -529,6 +555,7 @@ fun BookmarksSheet(
                         StoreRowItem(
                             store = store,
                             note = storeNotes[store.id],
+                            highlightQuery = searchQuery,
                             showSigunguWithDistance = true,
                             horizontalPadding = 20.dp,
                             onClick = { onStoreClick(store) },
