@@ -137,15 +137,18 @@ fun KakaoMapContainer(
     }
 
     val mapView = remember(retryNonce) { MapView(context) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val mainHandler = remember(retryNonce) { Handler(Looper.getMainLooper()) }
     var isMapStarted by remember(retryNonce) { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, mapView) {
+        val boundNonce = retryNonce
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> if (isMapStarted) mapView.resume()
                 Lifecycle.Event.ON_PAUSE -> if (isMapStarted) mapView.pause()
-                Lifecycle.Event.ON_DESTROY -> overlayController.clear()
+                Lifecycle.Event.ON_DESTROY -> if (boundNonce == currentRetryNonce) {
+                    overlayController.clear()
+                }
                 else -> Unit
             }
         }
@@ -153,7 +156,9 @@ fun KakaoMapContainer(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             mainHandler.removeCallbacksAndMessages(null)
-            overlayController.clear()
+            if (boundNonce == currentRetryNonce) {
+                overlayController.clear()
+            }
             runCatching {
                 if (isMapStarted) {
                     mapView.pause()

@@ -59,6 +59,8 @@ abstract class UserActivityDatabase : RoomDatabase() {
                     null,
                     SQLiteDatabase.OPEN_READWRITE,
                 ).use { legacyDb ->
+                    // AppDatabase 초기화·쓰기와 동시 실행될 때 SQLITE_BUSY로 이관이 실패하지 않도록 대기 시간을 부여한다.
+                    legacyDb.rawQuery("PRAGMA busy_timeout = 3000", null).use { it.moveToFirst() }
                     targetDb.beginTransaction()
                     try {
                         copyBookmarks(legacyDb, targetDb)

@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -31,6 +32,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkkaiser.jeonnamedumap.domain.model.AppThemeMode
+import com.darkkaiser.jeonnamedumap.domain.model.LatLngPoint
 import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.ui.main.LocationUiStatus
 import com.darkkaiser.jeonnamedumap.ui.main.MainMapViewModel
@@ -46,6 +48,16 @@ import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private data class ActivityUiState(
+    val isSplashVisible: Boolean = true,
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val mapVisualStyle: MapVisualStyle = MapVisualStyle.NORMAL,
+    val isSearchActive: Boolean = false,
+    val userLocation: LatLngPoint? = null,
+)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -130,9 +142,21 @@ class MainActivity : ComponentActivity() {
         isLocationServiceEnabled = checkLocationServiceEnabled()
 
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val activityUiState by remember(viewModel) {
+                viewModel.uiState
+                    .map { state ->
+                        ActivityUiState(
+                            isSplashVisible = state.isSplashVisible,
+                            appThemeMode = state.appThemeMode,
+                            mapVisualStyle = state.mapVisualStyle,
+                            isSearchActive = state.isSearchActive,
+                            userLocation = state.userLocation,
+                        )
+                    }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = ActivityUiState())
             val systemDark = isSystemInDarkTheme()
-            val darkTheme = when (uiState.appThemeMode) {
+            val darkTheme = when (activityUiState.appThemeMode) {
                 AppThemeMode.SYSTEM -> systemDark
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
@@ -140,15 +164,15 @@ class MainActivity : ComponentActivity() {
 
             SideEffect {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
-                val isSkyview = uiState.mapVisualStyle == MapVisualStyle.SKYVIEW && !uiState.isSearchActive
-                val useLightStatusIcons = !uiState.isSplashVisible && !darkTheme && !isSkyview
-                val useLightNavIcons = !uiState.isSplashVisible && !darkTheme
+                val isSkyview = activityUiState.mapVisualStyle == MapVisualStyle.SKYVIEW && !activityUiState.isSearchActive
+                val useLightStatusIcons = !activityUiState.isSplashVisible && !darkTheme && !isSkyview
+                val useLightNavIcons = !activityUiState.isSplashVisible && !darkTheme
                 controller.isAppearanceLightStatusBars = useLightStatusIcons
                 controller.isAppearanceLightNavigationBars = useLightNavIcons
             }
 
-            LaunchedEffect(uiState.isSplashVisible) {
-                if (!uiState.isSplashVisible && !hasLocationPermission && !hasRequestedInitialLocationPermission) {
+            LaunchedEffect(activityUiState.isSplashVisible) {
+                if (!activityUiState.isSplashVisible && !hasLocationPermission && !hasRequestedInitialLocationPermission) {
                     hasRequestedInitialLocationPermission = true
                     requestLocationPermissions(fromUserAction = false)
                 }
@@ -158,7 +182,7 @@ class MainActivity : ComponentActivity() {
                 !hasLocationPermission -> LocationUiStatus.PERMISSION_REQUIRED
                 !isLocationServiceEnabled -> LocationUiStatus.GPS_DISABLED
                 isLocatingCurrentPosition -> LocationUiStatus.LOCATING
-                uiState.userLocation != null -> LocationUiStatus.READY
+                activityUiState.userLocation != null -> LocationUiStatus.READY
                 else -> LocationUiStatus.IDLE
             }
 
@@ -169,7 +193,7 @@ class MainActivity : ComponentActivity() {
                     locationFeedbackMessage = locationFeedbackMessage,
                     locationFeedbackEventId = locationFeedbackEventId,
                     onLocationFeedbackConsumed = { locationFeedbackMessage = null },
-                    onMyLocationAction = { handleMyLocationButtonClick(uiState.userLocation) },
+                    onMyLocationAction = { handleMyLocationButtonClick(activityUiState.userLocation) },
                 )
 
                 if (showLocationSettingsDialog) {
@@ -250,7 +274,9 @@ class MainActivity : ComponentActivity() {
         currentLocationCancellation?.cancel()
         currentLocationCancellation = null
         isLocatingCurrentPosition = false
-        moveToUserOnNextFix = false
+        if (!isChangingConfigurations) {
+            moveToUserOnNextFix = false
+        }
         stopLocationUpdates()
     }
 
@@ -316,6 +342,8 @@ class MainActivity : ComponentActivity() {
 
         fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
             .addOnSuccessListener(this) { location ->
+                if (currentLocationCancellation !== cts) return@addOnSuccessListener
+                currentLocationCancellation = null
                 if (location != null) {
                     isLocatingCurrentPosition = false
                     isLocationServiceEnabled = true
@@ -335,6 +363,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             .addOnFailureListener(this) {
+                if (currentLocationCancellation !== cts) return@addOnFailureListener
+                currentLocationCancellation = null
                 isLocatingCurrentPosition = false
                 val wasWaitingForMove = moveToUserOnNextFix
                 moveToUserOnNextFix = false
@@ -343,6 +373,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             .addOnCanceledListener(this) {
+                if (currentLocationCancellation !== cts) return@addOnCanceledListener
+                currentLocationCancellation = null
                 isLocatingCurrentPosition = false
                 moveToUserOnNextFix = false
             }

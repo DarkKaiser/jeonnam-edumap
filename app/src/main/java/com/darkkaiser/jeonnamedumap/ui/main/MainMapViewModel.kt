@@ -257,7 +257,14 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val searchQueryParams = combine(effectiveFilterState, userLocation, searchUngeocodedOnly) { filter, location, onlyUngeocoded ->
+    private val effectiveUngeocodedOnly = combine(
+        overlayState.map { it.isSearchActive }.distinctUntilChanged(),
+        searchUngeocodedOnly,
+    ) { isSearchActive, onlyUngeocoded ->
+        isSearchActive && onlyUngeocoded
+    }.distinctUntilChanged()
+
+    private val searchQueryParams = combine(effectiveFilterState, userLocation, effectiveUngeocodedOnly) { filter, location, onlyUngeocoded ->
         val useDistanceSort = filter.sortOption == SortOption.DISTANCE && location != null
         SearchQueryParams(
             query = filter.query,
@@ -408,7 +415,7 @@ class MainMapViewModel @Inject constructor(
     }.flowOn(defaultDispatcher)
 
     private val auxDataFlow = combine(
-        combine(enrichedSearchFlow, rawUngeocodedCount, searchUngeocodedOnly) { results, ungeocodedCount, onlyUngeocoded ->
+        combine(enrichedSearchFlow, rawUngeocodedCount, effectiveUngeocodedOnly) { results, ungeocodedCount, onlyUngeocoded ->
             Triple(results, ungeocodedCount, onlyUngeocoded)
         },
         repository.observeRecentSearches(),
@@ -893,9 +900,11 @@ class MainMapViewModel @Inject constructor(
             val lng = store.longitude ?: return@mapNotNull null
             LatLngPoint(lat, lng)
         }
+        searchUngeocodedOnly.value = false
         overlayState.update { current ->
             current.copy(
                 isSearchActive = false,
+                openSearchUngeocodedOnly = false,
                 pendingBoundsCommand = if (geocodedPoints.isNotEmpty()) {
                     CameraBoundsCommand(points = geocodedPoints)
                 } else {
@@ -926,11 +935,13 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun selectCategoryFromGuide(category: StoreCategory) {
+        searchUngeocodedOnly.value = false
         filterState.update { it.copy(selectedCategories = setOf(category)) }
         overlayState.update {
             it.copy(
                 showGuideSheet = false,
                 isSearchActive = false,
+                openSearchUngeocodedOnly = false,
                 previewNavigationStores = emptyList(),
             )
         }
@@ -1006,9 +1017,13 @@ class MainMapViewModel @Inject constructor(
         }
         viewModelScope.launch { appPreferencesStore.recordRecentViewedStore(store.id) }
         val keepSearchOpen = returnTarget == DetailReturnTarget.SEARCH
+        if (!keepSearchOpen) {
+            searchUngeocodedOnly.value = false
+        }
         overlayState.update { current ->
             current.copy(
                 isSearchActive = if (keepSearchOpen) true else false,
+                openSearchUngeocodedOnly = if (keepSearchOpen) current.openSearchUngeocodedOnly else false,
                 showBookmarksSheet = if (returnTarget == DetailReturnTarget.BOOKMARKS) false else current.showBookmarksSheet,
                 returnBuildingStores = if (returnTarget == DetailReturnTarget.BUILDING) {
                     current.selectedBuildingStores
@@ -1041,6 +1056,7 @@ class MainMapViewModel @Inject constructor(
         val store = uiState.value.selectedStore ?: return
         val lat = store.latitude ?: return
         val lng = store.longitude ?: return
+        searchUngeocodedOnly.value = false
         overlayState.update {
             it.copy(
                 isSearchActive = false,
@@ -1325,10 +1341,12 @@ class MainMapViewModel @Inject constructor(
             }
             hasConflict
         }
+        searchUngeocodedOnly.value = false
         overlayState.update { current ->
             current.copy(
                 showBookmarksSheet = false,
                 isSearchActive = false,
+                openSearchUngeocodedOnly = false,
                 previewNavigationStores = emptyList(),
                 pendingBoundsCommand = if (geocodedPoints.isNotEmpty()) {
                     CameraBoundsCommand(points = geocodedPoints)
