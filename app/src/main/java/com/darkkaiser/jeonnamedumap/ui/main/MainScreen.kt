@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -68,6 +67,7 @@ import androidx.compose.material.icons.outlined.LocationSearching
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.SatelliteAlt
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -821,6 +821,10 @@ fun MainScreen(
                                     null
                                 },
                                 onDirections = { handleQuickDirections(store) },
+                                onShare = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    ExternalMapIntents.shareStore(context, store)
+                                },
                                 onToggleBookmark = { handleToggleBookmarkWithUndo(store) },
                                 onDismiss = viewModel::dismissStorePreview,
                             )
@@ -1159,6 +1163,7 @@ private fun StorePreviewCard(
     onOpenDetail: () -> Unit,
     onOpenSameBuilding: (() -> Unit)? = null,
     onDirections: () -> Unit,
+    onShare: () -> Unit,
     onToggleBookmark: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1230,81 +1235,59 @@ private fun StorePreviewCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        CategoryBadge(category = store.category)
-                        if (distanceLabel != null) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CategoryBadge(category = store.category)
+                    if (distanceLabel != null) {
+                        Text(
+                            text = distanceLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    }
+                    if (sameBuildingCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
                             Text(
-                                text = distanceLabel,
+                                text = "같은 건물 ${sameBuildingCount}곳",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                        }
-                        if (sameBuildingCount > 1) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            ) {
-                                Text(
-                                    text = "같은 건물 ${sameBuildingCount}곳",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = store.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = store.address.ifBlank { store.sigungu },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!note.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.EditNote,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = note,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }
                 }
 
-                IconButton(onClick = onToggleBookmark) {
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "사용처 공유",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier.size(40.dp),
+                ) {
                     Icon(
                         imageVector = if (store.isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                         contentDescription = if (store.isBookmarked) "즐겨찾기 해제" else "즐겨찾기 추가",
@@ -1313,13 +1296,57 @@ private fun StorePreviewCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "요약 카드 닫기",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = store.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(
+                text = store.address.ifBlank { store.sigungu },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            if (!note.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1532,7 +1559,10 @@ private fun FilterChipBar(
         }
     }
 
+    val listState = rememberLazyListState()
+
     LazyRow(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -2557,76 +2587,46 @@ private fun MapViewModeToggle(
     selectedStyle: MapVisualStyle,
     onSelectStyle: (MapVisualStyle) -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-        shadowElevation = 4.dp,
-        modifier = Modifier.widthIn(min = 56.dp, max = 76.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            MapViewModeToggleButton(
-                icon = Icons.Outlined.Map,
-                label = MapVisualStyle.NORMAL.label,
-                selected = selectedStyle == MapVisualStyle.NORMAL,
-                onClick = { onSelectStyle(MapVisualStyle.NORMAL) },
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-            MapViewModeToggleButton(
-                icon = Icons.Outlined.SatelliteAlt,
-                label = MapVisualStyle.SKYVIEW.label,
-                selected = selectedStyle == MapVisualStyle.SKYVIEW,
-                onClick = { onSelectStyle(MapVisualStyle.SKYVIEW) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun MapViewModeToggleButton(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val bgColor = if (selected) {
+    val isSkyview = selectedStyle == MapVisualStyle.SKYVIEW
+    val nextStyle = if (isSkyview) MapVisualStyle.NORMAL else MapVisualStyle.SKYVIEW
+    val containerColor = if (isSkyview) {
         MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.surface
     }
-    val contentColor = if (selected) {
+    val contentColor = if (isSkyview) {
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    FloatingActionButton(
+        onClick = { onSelectStyle(nextStyle) },
+        containerColor = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier.size(56.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = contentColor,
-            modifier = Modifier.size(19.dp),
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = if (isSkyview) Icons.Outlined.Map else Icons.Outlined.SatelliteAlt,
+                contentDescription = if (isSkyview) "일반 지도뷰로 전환" else "스카이뷰로 전환",
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = nextStyle.label,
+                fontSize = 10.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

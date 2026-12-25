@@ -27,6 +27,29 @@ class StoreClustererTest {
     }
 
     @Test
+    fun `격자 경계 바로 양옆에 위치한 근접 매장도 겹치지 않도록 하나의 클러스터로 병합된다`() {
+        // zoom = 16 기준 화면 거리 52dp 임계치(~0.00092도 위도, ~0.00112도 경도)
+        // 정수 배수 격자 경계 양쪽에 약 0.0001도(~10m) 떨어져 배치해도 하나로 병합되어야 한다.
+        val zoom = 16.0
+        val degLngPerDp = 360.0 / (256.0 * Math.pow(2.0, zoom))
+        val lngThreshold = degLngPerDp * 52.0
+        val latThreshold = lngThreshold * kotlin.math.cos(Math.toRadians(34.8))
+        val boundaryLat = kotlin.math.floor(34.8 / latThreshold) * latThreshold
+        val boundaryLng = kotlin.math.floor(126.46 / lngThreshold) * lngThreshold
+
+        val stores = listOf(
+            sampleStore("left", boundaryLat - 0.00005, boundaryLng - 0.00005),
+            sampleStore("right", boundaryLat + 0.00005, boundaryLng + 0.00005),
+        )
+
+        val result = StoreClusterer.cluster(stores, zoom = zoom)
+
+        assertEquals(1, result.size)
+        val cluster = result.filterIsInstance<ClusterItem.Cluster>().single()
+        assertEquals(2, cluster.count)
+    }
+
+    @Test
     fun `좌표가 없는 매장만 있으면 빈 리스트를 반환한다`() {
         val stores = listOf(sampleStore("u1", null, null))
         assertTrue(StoreClusterer.cluster(stores, zoom = 13.0).isEmpty())

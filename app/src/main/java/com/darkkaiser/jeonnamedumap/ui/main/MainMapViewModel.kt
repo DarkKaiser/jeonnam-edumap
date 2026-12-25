@@ -1111,7 +1111,8 @@ class MainMapViewModel @Inject constructor(
                     CameraMoveCommand(
                         latitude = store.latitude,
                         longitude = store.longitude,
-                        zoom = cameraState.value.zoom.coerceAtLeast(16.5),
+                        // KakaoMapContainer가 정수 줌(toInt)으로 이동하므로 개별 핀 모드(>=16.5)를 확실히 유지하려면 17.0 이상이 필요하다.
+                        zoom = cameraState.value.zoom.coerceAtLeast(17.0),
                     )
                 } else {
                     it.pendingCameraCommand

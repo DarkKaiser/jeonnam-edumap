@@ -21,13 +21,17 @@ import com.kakao.vectormap.KakaoMap
 import com.kakao.vectormap.LatLng
 import com.kakao.vectormap.camera.CameraAnimation
 import com.kakao.vectormap.camera.CameraUpdateFactory
+import com.kakao.vectormap.label.CompetitionType
+import com.kakao.vectormap.label.CompetitionUnit
 import com.kakao.vectormap.label.LabelLayer
 import com.kakao.vectormap.label.LabelLayerOptions
+import com.kakao.vectormap.label.LabelManager
 import com.kakao.vectormap.label.LabelOptions
 import com.kakao.vectormap.label.LabelStyle
 import com.kakao.vectormap.label.LabelStyles
 import com.kakao.vectormap.label.LabelTextBuilder
 import com.kakao.vectormap.label.LabelTextStyle
+import com.kakao.vectormap.label.OrderingType
 
 /**
  * 카카오맵 SDK v2 기반 3단계(시·군 배지 -> 격자 클러스터 -> 개별/동일 건물 묶음 핀) 오버레이 렌더링 컨트롤러.
@@ -53,6 +57,7 @@ class MapOverlayController(
     private val multiPinStyleCache = LruCache<String, LabelStyles>(MAX_MULTI_PIN_CACHE_SIZE)
     private var userLocationStyle: LabelStyles? = null
 
+    private var storesLayer: LabelLayer? = null
     private var userLocationLayer: LabelLayer? = null
     private var selectedStoreLayer: LabelLayer? = null
     private var lastRenderSignature: String = ""
@@ -109,7 +114,7 @@ class MapOverlayController(
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
 
-        val layer = kakaoMap.labelManager?.layer ?: return
+        val layer = getOrCreateStoresLayer(kakaoMap) ?: return
         layer.removeAll()
 
         when (displayMode) {
@@ -124,14 +129,37 @@ class MapOverlayController(
         }
     }
 
+    private fun getOrCreateStoresLayer(kakaoMap: KakaoMap): LabelLayer? {
+        storesLayer?.let { return it }
+        val labelManager = kakaoMap.labelManager ?: return null
+        val existing = labelManager.getLayer(STORES_LAYER_ID)
+        if (existing != null) {
+            storesLayer = existing
+            return existing
+        }
+        // 같은 레이어 내 핀/텍스트 겹침을 자동 회피하되, 아이콘(핀)은 최대한 유지하고 겹치는 상호명만 우선 숨긴다.
+        val options = LabelLayerOptions.from(STORES_LAYER_ID)
+            .setCompetitionType(CompetitionType.Same)
+            .setCompetitionUnit(CompetitionUnit.IconFirst)
+            .setOrderingType(OrderingType.Rank)
+            .setZOrder(LabelManager.DEFAULT_Z_ORDER)
+        return labelManager.addLayer(options)?.also { storesLayer = it }
+    }
+
     fun renderUserLocation(
         kakaoMap: KakaoMap,
         userLocation: LatLngPoint?,
     ) {
         val labelManager = kakaoMap.labelManager ?: return
-        val layer = userLocationLayer ?: labelManager.addLayer(
-            LabelLayerOptions.from(USER_LOCATION_LAYER_ID),
-        )?.also { userLocationLayer = it } ?: return
+        val layer = userLocationLayer
+            ?: labelManager.getLayer(USER_LOCATION_LAYER_ID)
+            ?: labelManager.addLayer(
+                LabelLayerOptions.from(USER_LOCATION_LAYER_ID)
+                    .setCompetitionType(CompetitionType.None)
+                    .setZOrder(LabelManager.DEFAULT_Z_ORDER + 2),
+            )?.also { userLocationLayer = it }
+            ?: return
+        userLocationLayer = layer
 
         layer.removeAll()
         if (userLocation == null) return
@@ -149,9 +177,15 @@ class MapOverlayController(
         isSkyview: Boolean = false,
     ) {
         val labelManager = kakaoMap.labelManager ?: return
-        val layer = selectedStoreLayer ?: labelManager.addLayer(
-            LabelLayerOptions.from(SELECTED_STORE_LAYER_ID),
-        )?.also { selectedStoreLayer = it } ?: return
+        val layer = selectedStoreLayer
+            ?: labelManager.getLayer(SELECTED_STORE_LAYER_ID)
+            ?: labelManager.addLayer(
+                LabelLayerOptions.from(SELECTED_STORE_LAYER_ID)
+                    .setCompetitionType(CompetitionType.None)
+                    .setZOrder(LabelManager.DEFAULT_Z_ORDER + 1),
+            )?.also { selectedStoreLayer = it }
+            ?: return
+        selectedStoreLayer = layer
 
         layer.removeAll()
         val store = selectedStore ?: return
@@ -180,6 +214,7 @@ class MapOverlayController(
         selectedPinStyleCache.clear()
         multiPinStyleCache.evictAll()
         userLocationStyle = null
+        storesLayer = null
         userLocationLayer = null
         selectedStoreLayer = null
         lastRenderSignature = ""
@@ -195,7 +230,7 @@ class MapOverlayController(
             val options = LabelOptions.from(LatLng.from(agg.centerLat, agg.centerLng))
                 .setStyles(styles)
                 .setTag(agg)
-                .setRank(20)
+                .setRank(20L + agg.count.coerceAtMost(1000))
             layer.addLabel(options)
         }
     }
@@ -215,7 +250,7 @@ class MapOverlayController(
                     val options = LabelOptions.from(LatLng.from(item.latitude, item.longitude))
                         .setStyles(styles)
                         .setTag(item)
-                        .setRank(15)
+                        .setRank(20L + item.count.coerceAtMost(500))
                     layer.addLabel(options)
                 }
                 is ClusterItem.Single -> {
@@ -231,7 +266,7 @@ class MapOverlayController(
                     val options = LabelOptions.from(LatLng.from(lat, lng))
                         .setStyles(styles)
                         .setTag(store)
-                        .setRank(if (store.isBookmarked) 14 else 12)
+                        .setRank(if (store.isBookmarked) 14L else 12L)
                     layer.addLabel(options)
                 }
             }
@@ -254,15 +289,16 @@ class MapOverlayController(
                     hasBookmarked = hasBookmarked,
                     isSkyview = isSkyview,
                 ) ?: continue
+                val shortPrimary = formatMapCaption(group.primaryStore.name, maxLength = 8)
                 val options = LabelOptions.from(pos)
                     .setStyles(styles)
                     .setTexts(
                         LabelTextBuilder().setTexts(
-                            "${group.primaryStore.name} 외 ${group.stores.size - 1}곳",
+                            "$shortPrimary 외 ${group.stores.size - 1}곳",
                         ),
                     )
                     .setTag(group)
-                    .setRank(if (hasBookmarked) 28 else 25)
+                    .setRank(if (hasBookmarked) 30L else 25L + group.stores.size.coerceAtMost(10))
                 layer.addLabel(options)
             } else {
                 val store = group.primaryStore
@@ -274,11 +310,20 @@ class MapOverlayController(
                 ) ?: continue
                 val options = LabelOptions.from(pos)
                     .setStyles(styles)
-                    .setTexts(LabelTextBuilder().setTexts(store.name))
+                    .setTexts(LabelTextBuilder().setTexts(formatMapCaption(store.name)))
                     .setTag(store)
-                    .setRank(if (store.isBookmarked) 18 else 10)
+                    .setRank(if (store.isBookmarked) 18L else 10L)
                 layer.addLabel(options)
             }
+        }
+    }
+
+    private fun formatMapCaption(name: String, maxLength: Int = MAX_MAP_CAPTION_LENGTH): String {
+        val trimmed = name.trim()
+        return if (trimmed.length > maxLength) {
+            trimmed.take(maxLength - 1) + "…"
+        } else {
+            trimmed
         }
     }
 
@@ -435,13 +480,13 @@ class MapOverlayController(
         val key = "${category.code}:$isBookmarked:$isSkyview:$scaleBucket"
         pinStyleCache[key]?.let { return it }
 
-        val width = (34f * density).toInt()
-        val height = (40f * density).toInt()
+        val width = (30f * density).toInt()
+        val height = (36f * density).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = width / 2f
-        val r = 13f * density
-        val cy = r + 3.5f * density
+        val r = 11.5f * density
+        val cy = r + 3f * density
 
         val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = category.colorArgb.toInt()
@@ -449,7 +494,7 @@ class MapOverlayController(
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isBookmarked) BOOKMARK_GOLD else Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = (if (isBookmarked) 2.5f else 2f) * density
+            strokeWidth = (if (isBookmarked) 2.3f else 1.8f) * density
         }
 
         val pointerPath = Path().apply {
@@ -463,11 +508,12 @@ class MapOverlayController(
         canvas.drawCircle(cx, cy, r, borderPaint)
         drawCategorySymbol(canvas, category, cx, cy, r * 0.55f)
         if (isBookmarked) {
-            drawBookmarkStarBadge(canvas, cx + r * 0.74f, cy - r * 0.72f, 5.2f * density)
+            drawBookmarkStarBadge(canvas, cx + r * 0.74f, cy - r * 0.72f, 4.8f * density)
         }
 
         val style = LabelStyle.from(bitmap)
             .setAnchorPoint(0.5f, 1.0f)
+            .setPadding(2f * density)
             .setTextStyles(captionTextStyle(isSkyview))
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
             ?.also { pinStyleCache[key] = it }
@@ -578,6 +624,7 @@ class MapOverlayController(
 
         val style = LabelStyle.from(bitmap)
             .setAnchorPoint(0.5f, 0.5f)
+            .setPadding(2f * density)
             .setTextStyles(captionTextStyle(isSkyview))
         return kakaoMap.labelManager?.addLabelStyles(LabelStyles.from(style))
             ?.also { multiPinStyleCache.put(key, it) }
@@ -774,8 +821,10 @@ class MapOverlayController(
     }
 
     companion object {
+        private const val STORES_LAYER_ID = "stores_overlay_layer"
         private const val USER_LOCATION_LAYER_ID = "user_location_layer"
         private const val SELECTED_STORE_LAYER_ID = "selected_store_layer"
+        private const val MAX_MAP_CAPTION_LENGTH = 10
         private const val BOOKMARK_GOLD = 0xFFF59E0B.toInt()
         private const val MAX_SIGUNGU_CACHE_SIZE = 128
         private const val MAX_CLUSTER_CACHE_SIZE = 128

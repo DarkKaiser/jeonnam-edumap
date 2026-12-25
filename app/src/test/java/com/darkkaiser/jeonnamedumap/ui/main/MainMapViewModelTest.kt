@@ -549,6 +549,7 @@ class MainMapViewModelTest {
         assertEquals("s1", viewModel.uiState.value.previewStore?.id)
         assertEquals(null, viewModel.uiState.value.detailStore)
         assertEquals(listOf("s1"), viewModel.uiState.value.recentViewedStores.map { it.id })
+        assertTrue((viewModel.uiState.value.pendingCameraCommand?.zoom ?: 0.0) >= 17.0)
 
         // 프리뷰 -> 상세 열기 -> 닫기 시 프리뷰로 복귀, 프리뷰 닫기 시 완전 해제
         viewModel.openSelectedStoreDetail()
