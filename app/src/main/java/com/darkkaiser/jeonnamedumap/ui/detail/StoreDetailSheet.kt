@@ -724,7 +724,6 @@ fun StoreDetailSheet(
                             )
                         },
                         singleLine = false,
-                        minLines = 2,
                         maxLines = 4,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
