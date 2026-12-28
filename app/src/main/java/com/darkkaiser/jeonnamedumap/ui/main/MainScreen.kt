@@ -71,7 +71,9 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -2674,6 +2676,7 @@ private fun MapZoomControls(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MapAppChoiceDialog(
     storeName: String,
@@ -2683,16 +2686,33 @@ private fun MapAppChoiceDialog(
 ) {
     var rememberDefault by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("길찾기 앱 선택") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    BasicAlertDialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = AlertDialogDefaults.shape,
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(
+                    start = 24.dp,
+                    top = 24.dp,
+                    end = 24.dp,
+                    bottom = 12.dp,
+                ),
+            ) {
+                Text(
+                    text = "길찾기 앱 선택",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AlertDialogDefaults.titleContentColor,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "'$storeName' (${travelMode.label}) 경로를 열 지도 앱을 선택해 주세요.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = AlertDialogDefaults.textContentColor,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = { onChoose(ExternalMapPreference.NAVER, rememberDefault) },
                     modifier = Modifier
@@ -2703,6 +2723,7 @@ private fun MapAppChoiceDialog(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("네이버지도로 길찾기")
                 }
+                Spacer(modifier = Modifier.height(8.dp))
                 FilledTonalButton(
                     onClick = { onChoose(ExternalMapPreference.KAKAO, rememberDefault) },
                     modifier = Modifier
@@ -2713,12 +2734,12 @@ private fun MapAppChoiceDialog(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("카카오맵으로 길찾기")
                 }
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { rememberDefault = !rememberDefault }
-                        .padding(vertical = 4.dp),
+                        .clickable { rememberDefault = !rememberDefault },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(
@@ -2729,15 +2750,18 @@ private fun MapAppChoiceDialog(
                     Text(
                         text = "선택한 앱을 기본 지도 앱으로 기억",
                         style = MaterialTheme.typography.bodySmall,
+                        color = AlertDialogDefaults.textContentColor,
                     )
                 }
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("닫기")
+                    }
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("닫기")
-            }
-        },
-    )
+        }
+    }
 }
