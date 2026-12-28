@@ -315,15 +315,33 @@ fun AppMenuDrawerSheet(
 
             NavigationDrawerItem(
                 label = {
-                    Column {
-                        Text(if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화")
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!isSyncing && datasetStats.totalCount > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = String.format(Locale.KOREA, "%,d곳", datasetStats.totalCount),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                         Text(
                             text = if (isSyncing) {
                                 syncProgressState.message
                             } else {
-                                val countLabel = String.format(Locale.KOREA, "%,d", datasetStats.totalCount)
-                                val versionLabel = formatCompactDataVersion(syncMetadata.version)
-                                "등록 ${countLabel}곳 · $versionLabel"
+                                formatDataVersionSubtitle(syncMetadata.version)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -688,16 +706,16 @@ private fun ExternalMapOptionCard(
     }
 }
 
-private fun formatCompactDataVersion(version: String): String {
+private fun formatDataVersionSubtitle(version: String): String {
     val trimmed = version.trim()
     if (trimmed.isBlank() || trimmed.startsWith("seed", ignoreCase = true)) {
-        return "내장 데이터"
+        return "내장 데이터 사용 중"
     }
     val match = COMPACT_VERSION_DATE_REGEX.matchEntire(trimmed)
     return if (match != null) {
         val (year, month, day) = match.destructured
-        "$year.$month.$day"
+        "$year.$month.$day 기준 데이터"
     } else {
-        trimmed
+        "$trimmed 기준 데이터"
     }
 }
