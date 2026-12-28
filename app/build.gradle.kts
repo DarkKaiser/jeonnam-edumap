@@ -29,6 +29,15 @@ fun localPropOrSecretOrEnv(key: String): String {
 fun escapeBuildConfigString(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 
+fun computeGitVersionCode(): Int {
+    return runCatching {
+        providers.exec {
+            commandLine("git", "rev-list", "--count", "HEAD")
+            workingDir = rootProject.projectDir
+        }.standardOutput.asText.get().trim().toInt()
+    }.getOrDefault(1).coerceAtLeast(1)
+}
+
 val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
 val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
 
@@ -40,7 +49,7 @@ android {
         applicationId = "com.darkkaiser.jeonnamedumap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = computeGitVersionCode()
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
