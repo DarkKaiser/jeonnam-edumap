@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -34,9 +35,11 @@ import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
@@ -49,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +63,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
@@ -313,133 +318,148 @@ fun AppMenuDrawerSheet(
                 SyncProgress()
             }
 
-            NavigationDrawerItem(
-                label = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (isSyncing) "데이터 동기화 중..." else "사용처 데이터 최신화",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!isSyncing && datasetStats.totalCount > 0) {
-                                Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 사용처 데이터 상태 및 최신화 카드
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isSyncing) "데이터 동기화 중..." else "사용처 데이터",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRequestSync()
+                                },
+                                enabled = !isSyncing,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 32.dp),
+                            ) {
+                                if (isSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = String.format(Locale.KOREA, "%,d곳", datasetStats.totalCount),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = if (isSyncing) "진행 중" else "최신화",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isSyncing) {
+                            syncProgressState.message
+                        } else {
+                            formatDatasetSummary(datasetStats.totalCount, syncMetadata.version)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    if (isSyncing) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (syncProgressState.isIndeterminate) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                strokeCap = StrokeCap.Round,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { syncProgressState.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                strokeCap = StrokeCap.Round,
+                            )
+                        }
+                    } else if (!syncStatusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val containerColor = if (isSyncStatusError) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        }
+                        val contentColor = if (isSyncStatusError) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                        val borderColor = if (isSyncStatusError) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = containerColor,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = if (isSyncStatusError) {
+                                        Icons.Outlined.ErrorOutline
+                                    } else {
+                                        Icons.Outlined.CheckCircle
+                                    },
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = syncStatusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = contentColor,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
-                        Text(
-                            text = if (isSyncing) {
-                                syncProgressState.message
-                            } else {
-                                formatDataVersionSubtitle(syncMetadata.version)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                selected = false,
-                onClick = { if (!isSyncing) onRequestSync() },
-                icon = {
-                    if (isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                        )
-                    }
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-            )
-
-            if (isSyncing) {
-                Spacer(modifier = Modifier.height(4.dp))
-                if (syncProgressState.isIndeterminate) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        strokeCap = StrokeCap.Round,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        progress = { syncProgressState.progress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        strokeCap = StrokeCap.Round,
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else if (!syncStatusMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                val containerColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                }
-                val contentColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                }
-                val borderColor = if (isSyncStatusError) {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = containerColor,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (isSyncStatusError) {
-                                Icons.Outlined.ErrorOutline
-                            } else {
-                                Icons.Outlined.CheckCircle
-                            },
-                            contentDescription = null,
-                            tint = contentColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = syncStatusMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = contentColor,
-                            fontWeight = FontWeight.SemiBold,
-                        )
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -706,16 +726,23 @@ private fun ExternalMapOptionCard(
     }
 }
 
-private fun formatDataVersionSubtitle(version: String): String {
+private fun formatDatasetSummary(totalCount: Int, version: String): String {
     val trimmed = version.trim()
-    if (trimmed.isBlank() || trimmed.startsWith("seed", ignoreCase = true)) {
-        return "내장 데이터 사용 중"
+    val dateLabel = when {
+        trimmed.isBlank() || trimmed.startsWith("seed", ignoreCase = true) -> "내장 데이터"
+        else -> {
+            val match = COMPACT_VERSION_DATE_REGEX.matchEntire(trimmed)
+            if (match != null) {
+                val (year, month, day) = match.destructured
+                "$year.$month.$day 기준"
+            } else {
+                "$trimmed 기준"
+            }
+        }
     }
-    val match = COMPACT_VERSION_DATE_REGEX.matchEntire(trimmed)
-    return if (match != null) {
-        val (year, month, day) = match.destructured
-        "$year.$month.$day 기준 데이터"
+    return if (totalCount > 0) {
+        "${String.format(Locale.KOREA, "%,d곳", totalCount)} · $dateLabel"
     } else {
-        "$trimmed 기준 데이터"
+        dateLabel
     }
 }
