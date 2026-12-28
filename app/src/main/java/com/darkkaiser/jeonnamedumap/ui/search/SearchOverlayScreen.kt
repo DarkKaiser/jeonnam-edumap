@@ -49,6 +49,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.Store
@@ -468,26 +471,28 @@ fun SearchOverlayScreen(
                             text = "자주 찾는 키워드",
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            RECOMMENDED_SEARCH_KEYWORDS.forEach { keyword ->
-                                AssistChip(
-                                    onClick = {
-                                        keyboardController?.hide()
-                                        onRecentClick(keyword)
-                                    },
-                                    label = { Text(keyword) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Search,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                RECOMMENDED_SEARCH_KEYWORDS.forEach { keyword ->
+                                    AssistChip(
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            onRecentClick(keyword)
+                                        },
+                                        label = { Text(keyword) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Search,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
