@@ -73,6 +73,9 @@ import com.darkkaiser.jeonnamedumap.domain.model.MapVisualStyle
 import com.darkkaiser.jeonnamedumap.domain.util.AllowanceDeadlineCalculator
 import com.darkkaiser.jeonnamedumap.ui.splash.AppBrandLogo
 import com.darkkaiser.jeonnamedumap.ui.theme.BrandHeaderGradientColors
+import java.util.Locale
+
+private val COMPACT_VERSION_DATE_REGEX = Regex("""^(\d{4})(\d{2})(\d{2})(?:[-_].*)?$""")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -318,11 +321,14 @@ fun AppMenuDrawerSheet(
                             text = if (isSyncing) {
                                 syncProgressState.message
                             } else {
-                                val versionLabel = syncMetadata.version.ifBlank { "내장 시드" }
-                                "등록 ${datasetStats.totalCount}곳 · $versionLabel"
+                                val countLabel = String.format(Locale.KOREA, "%,d", datasetStats.totalCount)
+                                val versionLabel = formatCompactDataVersion(syncMetadata.version)
+                                "등록 ${countLabel}곳 · $versionLabel"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -679,5 +685,19 @@ private fun ExternalMapOptionCard(
                 )
             }
         }
+    }
+}
+
+private fun formatCompactDataVersion(version: String): String {
+    val trimmed = version.trim()
+    if (trimmed.isBlank() || trimmed.startsWith("seed", ignoreCase = true)) {
+        return "내장 데이터"
+    }
+    val match = COMPACT_VERSION_DATE_REGEX.matchEntire(trimmed)
+    return if (match != null) {
+        val (year, month, day) = match.destructured
+        "$year.$month.$day"
+    } else {
+        trimmed
     }
 }
