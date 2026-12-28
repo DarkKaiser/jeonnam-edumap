@@ -1,6 +1,5 @@
 package com.darkkaiser.jeonnamedumap.ui.detail
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,7 +58,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -77,7 +74,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,7 +91,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.darkkaiser.jeonnamedumap.domain.model.ExternalMapPreference
 import com.darkkaiser.jeonnamedumap.domain.model.Store
@@ -104,13 +99,6 @@ import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 import com.darkkaiser.jeonnamedumap.domain.util.DistanceCalculator
 import com.darkkaiser.jeonnamedumap.ui.common.StoreRowItem
 import com.darkkaiser.jeonnamedumap.ui.theme.LocalIsDarkTheme
-
-private enum class PendingDetailNavigationAction {
-    DISMISS,
-    OPEN_MAP_SETTINGS,
-    OPEN_SAME_BUILDING,
-    SHOW_ON_MAP,
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -137,28 +125,14 @@ fun StoreDetailSheet(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollState = rememberScrollState()
-    val noteFocusRequester = remember { FocusRequester() }
     val distanceLabel = DistanceCalculator.formatDistance(store.distanceMeters)
-    var isEditingNote by rememberSaveable(store.id) { mutableStateOf(false) }
+    var showNoteEditorDialog by rememberSaveable(store.id) { mutableStateOf(false) }
     var draftNote by rememberSaveable(store.id) { mutableStateOf(note) }
     var showDiscardNoteDialog by remember { mutableStateOf(false) }
     var showExternalMapSettingsDialog by remember { mutableStateOf(false) }
-    var pendingNavigationAction by remember { mutableStateOf<PendingDetailNavigationAction?>(null) }
-    val hasUnsavedNoteChanges = isEditingNote && draftNote.trim() != note.trim()
-    val currentHasUnsavedNoteChanges by rememberUpdatedState(hasUnsavedNoteChanges)
+    val hasUnsavedNoteChanges = showNoteEditorDialog && draftNote.trim() != note.trim()
 
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { targetValue ->
-            if (targetValue == SheetValue.Hidden && currentHasUnsavedNoteChanges) {
-                pendingNavigationAction = PendingDetailNavigationAction.DISMISS
-                showDiscardNoteDialog = true
-                false
-            } else {
-                true
-            }
-        },
-    )
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val showSheetSnackbar: (String, (() -> Unit)?) -> Unit = { message, onUndo ->
         coroutineScope.launch {
@@ -174,60 +148,26 @@ fun StoreDetailSheet(
         }
     }
 
-    val executeNavigationAction: (PendingDetailNavigationAction?) -> Unit = { action ->
-        when (action) {
-            PendingDetailNavigationAction.OPEN_MAP_SETTINGS -> onOpenMapSettings?.invoke()
-            PendingDetailNavigationAction.OPEN_SAME_BUILDING -> onOpenSameBuildingStores?.invoke()
-            PendingDetailNavigationAction.SHOW_ON_MAP -> onShowOnMap?.invoke()
-            PendingDetailNavigationAction.DISMISS, null -> onDismiss()
-        }
-    }
-
-    val requestNavigationAction: (PendingDetailNavigationAction) -> Unit = { action ->
+    val requestCloseNoteEditor: () -> Unit = {
         if (hasUnsavedNoteChanges) {
-            pendingNavigationAction = action
             showDiscardNoteDialog = true
         } else {
-            executeNavigationAction(action)
+            keyboardController?.hide()
+            draftNote = note
+            showNoteEditorDialog = false
         }
     }
 
-    LaunchedEffect(note, isEditingNote) {
-        if (!isEditingNote) {
+    LaunchedEffect(note, showNoteEditorDialog) {
+        if (!showNoteEditorDialog) {
             draftNote = note
         }
     }
 
-    LaunchedEffect(isEditingNote) {
-        if (isEditingNote) {
-            try {
-                sheetState.expand()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-            runCatching { noteFocusRequester.requestFocus() }
-            keyboardController?.show()
-            scrollState.animateScrollTo(scrollState.maxValue)
-        } else {
-            keyboardController?.hide()
-        }
-    }
-
-    LaunchedEffect(isEditingNote, scrollState.maxValue) {
-        if (isEditingNote && scrollState.maxValue > 0) {
-            scrollState.animateScrollTo(scrollState.maxValue)
-        }
-    }
-
     ModalBottomSheet(
-        onDismissRequest = { requestNavigationAction(PendingDetailNavigationAction.DISMISS) },
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        BackHandler(enabled = hasUnsavedNoteChanges) {
-            requestNavigationAction(PendingDetailNavigationAction.DISMISS)
-        }
-
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -235,7 +175,6 @@ fun StoreDetailSheet(
                     .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp)
                     .navigationBarsPadding()
-                    .imePadding()
                     .padding(bottom = 24.dp),
             ) {
             // 상단 배지 + 상호명 + 즐겨찾기
@@ -437,7 +376,7 @@ fun StoreDetailSheet(
                                 if (onSelectExternalMapPreference != null) {
                                     showExternalMapSettingsDialog = true
                                 } else {
-                                    requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS)
+                                    onOpenMapSettings?.invoke()
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -574,7 +513,7 @@ fun StoreDetailSheet(
                             if (onSelectExternalMapPreference != null) {
                                 showExternalMapSettingsDialog = true
                             } else {
-                                requestNavigationAction(PendingDetailNavigationAction.OPEN_MAP_SETTINGS)
+                                onOpenMapSettings?.invoke()
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -625,7 +564,7 @@ fun StoreDetailSheet(
             if (store.hasLocation && onShowOnMap != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
-                    onClick = { requestNavigationAction(PendingDetailNavigationAction.SHOW_ON_MAP) },
+                    onClick = onShowOnMap,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -644,7 +583,7 @@ fun StoreDetailSheet(
             if (sameBuildingStores.size > 1 && onOpenSameBuildingStores != null) {
                 Spacer(modifier = Modifier.height(12.dp))
                 FilledTonalButton(
-                    onClick = { requestNavigationAction(PendingDetailNavigationAction.OPEN_SAME_BUILDING) },
+                    onClick = onOpenSameBuildingStores,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
@@ -666,7 +605,13 @@ fun StoreDetailSheet(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            draftNote = note
+                            showNoteEditorDialog = true
+                        },
                 ) {
                     Column(
                         modifier = Modifier
@@ -692,98 +637,30 @@ fun StoreDetailSheet(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                            if (!isEditingNote) {
-                                TextButton(
-                                    onClick = {
-                                        draftNote = note
-                                        isEditingNote = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                ) {
-                                    Text(
-                                        text = if (note.isBlank()) "메모 추가" else "수정",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
+                            TextButton(
+                                onClick = {
+                                    draftNote = note
+                                    showNoteEditorDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            ) {
+                                Text(
+                                    text = if (note.isBlank()) "메모 추가" else "수정",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
                             }
                         }
 
-                        if (isEditingNote) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedTextField(
-                                value = draftNote,
-                                onValueChange = { if (it.length <= 120) draftNote = it },
-                                placeholder = { Text("예: 둘째 피아노 학원 · 매월 5일 결제") },
-                                supportingText = {
-                                    Text(
-                                        text = "${draftNote.length} / 120",
-                                        modifier = Modifier.fillMaxWidth(),
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                                    )
-                                },
-                                singleLine = false,
-                                maxLines = 3,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(noteFocusRequester),
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (note.isNotBlank()) {
-                                    TextButton(
-                                        onClick = {
-                                            val previous = note
-                                            onSaveNote("")
-                                            showSheetSnackbar("메모를 삭제했습니다.") {
-                                                onSaveNote(previous)
-                                            }
-                                            onDeleteNoteWithUndo?.invoke(previous)
-                                            draftNote = ""
-                                            isEditingNote = false
-                                        },
-                                    ) {
-                                        Text("삭제", color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        draftNote = note
-                                        isEditingNote = false
-                                    },
-                                ) {
-                                    Text("취소")
-                                }
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Button(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSaveNote(draftNote)
-                                        isEditingNote = false
-                                        keyboardController?.hide()
-                                        showSheetSnackbar("메모를 저장했습니다.", null)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                ) {
-                                    Text("저장")
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = note.ifBlank { "방문 메모나 결제 일정을 기록해 둘 수 있어요." },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (note.isBlank()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        }
+                        Text(
+                            text = note.ifBlank { "방문 메모나 결제 일정을 기록해 둘 수 있어요." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (note.isBlank()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
                     }
                 }
             }
@@ -794,9 +671,114 @@ fun StoreDetailSheet(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .imePadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
+        }
+    }
+
+    if (showNoteEditorDialog && onSaveNote != null) {
+        val noteFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { noteFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+
+        BasicAlertDialog(onDismissRequest = requestCloseNoteEditor) {
+            Surface(
+                shape = AlertDialogDefaults.shape,
+                color = AlertDialogDefaults.containerColor,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 24.dp,
+                        top = 24.dp,
+                        end = 24.dp,
+                        bottom = 14.dp,
+                    ),
+                ) {
+                    Text(
+                        text = if (note.isBlank()) "내 메모 추가" else "내 메모 수정",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = AlertDialogDefaults.titleContentColor,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${store.name} · 이 기기에만 저장됩니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = draftNote,
+                        onValueChange = { if (it.length <= 120) draftNote = it },
+                        placeholder = { Text("예: 둘째 피아노 학원 · 매월 5일 결제") },
+                        supportingText = {
+                            Text(
+                                text = "${draftNote.length} / 120",
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            )
+                        },
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(noteFocusRequester),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (note.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    val previous = note
+                                    onSaveNote("")
+                                    showSheetSnackbar("메모를 삭제했습니다.") {
+                                        onSaveNote(previous)
+                                    }
+                                    onDeleteNoteWithUndo?.invoke(previous)
+                                    draftNote = ""
+                                    keyboardController?.hide()
+                                    showNoteEditorDialog = false
+                                },
+                            ) {
+                                Text("삭제", color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = requestCloseNoteEditor) {
+                                Text("취소")
+                            }
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSaveNote(draftNote)
+                                    keyboardController?.hide()
+                                    showNoteEditorDialog = false
+                                    showSheetSnackbar("메모를 저장했습니다.", null)
+                                },
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Text("저장")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -910,42 +892,21 @@ fun StoreDetailSheet(
     }
 
     if (showDiscardNoteDialog) {
-        val actionToRun = pendingNavigationAction
-        val isClosing = actionToRun == null || actionToRun == PendingDetailNavigationAction.DISMISS
         AlertDialog(
-            onDismissRequest = {
-                showDiscardNoteDialog = false
-                pendingNavigationAction = null
-                coroutineScope.launch {
-                    try {
-                        sheetState.show()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    }
-                }
-            },
+            onDismissRequest = { showDiscardNoteDialog = false },
             title = { Text("작성 중인 메모가 있습니다") },
-            text = {
-                Text(
-                    if (isClosing) {
-                        "변경한 내용을 저장하지 않고 상세 화면을 닫을까요?"
-                    } else {
-                        "변경한 내용을 저장하지 않고 다른 화면으로 이동할까요?"
-                    },
-                )
-            },
+            text = { Text("변경한 내용을 저장하지 않고 닫을까요?") },
             confirmButton = {
                 Button(
                     onClick = {
                         showDiscardNoteDialog = false
-                        pendingNavigationAction = null
                         onSaveNote?.invoke(draftNote)
-                        isEditingNote = false
-                        executeNavigationAction(actionToRun)
+                        keyboardController?.hide()
+                        showNoteEditorDialog = false
+                        showSheetSnackbar("메모를 저장했습니다.", null)
                     },
                 ) {
-                    Text(if (isClosing) "저장 후 닫기" else "저장 후 이동")
+                    Text("저장 후 닫기")
                 }
             },
             dismissButton = {
@@ -953,27 +914,15 @@ fun StoreDetailSheet(
                     TextButton(
                         onClick = {
                             showDiscardNoteDialog = false
-                            pendingNavigationAction = null
                             draftNote = note
-                            isEditingNote = false
-                            executeNavigationAction(actionToRun)
+                            keyboardController?.hide()
+                            showNoteEditorDialog = false
                         },
                     ) {
                         Text("버리기", color = MaterialTheme.colorScheme.error)
                     }
                     TextButton(
-                        onClick = {
-                            showDiscardNoteDialog = false
-                            pendingNavigationAction = null
-                            coroutineScope.launch {
-                                try {
-                                    sheetState.show()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                }
-                            }
-                        },
+                        onClick = { showDiscardNoteDialog = false },
                     ) {
                         Text("계속 작성")
                     }
