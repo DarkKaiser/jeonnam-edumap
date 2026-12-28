@@ -1259,23 +1259,6 @@ private fun StorePreviewCard(
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
-                    if (sameBuildingCount > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        ) {
-                            Text(
-                                text = "같은 건물 ${sameBuildingCount}곳",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
                 }
 
                 IconButton(
