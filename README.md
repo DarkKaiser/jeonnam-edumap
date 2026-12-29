@@ -10,7 +10,8 @@
 | --- | --- |
 | `app/` | 안드로이드 네이티브 앱 (`com.darkkaiser.jeonnamedumap`, Kotlin 2.2 + Jetpack Compose + Kakao Maps SDK v2 `2.15.2` + Room + Hilt, `minSdk 26` / `targetSdk 36`) |
 | `data-pipeline/` | 라즈베리파이 단일 Docker 컨테이너 데이터 서버 (`ghcr.io/darkkaiser/jeonnam-edumap-server`, Python 3.12 + 정적 번들 서빙 `:18080` + 내부 전용 관리자 웹 대시보드 `:18081` + SQLite 이력 DB + GitHub Actions CI/CD + `notify-server` 알림) |
-| `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-edumap-secrets`, 안드로이드 로컬 키 및 데이터 서버 운영/개발 `.env` 관리) |
+| `docs/` | Google Play 개인정보처리방침(`privacy-policy.html`) 및 스토어 등록 애셋(`store/`), `.github/workflows/pages.yml`로 GitHub Pages 배포 |
+| `secrets/` | Private Git 서브모듈 (`DarkKaiser/jeonnam-edumap-secrets`, 안드로이드 로컬 키·릴리스 키스토어 및 데이터 서버 운영/개발 `.env`·`docker-compose.yml` 관리) |
 
 ---
 

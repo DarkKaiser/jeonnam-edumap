@@ -15,7 +15,7 @@ trigger: always_on
 - **Data Pipeline (`data-pipeline/`)**: Python `3.12` (`python:3.12-slim` 멀티스테이지 Docker)
   - 런타임 의존성: `requests==2.34.2`, `beautifulsoup4==4.15.0` (HTTP 서버·SQLite는 표준 라이브러리 사용)
   - 테스트: `pytest`, `pytest-cov`
-  - CI/CD: GitHub Actions (`.github/workflows/deploy.yml` → ARM64 빌드·GHCR 푸시·라즈베리파이 SSH 배포)
+  - CI/CD: GitHub Actions (`.github/workflows/deploy.yml` → ARM64 빌드·GHCR 푸시·라즈베리파이 SSH 배포, `.github/workflows/pages.yml` → `submodules: false`로 `docs/` GitHub Pages 자동 배포)
 
 ## 핵심 디렉토리 역할
 
@@ -25,6 +25,7 @@ trigger: always_on
 | `data-pipeline/pipeline/` | 크롤러(`jge_fetcher.py`), 정규화(`normalizer.py`), 지오코더(`geocoder.py`), 원자적 번들(`builder.py`), SQLite 이력(`history_store.py`), 스케줄러(`scheduler.py`), 공개 서버(`server.py`, `:18080`), 내부 관리자 서버(`admin_server.py`, `:18081`), 관리자 정적 UI(`admin_ui/`) |
 | `data-pipeline/scripts/` | 수동 수집·빌드 CLI(`build_dataset.py`), 안드로이드 시드 생성(`generate_seed.py`) |
 | `data-pipeline/tests/` | 파이프라인·관리자 서버 `pytest` 단위/통합 테스트 |
+| `docs/` | Google Play 출시용 개인정보처리방침(`privacy-policy.html`) 및 스토어 등록 이미지(`store/`) |
 | `secrets/` | Private Git 서브모듈 (`jeonnam-edumap-secrets`). 민감 설정 파일 보관 (아래 참고) |
 
 ## 민감 설정 폴더 (`secrets/`)
