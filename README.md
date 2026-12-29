@@ -61,11 +61,17 @@ git submodule update --init --recursive
 1. `secrets/android/local.secrets.properties` (또는 루트 `local.properties`)에 아래 항목을 입력합니다.
    - `KAKAO_NATIVE_APP_KEY`: 카카오 디벨로퍼스 네이티브 앱 키 (카카오맵 활성화 + 패키지명 `com.darkkaiser.jeonnamedumap`·키 해시 등록 필요)
    - `DATA_MANIFEST_URL`: 데이터 서버 `manifest.json` HTTPS URL
+   - *(선택, 릴리스 서명)* `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` + 키스토어 파일(`secrets/android/release.jks`, 미설정 시 unsigned 빌드)
    - 로드 우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수
 2. **Android Studio**에서 프로젝트 루트를 열어 Gradle Sync 후 실행하거나 CLI로 빌드·테스트합니다.
 
 ```bash
+# 단위 테스트 및 디버그 APK 빌드
 ./gradlew testDebugUnitTest assembleDebug
+
+# 릴리스 APK / Google Play용 AAB 빌드
+./gradlew assembleRelease
+./gradlew bundleRelease
 ```
 
 ### 3. 라즈베리파이 데이터 서버 (`data-pipeline/`)

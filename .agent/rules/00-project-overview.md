@@ -29,14 +29,16 @@ trigger: always_on
 
 ## 민감 설정 폴더 (`secrets/`)
 
-- `secrets/android/local.secrets.properties`: 안드로이드 빌드 시 `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL` 주입 (우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수)
+- `secrets/android/local.secrets.properties`: 안드로이드 빌드 시 `KAKAO_NATIVE_APP_KEY`, `DATA_MANIFEST_URL` 및 (선택) 릴리스 서명 키(`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) 주입 (우선순위: `local.properties` → `secrets/android/local.secrets.properties` → 환경변수)
+- `secrets/android/release.jks`: 안드로이드 릴리스 APK/AAB 서명용 PKCS12 키스토어 (미설정 환경에서는 unsigned 빌드)
 - `secrets/jeonnam-edumap-server.개발.env` / `secrets/jeonnam-edumap-server.운영.env`: 데이터 서버 환경변수 (`KAKAO_REST_API_KEY`, `NOTIFY_APP_KEY`, `ADMIN_PASSWORD_HASH` 등). 전체 키 템플릿은 `data-pipeline/jeonnam-edumap-server.env.example` 참조
 - `secrets/docker-compose.yml`: 운영 컨테이너 실행 설정
 
 ## 로컬 실행 · 빌드 · 테스트 명령어
 
-- **안드로이드 단위 테스트 및 디버그 빌드** (루트에서):
-  - `./gradlew testDebugUnitTest assembleDebug` (Windows: `.\gradlew.bat testDebugUnitTest assembleDebug`)
+- **안드로이드 단위 테스트 및 빌드** (루트에서):
+  - 디버그 테스트·APK: `./gradlew testDebugUnitTest assembleDebug` (Windows: `.\gradlew.bat testDebugUnitTest assembleDebug`)
+  - 릴리스 서명 APK·AAB: `./gradlew assembleRelease` / `./gradlew bundleRelease` (`base.archivesName`으로 `jeonnam-edumap-v{versionName}-b{versionCode}-{buildType}` 생성)
 - **데이터 파이프라인 테스트 및 커버리지** (`data-pipeline/`에서):
   - `python -m pytest tests -v --cov=pipeline`
 - **수동 데이터 수집 / 안드로이드 시드 생성 / 관리자 비밀번호 해시** (`data-pipeline/`에서):

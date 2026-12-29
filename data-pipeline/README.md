@@ -156,14 +156,14 @@ data-pipeline/
 ### 4. Nginx Proxy Manager (NPM) 연결
 
 - Proxy Host 추가 (**`18080` 포트만 외부 연결**, `18081`은 내부 LAN 전용 유지):
-  - Domain: 예) `edumap.darkkaiser.com`
+  - Domain: 예) `edumap.example.com`
   - Forward Hostname / IP: `<라즈베리파이 IP>` / Port: `18080`
   - SSL: Let's Encrypt 활성화 (`Force SSL` 권장)
 - 확인:
   ```bash
-  curl https://edumap.darkkaiser.com/health
-  curl https://edumap.darkkaiser.com/manifest.json
-  curl -I https://edumap.darkkaiser.com/stores.json.gz
+  curl https://edumap.example.com/health
+  curl https://edumap.example.com/manifest.json
+  curl -I https://edumap.example.com/stores.json.gz
   ```
 
 ### 5. 내부 관리자 대시보드 접속 및 수동 CLI·로그 확인

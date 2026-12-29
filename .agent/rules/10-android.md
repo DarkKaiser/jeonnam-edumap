@@ -25,7 +25,8 @@ globs: app/**
 ## Kakao Maps SDK v2 및 설정 주입
 
 - `KakaoMapContainer`는 `AndroidView`와 `LifecycleEventObserver`로 `MapView`의 `resume()`/`pause()` 생명주기를 관리합니다. `MapView` 콜백 내부에서는 `rememberUpdatedState`를 사용해 최신 상태를 참조합니다.
-- `BuildConfig.KAKAO_NATIVE_APP_KEY`, `BuildConfig.DATA_MANIFEST_URL`은 `app/build.gradle.kts`의 `localPropOrSecretOrEnv()`를 통해서만 주입하며, `DATA_MANIFEST_URL` 미설정 시에도 내장 시드로 안전 동작해야 합니다.
+- `BuildConfig.KAKAO_NATIVE_APP_KEY`, `BuildConfig.DATA_MANIFEST_URL` 및 릴리스 서명 설정(`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`)은 `app/build.gradle.kts`의 `localPropOrSecretOrEnv()`를 통해서만 주입합니다. `DATA_MANIFEST_URL` 미설정 시 내장 시드로, 릴리스 서명 키 미설정 시 unsigned 빌드로 안전 동작해야 합니다.
+- APK/AAB 출력 파일명은 `base.archivesName`(`jeonnam-edumap-v{versionName}-b{versionCode}`)으로 통일 유지합니다.
 
 ## 테스트 작성 및 실행
 
