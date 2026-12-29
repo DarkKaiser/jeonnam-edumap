@@ -35,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -42,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.data.sync.SyncMetadata
 import androidx.compose.runtime.getValue
@@ -236,34 +239,36 @@ fun AllowanceGuideSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             val isDark = LocalIsDarkTheme.current
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 8.dp else 6.dp),
-                verticalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 2.dp else 6.dp),
-            ) {
-                StoreCategory.officialCategories.forEach { category ->
-                    if (onSelectCategory != null) {
-                        val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
-                        AssistChip(
-                            onClick = { onSelectCategory(category) },
-                            label = {
-                                Text(
-                                    text = category.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = category.icon,
-                                    contentDescription = null,
-                                    tint = categoryColor,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                        )
-                    } else {
-                        CategoryBadge(category = category)
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 8.dp else 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (onSelectCategory != null) 8.dp else 6.dp),
+                ) {
+                    StoreCategory.officialCategories.forEach { category ->
+                        if (onSelectCategory != null) {
+                            val categoryColor = Color(if (isDark) category.darkColorArgb else category.colorArgb)
+                            AssistChip(
+                                onClick = { onSelectCategory(category) },
+                                label = {
+                                    Text(
+                                        text = category.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = category.icon,
+                                        contentDescription = null,
+                                        tint = categoryColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                        } else {
+                            CategoryBadge(category = category)
+                        }
                     }
                 }
             }
