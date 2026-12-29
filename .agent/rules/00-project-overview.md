@@ -8,7 +8,7 @@ trigger: always_on
 
 ## 기술 스택 및 주요 버전
 
-- **Android (`app/`)**: Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6`, Java 17, `minSdk 26` / `targetSdk 35`
+- **Android (`app/`)**: Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6`, Java 17, `minSdk 26` / `targetSdk 36`
   - UI/DI: Jetpack Compose BOM `2025.02.00` (Material 3), Hilt `2.60.1`, Kakao Maps SDK v2 `2.15.2`
   - 데이터/네트워크: Room `2.8.5`, DataStore `1.1.2`, OkHttp `4.12.0`, `kotlinx-serialization-json` `1.7.3`
   - 테스트: JUnit `4.13.2`, `kotlinx-coroutines-test` `1.9.0`, Turbine `1.2.0`, OkHttp MockWebServer
