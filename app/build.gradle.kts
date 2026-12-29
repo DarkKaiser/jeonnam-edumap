@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -9,7 +10,7 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-fun loadPropertiesIfExists(file: java.io.File): Properties = Properties().apply {
+fun loadPropertiesIfExists(file: File): Properties = Properties().apply {
     if (file.exists()) {
         file.inputStream().use { load(it) }
     }
@@ -40,6 +41,25 @@ fun computeGitVersionCode(): Int {
 
 val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
 val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
+val releaseStoreFilePath = localPropOrSecretOrEnv("RELEASE_STORE_FILE")
+val releaseStoreFile = releaseStoreFilePath
+    .takeIf { it.isNotBlank() }
+    ?.let { path ->
+        val direct = File(path)
+        when {
+            direct.isAbsolute -> direct
+            rootProject.file("secrets/android/$path").exists() -> rootProject.file("secrets/android/$path")
+            else -> rootProject.file(path)
+        }
+    }
+val releaseStorePassword = localPropOrSecretOrEnv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = localPropOrSecretOrEnv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = localPropOrSecretOrEnv("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.exists() &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
 val appVersionCode = computeGitVersionCode()
 val appVersionName = "1.0.0"
 
@@ -68,8 +88,22 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
