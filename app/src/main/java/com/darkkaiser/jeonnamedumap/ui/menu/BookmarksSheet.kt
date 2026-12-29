@@ -100,7 +100,7 @@ fun BookmarksSheet(
     initialSortMode: Int = 0,
     onSortModeChange: (Int) -> Unit = {},
     listState: LazyListState? = null,
-    onShowAllOnMap: (stores: List<Store>, isBookmarkTab: Boolean, category: StoreCategory?) -> Unit = { _, _, _ -> },
+    onShowAllOnMap: (stores: List<Store>, tabIndex: Int, category: StoreCategory?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -436,7 +436,7 @@ fun BookmarksSheet(
                     if (hasGeocodedActiveStore) {
                         FilledTonalButton(
                             onClick = {
-                                onShowAllOnMap(activeStores, selectedTab == 0, selectedCategory)
+                                onShowAllOnMap(activeStores, selectedTab, selectedCategory)
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier

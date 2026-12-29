@@ -90,18 +90,26 @@ data class ZoomStepCommand(
     val delta: Int,
 )
 
+enum class MapScopeMode {
+    NONE,
+    MEMO,
+    RECENT,
+}
+
 data class FilterState(
     val query: String = "",
     val selectedCategories: Set<StoreCategory> = emptySet(),
     val selectedSigungu: String? = null,
     val onlyBookmarked: Boolean = false,
+    val mapScopeMode: MapScopeMode = MapScopeMode.NONE,
     val sortOption: SortOption = SortOption.DISTANCE,
 ) {
     val hasActiveFilters: Boolean
         get() = query.isNotBlank() ||
             selectedCategories.isNotEmpty() ||
             selectedSigungu != null ||
-            onlyBookmarked
+            onlyBookmarked ||
+            mapScopeMode != MapScopeMode.NONE
 }
 
 data class OverlayUiState(
@@ -302,14 +310,88 @@ class MainMapViewModel @Inject constructor(
         )
     }
 
-    private val mapDataFlow = combine(
+    private val bookmarkedIdsFlow = repository.observeBookmarkedIds()
+
+    private val rawRecentViewedStores = appPreferencesStore.recentViewedStoreIdsFlow
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) flowOf(emptyList()) else repository.observeStoresByIds(ids)
+        }
+
+    private val scopedStoresFlow = combine(
+        filterState.map { it.mapScopeMode }.distinctUntilChanged(),
+        repository.observeNotedStores(),
+        rawRecentViewedStores,
+        bookmarkedIdsFlow,
+    ) { scopeMode, notedStores, recentStores, bookmarkedIds ->
+        val source = when (scopeMode) {
+            MapScopeMode.NONE -> return@combine null
+            MapScopeMode.MEMO -> notedStores
+            MapScopeMode.RECENT -> recentStores
+        }
+        source.map { it.copy(isBookmarked = it.id in bookmarkedIds) }
+    }
+
+    private val rawMapQueryFlow = combine(
         rawStoresInBounds,
         rawSigunguCounts,
+        scopedStoresFlow,
+    ) { stores, sigungus, scopedStores ->
+        Triple(stores, sigungus, scopedStores)
+    }
+
+    private val mapDataFlow = combine(
+        rawMapQueryFlow,
         cameraState,
         filterState,
         userLocation,
-    ) { stores, sigungus, cam, filter, location ->
-        val enriched = enrichAndSort(stores, location, filter.sortOption)
+    ) { (stores, sigungus, scopedStores), cam, filter, location ->
+        val effectiveStores: List<Store>
+        val effectiveSigungus: List<SigunguAggregate>
+        if (scopedStores != null) {
+            val normalizedQuery = filter.query.trim()
+            val bounds = cam.bounds
+            effectiveStores = scopedStores.filter { store ->
+                val lat = store.latitude ?: return@filter false
+                val lng = store.longitude ?: return@filter false
+                val inBounds = lat in bounds.minLat..bounds.maxLat && lng in bounds.minLng..bounds.maxLng
+                if (!inBounds) return@filter false
+                if (filter.selectedSigungu != null && store.sigungu != filter.selectedSigungu) {
+                    return@filter false
+                }
+                if (filter.selectedCategories.isNotEmpty() && store.category !in filter.selectedCategories) {
+                    return@filter false
+                }
+                if (normalizedQuery.isNotEmpty() &&
+                    !store.name.contains(normalizedQuery, ignoreCase = true) &&
+                    !store.address.contains(normalizedQuery, ignoreCase = true)
+                ) {
+                    return@filter false
+                }
+                true
+            }
+            effectiveSigungus = effectiveStores
+                .groupBy { it.sigungu }
+                .mapNotNull { (sigungu, group) ->
+                    val lats = group.mapNotNull { it.latitude }
+                    val lngs = group.mapNotNull { it.longitude }
+                    if (lats.isEmpty() || lngs.isEmpty()) {
+                        null
+                    } else {
+                        SigunguAggregate(
+                            sigungu = sigungu,
+                            count = group.size,
+                            centerLat = lats.average(),
+                            centerLng = lngs.average(),
+                        )
+                    }
+                }
+        } else {
+            effectiveStores = stores
+            effectiveSigungus = sigungus
+        }
+
+        val enriched = enrichAndSort(effectiveStores, location, filter.sortOption)
         val groups = ZoomDisplayPolicy.groupByCoordinate(enriched)
         val displayMode = ZoomDisplayPolicy.resolveDisplayMode(
             zoom = cam.zoom,
@@ -328,15 +410,13 @@ class MainMapViewModel @Inject constructor(
             storesInBounds = enriched,
             coordinateGroups = groups,
             clusterItems = clusterItems,
-            sigunguCounts = sigungus,
+            sigunguCounts = effectiveSigungus,
         )
     }.flowOn(defaultDispatcher)
 
     private val sortOptionFlow = filterState
         .map { it.sortOption }
         .distinctUntilChanged()
-
-    private val bookmarkedIdsFlow = repository.observeBookmarkedIds()
 
     private val enrichedSearchFlow = combine(
         rawSearchResults,
@@ -371,12 +451,6 @@ class MainMapViewModel @Inject constructor(
             keepUngeocodedLast = true,
         )
     }.flowOn(defaultDispatcher)
-
-    private val rawRecentViewedStores = appPreferencesStore.recentViewedStoreIdsFlow
-        .distinctUntilChanged()
-        .flatMapLatest { ids ->
-            if (ids.isEmpty()) flowOf(emptyList()) else repository.observeStoresByIds(ids)
-        }
 
     private val enrichedNotedFlow = combine(
         repository.observeNotedStores(),
@@ -960,6 +1034,7 @@ class MainMapViewModel @Inject constructor(
                 selectedCategories = emptySet(),
                 selectedSigungu = null,
                 onlyBookmarked = false,
+                mapScopeMode = MapScopeMode.NONE,
             )
         }
         overlayState.update {
@@ -968,6 +1043,11 @@ class MainMapViewModel @Inject constructor(
                 previewNavigationStores = emptyList(),
             )
         }
+    }
+
+    fun clearMapScopeMode() {
+        filterState.update { it.copy(mapScopeMode = MapScopeMode.NONE) }
+        overlayState.update { it.copy(previewNavigationStores = emptyList()) }
     }
 
     fun onSigunguSelected(sigungu: String?) {
@@ -996,7 +1076,13 @@ class MainMapViewModel @Inject constructor(
     }
 
     fun toggleOnlyBookmarked() {
-        filterState.update { it.copy(onlyBookmarked = !it.onlyBookmarked) }
+        filterState.update {
+            val nextBookmarked = !it.onlyBookmarked
+            it.copy(
+                onlyBookmarked = nextBookmarked,
+                mapScopeMode = if (nextBookmarked) MapScopeMode.NONE else it.mapScopeMode,
+            )
+        }
         overlayState.update { it.copy(previewNavigationStores = emptyList()) }
     }
 
@@ -1313,6 +1399,7 @@ class MainMapViewModel @Inject constructor(
         stores: List<Store>,
         applyBookmarkedFilter: Boolean = false,
         category: StoreCategory? = null,
+        scopeMode: MapScopeMode = MapScopeMode.NONE,
     ): Boolean {
         val geocodedPoints = stores.mapNotNull { store ->
             val lat = store.latitude ?: return@mapNotNull null
@@ -1327,13 +1414,31 @@ class MainMapViewModel @Inject constructor(
                     selectedSigungu = null,
                     selectedCategories = setOfNotNull(category),
                     onlyBookmarked = true,
+                    mapScopeMode = MapScopeMode.NONE,
                 )
             }
             false
+        } else if (scopeMode != MapScopeMode.NONE) {
+            val hasConflict = currentFilter.query.isNotBlank() ||
+                currentFilter.selectedSigungu != null ||
+                currentFilter.onlyBookmarked ||
+                (currentFilter.selectedCategories.isNotEmpty() &&
+                    (category == null || currentFilter.selectedCategories != setOf(category)))
+            filterState.update { current ->
+                current.copy(
+                    query = "",
+                    selectedSigungu = null,
+                    selectedCategories = setOfNotNull(category),
+                    onlyBookmarked = false,
+                    mapScopeMode = scopeMode,
+                )
+            }
+            hasConflict
         } else {
             val hasConflict = currentFilter.query.isNotBlank() ||
                 currentFilter.selectedSigungu != null ||
                 currentFilter.onlyBookmarked ||
+                currentFilter.mapScopeMode != MapScopeMode.NONE ||
                 (currentFilter.selectedCategories.isNotEmpty() &&
                     (category == null || currentFilter.selectedCategories != setOf(category)))
             if (hasConflict) {
@@ -1343,6 +1448,7 @@ class MainMapViewModel @Inject constructor(
                         selectedSigungu = null,
                         selectedCategories = setOfNotNull(category),
                         onlyBookmarked = false,
+                        mapScopeMode = MapScopeMode.NONE,
                     )
                 }
             }

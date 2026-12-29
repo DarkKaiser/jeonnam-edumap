@@ -441,6 +441,7 @@ fun MainScreen(
                         onClearBookmarked = {
                             if (uiState.filter.onlyBookmarked) viewModel.toggleOnlyBookmarked()
                         },
+                        onClearMapScope = viewModel::clearMapScopeMode,
                         onClearAllFilters = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.clearAllFilters()
@@ -552,6 +553,7 @@ fun MainScreen(
                             selectedCategories = uiState.filter.selectedCategories,
                             selectedSigungu = uiState.filter.selectedSigungu,
                             onlyBookmarked = uiState.filter.onlyBookmarked,
+                            mapScopeMode = uiState.filter.mapScopeMode,
                             savedCount = uiState.bookmarkedStores.size + uiState.notedStores.size,
                             onClearAllFilters = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -560,6 +562,10 @@ fun MainScreen(
                             onToggleBookmarkFilter = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleOnlyBookmarked()
+                            },
+                            onClearMapScope = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.clearMapScopeMode()
                             },
                             onOpenBookmarksSheet = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1055,12 +1061,18 @@ fun MainScreen(
                     initialSortMode = bookmarksSortMode,
                     onSortModeChange = { bookmarksSortMode = it },
                     listState = bookmarksListState,
-                    onShowAllOnMap = { targetStores, isBookmarkTab, category ->
+                    onShowAllOnMap = { targetStores, tabIndex, category ->
                         resetBookmarksSheetState()
+                        val scopeMode = when (tabIndex) {
+                            1 -> MapScopeMode.MEMO
+                            2 -> MapScopeMode.RECENT
+                            else -> MapScopeMode.NONE
+                        }
                         val cleared = viewModel.fitCameraToStores(
                             stores = targetStores,
-                            applyBookmarkedFilter = isBookmarkTab,
+                            applyBookmarkedFilter = tabIndex == 0,
                             category = category,
+                            scopeMode = scopeMode,
                         )
                         if (cleared) {
                             showInfoSnackbar("기존 필터를 해제하고 지도에서 표시합니다.")
@@ -1520,9 +1532,11 @@ private fun FilterChipBar(
     selectedCategories: Set<StoreCategory>,
     selectedSigungu: String?,
     onlyBookmarked: Boolean,
+    mapScopeMode: MapScopeMode,
     savedCount: Int,
     onClearAllFilters: () -> Unit,
     onToggleBookmarkFilter: () -> Unit,
+    onClearMapScope: () -> Unit,
     onOpenBookmarksSheet: () -> Unit,
     onOpenSigunguPicker: () -> Unit,
     onOpenCategoryPicker: () -> Unit,
@@ -1587,6 +1601,17 @@ private fun FilterChipBar(
                         borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
                         borderWidth = 1.dp,
                     ),
+                )
+            }
+        }
+        if (mapScopeMode != MapScopeMode.NONE) {
+            item(key = "chip_map_scope") {
+                val scopeLabel = if (mapScopeMode == MapScopeMode.MEMO) "메모한 사용처" else "최근 본 사용처"
+                MapOverlayFilterChip(
+                    selected = true,
+                    onClick = onClearMapScope,
+                    label = "$scopeLabel ×",
+                    leadingIcon = Icons.Outlined.EditNote,
                 )
             }
         }
@@ -1712,6 +1737,7 @@ private fun StoreListBottomSheetContent(
     onClearSigungu: () -> Unit = {},
     onRemoveCategory: (StoreCategory) -> Unit = {},
     onClearBookmarked: () -> Unit = {},
+    onClearMapScope: () -> Unit = {},
     onClearAllFilters: () -> Unit,
     onResetToJeonnamOverview: () -> Unit,
     onMoveToMyLocation: () -> Unit,
@@ -1818,6 +1844,27 @@ private fun StoreListBottomSheetContent(
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "검색어 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                if (filter.mapScopeMode != MapScopeMode.NONE) {
+                    item(key = "sheet_filter_map_scope") {
+                        val scopeLabel = if (filter.mapScopeMode == MapScopeMode.MEMO) {
+                            "메모한 사용처"
+                        } else {
+                            "최근 본 사용처"
+                        }
+                        InputChip(
+                            selected = true,
+                            onClick = onClearMapScope,
+                            label = { Text(scopeLabel) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "$scopeLabel 필터 해제",
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
