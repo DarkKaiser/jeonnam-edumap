@@ -144,9 +144,12 @@ fun SearchOverlayScreen(
     var showFilterResults by rememberSaveable { mutableStateOf(false) }
     var lastObservedSigungu by remember { mutableStateOf(selectedSigungu) }
     var lastObservedCategories by remember { mutableStateOf(selectedCategories) }
-    val shouldShowResults = query.isNotBlank() || showResultsWhenBlank || (hasFilterChips && showFilterResults)
     var localOnlyUngeocoded by rememberSaveable { mutableStateOf(initialOnlyUngeocoded) }
     val effectiveOnlyUngeocoded = if (onToggleUngeocodedOnly != null) onlyUngeocoded else localOnlyUngeocoded
+    val shouldShowResults = query.isNotBlank() ||
+        showResultsWhenBlank ||
+        effectiveOnlyUngeocoded ||
+        (hasFilterChips && showFilterResults)
     val effectiveUngeocodedCount = if (onToggleUngeocodedOnly != null) {
         ungeocodedCount
     } else {
@@ -206,7 +209,7 @@ fun SearchOverlayScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!showResultsWhenBlank && query.isBlank()) {
+        if (!showResultsWhenBlank && !effectiveOnlyUngeocoded && !initialOnlyUngeocoded && query.isBlank()) {
             focusRequester.requestFocus()
             keyboardController?.show()
         }
