@@ -40,6 +40,9 @@ fun computeGitVersionCode(): Int {
 
 val kakaoNativeAppKey = escapeBuildConfigString(localPropOrSecretOrEnv("KAKAO_NATIVE_APP_KEY"))
 val dataManifestUrl = escapeBuildConfigString(localPropOrSecretOrEnv("DATA_MANIFEST_URL"))
+val appVersionCode = computeGitVersionCode()
+val appVersionName = "1.0.0"
+val namedApkFileName = "jeonnam-edumap-v$appVersionName-b$appVersionCode.apk"
 
 android {
     namespace = "com.darkkaiser.jeonnamedumap"
@@ -49,8 +52,8 @@ android {
         applicationId = "com.darkkaiser.jeonnamedumap"
         minSdk = 26
         targetSdk = 35
-        versionCode = computeGitVersionCode()
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -101,6 +104,33 @@ ksp {
     arg("room.incremental", "true")
     arg("room.generateKotlin", "true")
 }
+
+fun registerNamedApkTask(buildType: String) {
+    val capitalized = buildType.replaceFirstChar { it.uppercaseChar() }
+    val copyTask = tasks.register("createNamed${capitalized}Apk") {
+        val apkDirProvider = layout.buildDirectory.dir("outputs/apk/$buildType")
+        val targetFileName = namedApkFileName
+        doLast {
+            val apkDir = apkDirProvider.get().asFile
+            val sourceApk = apkDir.listFiles()
+                ?.firstOrNull {
+                    it.isFile &&
+                        it.extension == "apk" &&
+                        !it.name.startsWith("jeonnam-edumap-")
+                }
+                ?: return@doLast
+            val targetApk = apkDir.resolve(targetFileName)
+            sourceApk.copyTo(targetApk, overwrite = true)
+            logger.lifecycle("Named APK created: ${targetApk.path}")
+        }
+    }
+    tasks.matching { it.name == "assemble$capitalized" }.configureEach {
+        finalizedBy(copyTask)
+    }
+}
+
+registerNamedApkTask("debug")
+registerNamedApkTask("release")
 
 dependencies {
     implementation(libs.androidx.core.ktx)
