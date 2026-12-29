@@ -994,7 +994,7 @@ fun BuildingStoresSheet(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                     Text(
-                        text = "같은 위치 사용처 ${stores.size}곳",
+                        text = "같은 건물 사용처 ${stores.size}곳",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     val baseAddress = stores.firstOrNull()?.address.orEmpty()
