@@ -997,7 +997,10 @@ fun BuildingStoresSheet(
                         text = "같은 건물 사용처 ${stores.size}곳",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    val baseAddress = stores.firstOrNull()?.address.orEmpty()
+                    val baseAddress = stores
+                        .firstNotNullOfOrNull { it.address.takeIf(String::isNotBlank) }
+                        ?.let(::extractBuildingBaseAddress)
+                        .orEmpty()
                     if (baseAddress.isNotBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -1057,6 +1060,21 @@ fun BuildingStoresSheet(
             )
         }
     }
+}
+
+private val ROAD_BASE_ADDRESS_REGEX =
+    Regex("""^.*(?:로|길)(?:\s+\d+(?:-\d+)?(?=\s|$|,|\())?""")
+private val JIBUN_BASE_ADDRESS_REGEX =
+    Regex("""^.*(?:동|읍|면|리|가)(?:\s+산)?\s+\d+(?:-\d+)?(?=\s|$|,|\()""")
+private val DETAIL_SUFFIX_REGEX =
+    Regex("""(?:\s*,.*|\s*\(.*|\s+(?:지하\s*\d+층|\d+층|\d+동|제?\d+호|B\d+).*)$""")
+
+internal fun extractBuildingBaseAddress(address: String): String {
+    val trimmed = address.trim()
+    if (trimmed.isBlank()) return ""
+    ROAD_BASE_ADDRESS_REGEX.find(trimmed)?.value?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+    JIBUN_BASE_ADDRESS_REGEX.find(trimmed)?.value?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+    return trimmed.replace(DETAIL_SUFFIX_REGEX, "").trim().ifBlank { trimmed }
 }
 
 @Composable
