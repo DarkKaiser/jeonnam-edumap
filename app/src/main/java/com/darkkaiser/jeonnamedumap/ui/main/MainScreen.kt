@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationDisabled
 import androidx.compose.material.icons.filled.Menu
@@ -1750,51 +1749,48 @@ private fun StoreListBottomSheetContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggleExpand)
-                .padding(start = 16.dp, end = 8.dp, top = 0.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 0.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
+            Text(
+                text = "지도 내 사용처 ${stores.size}곳",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "지도 내 사용처 ${stores.size}곳",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = if (isExpanded) {
-                        Icons.Filled.KeyboardArrowDown
-                    } else {
-                        Icons.Filled.KeyboardArrowUp
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        if (!hasUserLocation) {
+                            onRequestLocationForSort()
+                        } else {
+                            onToggleSort()
+                        }
                     },
-                    contentDescription = if (isExpanded) "지도 보기" else "목록 펼치기",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            TextButton(
-                onClick = {
-                    if (!hasUserLocation) {
-                        onRequestLocationForSort()
-                    } else {
-                        onToggleSort()
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Icon(Icons.Outlined.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = displayedSortLabel,
+                        maxLines = 1,
+                    )
+                }
+                if (isExpanded) {
+                    IconButton(onClick = onToggleExpand) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "지도 보기",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            ) {
-                Icon(Icons.Outlined.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = displayedSortLabel,
-                    maxLines = 1,
-                )
+                }
             }
         }
         if (isExpanded && hasActiveFilters) {
