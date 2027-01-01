@@ -1,5 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.menu
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,8 +34,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkkaiser.jeonnamedumap.BuildConfig
@@ -101,6 +106,44 @@ fun AppInfoSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // 정부 기관 미대표 면책조항 카드
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "비공식 안내 앱 고지",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = "본 앱은 전남광주통합특별시교육청을 비롯한 어떠한 정부·공공기관도 대표하지 않으며, 공식 제휴·승인·후원 관계가 없는 비공식 안내 앱입니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -115,13 +158,45 @@ fun AppInfoSheet(
                 ) {
                     AppInfoRow(
                         label = "서비스 설명",
-                        value = "전남 꿈 실현 공생카드 사용처 지도·검색 앱",
+                        value = "전남 꿈 실현 공생카드 사용처 지도·검색 비공식 앱",
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                    AppInfoRow(
-                        label = "데이터 출처",
-                        value = "전남광주통합특별시교육청 (www.jge.go.kr)",
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "데이터 출처 (공식 원본)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "전남광주통합특별시교육청 공개 사용처 목록",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = ExternalMapIntents.OFFICIAL_JGE_URL,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    ExternalMapIntents.openWebUrl(
+                                        context,
+                                        ExternalMapIntents.OFFICIAL_JGE_URL,
+                                    )
+                                }
+                                .padding(vertical = 2.dp),
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "※ 교육청 공식 누리집은 기관 보안 정책에 따라 국내(대한민국) 네트워크에서만 정상 접속될 수 있습니다.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                     AppInfoRow(
                         label = "등록 사용처",
@@ -163,7 +238,7 @@ fun AppInfoSheet(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "교육청 사이트",
+                        text = "공식 출처 보기",
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

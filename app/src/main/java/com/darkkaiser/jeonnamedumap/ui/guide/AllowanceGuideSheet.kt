@@ -1,6 +1,7 @@
 package com.darkkaiser.jeonnamedumap.ui.guide
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -115,7 +117,7 @@ fun AllowanceGuideSheet(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "전남 꿈 실현 공생카드 사용처를 지도와 목록으로 쉽게 조회할 수 있는 앱입니다.",
+                text = "전남 꿈 실현 공생카드 사용처를 지도와 목록으로 쉽게 조회할 수 있는 비공식 안내 앱입니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -274,6 +276,55 @@ fun AllowanceGuideSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // 데이터 출처 및 비공식 앱 고지 카드
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "데이터 출처 및 비공식 앱 안내",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "• 본 앱은 전남광주통합특별시교육청을 비롯한 어떠한 정부·공공기관도 대표하지 않으며, 공식 제휴 관계가 없는 비공식 안내 앱입니다.\n" +
+                            "• 모든 사용처 정보는 전남광주통합특별시교육청 공식 누리집 공개 목록을 바탕으로 제공합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = ExternalMapIntents.OFFICIAL_JGE_URL,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        textDecoration = TextDecoration.Underline,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                ExternalMapIntents.openWebUrl(
+                                    context,
+                                    ExternalMapIntents.OFFICIAL_JGE_URL,
+                                )
+                            }
+                            .padding(vertical = 2.dp),
+                    )
+                    Text(
+                        text = "※ 교육청 공식 누리집은 기관 보안 정책에 따라 국내(대한민국) 네트워크에서만 정상 접속될 수 있습니다.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,7 +336,7 @@ fun AllowanceGuideSheet(
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("교육청 사이트", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("공식 출처 보기", maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = { ExternalMapIntents.dialPhone(context, "061-260-0266") },

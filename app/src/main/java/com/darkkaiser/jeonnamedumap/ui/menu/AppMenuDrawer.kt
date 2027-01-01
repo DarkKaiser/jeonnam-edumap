@@ -663,6 +663,14 @@ fun AppMenuDrawerSheet(
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
             )
 
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "비공식 안내 앱 · 출처: 전남광주통합특별시교육청 (www.jge.go.kr)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+
             Spacer(modifier = Modifier.height(20.dp))
         }
     }

@@ -12,6 +12,7 @@ import com.darkkaiser.jeonnamedumap.domain.model.Store
 import com.darkkaiser.jeonnamedumap.domain.model.TravelMode
 
 object ExternalMapIntents {
+    const val OFFICIAL_JGE_HOME_URL = "https://www.jge.go.kr"
     const val OFFICIAL_JGE_URL =
         "https://www.jge.go.kr/jgeedualw/na/ntt/selectNttList.do?mi=2401&bbsId=1062"
 
