@@ -10,5 +10,11 @@ KAKAO_NATIVE_APP_KEY=
 
 # 라즈베리파이 데이터 서버의 manifest.json HTTPS 주소
 # (미설정 시 앱 내장 시드 데이터로 안전 동작합니다.)
-# 예: DATA_MANIFEST_URL=https://edumap.darkkaiser.com/manifest.json
+# 예: DATA_MANIFEST_URL=https://edumap.example.com/manifest.json
 DATA_MANIFEST_URL=
+
+# (선택) 릴리스 APK/AAB 서명 설정 (미설정 시 unsigned 빌드)
+# RELEASE_STORE_FILE=release.jks
+# RELEASE_STORE_PASSWORD=
+# RELEASE_KEY_ALIAS=
+# RELEASE_KEY_PASSWORD=
